@@ -91,9 +91,19 @@ body {
     padding: 0;
     width: min(92vw, 38rem);
     max-height: min(88dvh, 46rem);
-    margin: auto;
+    overflow-y: auto;
     box-shadow: 0 24px 48px rgba(0, 0, 0, 0.35);
   }
+}
+
+dialog.app-dialog[open] {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  right: auto;
+  bottom: auto;
+  transform: translate(-50%, -50%);
+  margin: 0;
 }
 
 dialog:modal {

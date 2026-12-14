@@ -2,11 +2,13 @@ import { ReactNode } from 'react'
 import { Link, NavLink, useNavigate } from 'react-router-dom'
 import {
   BookmarkPlus,
+  Calendar,
   Download,
   Film,
   FolderSync,
   LayoutDashboard,
   LogOut,
+  ServerCog,
   Settings,
   ShieldCheck,
   Tv,
@@ -34,8 +36,10 @@ const NAV_ITEMS = [
   { to: '/', label: '首页看板', mobileLabel: '首页', icon: LayoutDashboard, badge: '' },
   { to: '/subscribe', label: '影视订阅', mobileLabel: '订阅', icon: BookmarkPlus, badge: '' },
   { to: '/mikan', label: 'Mikan 订阅', mobileLabel: 'Mikan', icon: Tv, badge: '' },
+  { to: '/calendar', label: '订阅日历', mobileLabel: '日历', icon: Calendar, badge: '' },
   { to: '/downloads', label: '下载任务', mobileLabel: '下载', icon: Download, badge: '' },
   { to: '/transfer', label: '媒体整理', mobileLabel: '整理', icon: FolderSync, badge: '' },
+  { to: '/service', label: '服务', mobileLabel: '服务', icon: ServerCog, badge: '' },
   { to: '/settings', label: '系统设置', mobileLabel: '设置', icon: Settings, badge: '' },
 ]
 
@@ -213,9 +217,9 @@ export function AppShell({ authStatus, siteTitle = 'Nastool Remake', children }:
       {/* Mobile Bottom Navigation */}
       <nav
         aria-label="底部导航"
-        className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-[var(--color-border)] bg-[var(--color-surface)]/95 px-1 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-lg md:hidden"
+        className="fixed inset-x-0 bottom-0 z-30 flex items-center gap-1 overflow-x-auto border-t border-[var(--color-border)] bg-[var(--color-surface)]/95 px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-lg md:hidden"
       >
-        {NAV_ITEMS.filter((it) => it.to !== '/transfer').map((item) => {
+        {NAV_ITEMS.map((item) => {
           const Icon = item.icon
           return (
             <NavLink
@@ -224,7 +228,7 @@ export function AppShell({ authStatus, siteTitle = 'Nastool Remake', children }:
               end={item.to === '/'}
               className={({ isActive }) =>
                 cn(
-                  'flex min-h-11 min-w-12 flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1 text-[11px] font-medium transition-colors',
+                  'flex min-h-11 min-w-13 shrink-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1 text-[11px] font-medium transition-colors',
                   isActive ? 'text-[var(--color-accent)]' : 'text-[var(--color-muted)]',
                 )
               }

@@ -8,7 +8,6 @@ import {
   Bot,
   Check,
   CheckCircle2,
-  Clock3,
   Copy,
   Download,
   FolderCog,
@@ -54,7 +53,6 @@ import { AISettingsPanel, TransferSettingsPanel } from '@/components/settings/Tr
 import {
   BackupPanel,
   NotificationsPanel,
-  SchedulerPanel,
 } from '@/components/settings/SystemOpsSettings'
 import { cn } from '@/lib/utils'
 
@@ -66,7 +64,6 @@ type SettingsTabId =
   | 'ai'
   | 'notify'
   | 'backup'
-  | 'scheduler'
   | 'security'
   | 'authentik'
   | 'appearance'
@@ -79,7 +76,6 @@ const SETTINGS_TABS: { id: SettingsTabId; label: string; icon: typeof Sliders }[
   { id: 'ai', label: 'AI 识别', icon: Bot },
   { id: 'notify', label: '消息通知', icon: Bell },
   { id: 'backup', label: '备份恢复', icon: ArchiveRestore },
-  { id: 'scheduler', label: '计划任务', icon: Clock3 },
   { id: 'security', label: '账号与安全', icon: Shield },
   { id: 'authentik', label: 'Authentik 登录', icon: KeyRound },
   { id: 'appearance', label: '外观与系统', icon: Palette },
@@ -93,7 +89,6 @@ function normalizeTab(raw: string | null): SettingsTabId {
     raw === 'ai' ||
     raw === 'notify' ||
     raw === 'backup' ||
-    raw === 'scheduler' ||
     raw === 'security' ||
     raw === 'authentik' ||
     raw === 'appearance'
@@ -181,7 +176,6 @@ export function SettingsPage() {
         {activeTab === 'ai' ? <AISettingsPanel /> : null}
         {activeTab === 'notify' ? <NotificationsPanel /> : null}
         {activeTab === 'backup' ? <BackupPanel /> : null}
-        {activeTab === 'scheduler' ? <SchedulerPanel /> : null}
         {activeTab === 'security' ? <SecuritySettingsPanel /> : null}
         {activeTab === 'authentik' ? <AuthentikSettingsPanel /> : null}
         {activeTab === 'appearance' ? <AppearanceSettingsPanel /> : null}
@@ -201,6 +195,7 @@ function BasicSettingsPanel() {
   const [tmdbKey, setTmdbKey] = useState('')
   const [httpProxy, setHttpProxy] = useState('')
   const [logLevel, setLogLevel] = useState('info')
+  const [webPort, setWebPort] = useState('3000')
   const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null)
 
   useEffect(() => {
@@ -209,6 +204,7 @@ function BasicSettingsPanel() {
       setTmdbKey(systemQuery.data.hasTmdbKey ? SECRET_UNCHANGED : '')
       setHttpProxy(systemQuery.data.httpProxy)
       setLogLevel(systemQuery.data.logLevel || 'info')
+      setWebPort(String(systemQuery.data.webPort || systemQuery.data.port || '3000'))
     }
   }, [systemQuery.data])
 
@@ -221,6 +217,7 @@ function BasicSettingsPanel() {
           tmdbKey,
           httpProxy,
           logLevel,
+          webPort: Number.parseInt(webPort, 10) || 3000,
         }),
       }),
     onSuccess: async (res) => {
@@ -300,20 +297,39 @@ function BasicSettingsPanel() {
             />
           </div>
 
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor="sys-loglevel" className="text-sm font-medium">
-              日志级别
-            </label>
-            <select
-              id="sys-loglevel"
-              value={logLevel}
-              onChange={(e) => setLogLevel(e.target.value)}
-              className="flex h-10 w-full rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/80 px-3 text-sm text-[var(--color-text)] focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]"
-            >
-              <option value="info">Info（标准）</option>
-              <option value="debug">Debug（排错详细日志）</option>
-              <option value="warn">Warn（仅告警与错误）</option>
-            </select>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="sys-port" className="text-sm font-medium">
+                WEB 服务端口
+              </label>
+              <Input
+                id="sys-port"
+                type="number"
+                min={1}
+                max={65535}
+                value={webPort}
+                onChange={(e) => setWebPort(e.target.value)}
+                placeholder="3000"
+              />
+              <p className="text-xs text-[var(--color-muted)]">
+                当前运行端口：{systemQuery.data?.port || '3000'}（修改后重启服务或容器生效）
+              </p>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="sys-loglevel" className="text-sm font-medium">
+                日志级别
+              </label>
+              <select
+                id="sys-loglevel"
+                value={logLevel}
+                onChange={(e) => setLogLevel(e.target.value)}
+                className="flex h-10 w-full rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/80 px-3 text-sm text-[var(--color-text)] focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]"
+              >
+                <option value="info">Info（标准）</option>
+                <option value="debug">Debug（排错详细日志）</option>
+                <option value="warn">Warn（仅告警与错误）</option>
+              </select>
+            </div>
           </div>
 
           {systemQuery.data ? (

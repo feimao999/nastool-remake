@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useId, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
 import {
   Calendar,
   Check,
@@ -35,7 +36,6 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
-import { SubscribeCalendarView } from '@/components/subscribe/SubscribeCalendarView'
 import { cn } from '@/lib/utils'
 
 type MikanTab = 'subs' | 'calendar' | 'history'
@@ -54,7 +54,6 @@ const WEEKDAYS: { id: number; label: string }[] = [
 export function MikanPage() {
   const qc = useQueryClient()
   const [tab, setTab] = useState<MikanTab>('subs')
-  const [calendarMode, setCalendarMode] = useState<'weekly' | 'monthly'>('weekly')
   const [notice, setNotice] = useState('')
   const [errorMsg, setErrorMsg] = useState('')
   const [selectedIds, setSelectedIds] = useState<string[]>([])
@@ -437,7 +436,7 @@ export function MikanPage() {
           className="inline-flex items-center gap-1.5"
         >
           <Calendar className="h-4 w-4" />
-          订阅日历
+          每周排期
         </button>
         <button
           type="button"
@@ -606,75 +605,61 @@ export function MikanPage() {
         )}
       </div>
 
-      {/* Tab 2: Calendar */}
+      {/* Tab 2: Weekly Schedule */}
       <div role="tabpanel" hidden={tab !== 'calendar'} className="space-y-4">
-        <div className="flex flex-wrap gap-2">
-          <Button
-            type="button"
-            size="sm"
-            variant={calendarMode === 'weekly' ? 'default' : 'outline'}
-            onClick={() => setCalendarMode('weekly')}
-          >
-            Mikan 每周排期
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant={calendarMode === 'monthly' ? 'default' : 'outline'}
-            onClick={() => setCalendarMode('monthly')}
-          >
-            完整订阅日历（含电视剧 / 电影）
-          </Button>
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 py-2.5 text-xs">
+          <span className="text-[var(--color-muted)]">
+            按番剧每周更新时间分组展示；完整月历（含电影/电视剧首播日期）请前往「订阅日历」页查看
+          </span>
+          <Link to="/calendar" className="font-medium text-[var(--color-accent)] hover:underline">
+            打开完整订阅日历 →
+          </Link>
         </div>
 
-        {calendarMode === 'monthly' ? (
-          <SubscribeCalendarView />
-        ) : (
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
-            {WEEKDAYS.map((day) => {
-              const list = subs.filter((s) => (s.airWeekday ?? -1) === day.id)
-              return (
-                <Card key={day.id}>
-                  <CardHeader className="pb-2">
-                    <CardTitle className="flex items-center justify-between text-sm">
-                      <span>{day.label}</span>
-                      <Badge variant="outline">{list.length}</Badge>
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent className="space-y-2">
-                    {list.length === 0 ? (
-                      <p className="text-xs text-[var(--color-muted)]">无更新番剧</p>
-                    ) : (
-                      list.map((s) => (
-                        <button
-                          key={s.id}
-                          type="button"
-                          onClick={() => openDetail(s, 'missing')}
-                          className="flex w-full items-center gap-2.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/60 p-2 text-left transition-colors hover:border-[var(--color-accent)] cursor-pointer"
-                        >
-                          {s.posterUrl ? (
-                            <img
-                              src={s.posterUrl}
-                              alt={s.name}
-                              className="h-12 w-9 shrink-0 rounded-md object-cover"
-                            />
-                          ) : null}
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate text-xs font-semibold">{s.name}</p>
-                            <p className="text-[11px] text-[var(--color-muted)]">
-                              {s.subgroupName || '未知字幕组'} · {s.downloadedEpisodes?.length ?? 0}/
-                              {s.totalEpisodes || '?'} 集
-                            </p>
-                          </div>
-                        </button>
-                      ))
-                    )}
-                  </CardContent>
-                </Card>
-              )
-            })}
-          </div>
-        )}
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
+          {WEEKDAYS.map((day) => {
+            const list = subs.filter((s) => (s.airWeekday ?? -1) === day.id)
+            return (
+              <Card key={day.id}>
+                <CardHeader className="pb-2">
+                  <CardTitle className="flex items-center justify-between text-sm">
+                    <span>{day.label}</span>
+                    <Badge variant="outline">{list.length}</Badge>
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-2">
+                  {list.length === 0 ? (
+                    <p className="text-xs text-[var(--color-muted)]">无更新番剧</p>
+                  ) : (
+                    list.map((s) => (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => openDetail(s, 'missing')}
+                        className="flex w-full items-center gap-2.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/60 p-2 text-left transition-colors hover:border-[var(--color-accent)] cursor-pointer"
+                      >
+                        {s.posterUrl ? (
+                          <img
+                            src={s.posterUrl}
+                            alt={s.name}
+                            className="h-12 w-9 shrink-0 rounded-md object-cover"
+                          />
+                        ) : null}
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-xs font-semibold">{s.name}</p>
+                          <p className="text-[11px] text-[var(--color-muted)]">
+                            {s.subgroupName || '未知字幕组'} · {s.downloadedEpisodes?.length ?? 0}/
+                            {s.totalEpisodes || '?'} 集
+                          </p>
+                        </div>
+                      </button>
+                    ))
+                  )}
+                </CardContent>
+              </Card>
+            )
+          })}
+        </div>
       </div>
 
       {/* Tab 3: History */}

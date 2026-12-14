@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/feimao999/nastool-remake/internal/auth"
@@ -16,6 +17,7 @@ type SystemBasicSettings struct {
 	TMDBKey   string `json:"tmdbKey,omitempty"`
 	HTTPProxy string `json:"httpProxy"`
 	LogLevel  string `json:"logLevel"`
+	WebPort   int    `json:"webPort,omitempty"`
 }
 
 func (s *Server) loadSystemBasic(ctx context.Context) (SystemBasicSettings, error) {
@@ -39,14 +41,23 @@ func (s *Server) handleGetSystemSettings(w http.ResponseWriter, r *http.Request,
 		writeError(w, http.StatusInternalServerError, "db_error", "读取基础设置失败")
 		return
 	}
+	webPort := cfg.WebPort
+	if webPort <= 0 {
+		if p, perr := strconv.Atoi(s.cfg.Port); perr == nil && p > 0 {
+			webPort = p
+		} else {
+			webPort = 3000
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"siteTitle":     cfg.SiteTitle,
-		"hasTmdbKey":    strings.TrimSpace(cfg.TMDBKey) != "",
-		"httpProxy":     cfg.HTTPProxy,
-		"logLevel":      cfg.LogLevel,
-		"dataDir":       s.cfg.DataDir,
-		"port":          s.cfg.Port,
-		"disableLocal":  s.auth.DisableLocalLogin(),
+		"siteTitle":    cfg.SiteTitle,
+		"hasTmdbKey":   strings.TrimSpace(cfg.TMDBKey) != "",
+		"httpProxy":    cfg.HTTPProxy,
+		"logLevel":     cfg.LogLevel,
+		"webPort":      webPort,
+		"dataDir":      s.cfg.DataDir,
+		"port":         s.cfg.Port,
+		"disableLocal": s.auth.DisableLocalLogin(),
 	})
 }
 
@@ -56,6 +67,7 @@ func (s *Server) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Reque
 		TMDBKey   string `json:"tmdbKey"`
 		HTTPProxy string `json:"httpProxy"`
 		LogLevel  string `json:"logLevel"`
+		WebPort   int    `json:"webPort"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json", "请求格式无效")
@@ -68,10 +80,20 @@ func (s *Server) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	webPort := body.WebPort
+	if webPort == 0 {
+		webPort = existing.WebPort
+	}
+	if webPort < 0 || webPort > 65535 {
+		writeError(w, http.StatusBadRequest, "invalid_port", "WEB 服务端口必须在 1 ~ 65535 之间")
+		return
+	}
+
 	next := SystemBasicSettings{
 		SiteTitle: strings.TrimSpace(body.SiteTitle),
 		HTTPProxy: strings.TrimSpace(body.HTTPProxy),
 		LogLevel:  strings.ToLower(strings.TrimSpace(body.LogLevel)),
+		WebPort:   webPort,
 	}
 	if next.SiteTitle == "" {
 		next.SiteTitle = "Nastool Remake"
@@ -91,13 +113,21 @@ func (s *Server) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	restartRequired := next.WebPort > 0 && strconv.Itoa(next.WebPort) != s.cfg.Port
+	msg := "基础设置已保存"
+	if restartRequired {
+		msg = "基础设置已保存；WEB 服务端口已设为 " + strconv.Itoa(next.WebPort) + "，重启服务或容器后生效"
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":         true,
-		"message":    "基础设置已保存",
-		"siteTitle":  next.SiteTitle,
-		"hasTmdbKey": strings.TrimSpace(next.TMDBKey) != "",
-		"httpProxy":  next.HTTPProxy,
-		"logLevel":   next.LogLevel,
+		"ok":              true,
+		"message":         msg,
+		"restartRequired": restartRequired,
+		"siteTitle":       next.SiteTitle,
+		"hasTmdbKey":      strings.TrimSpace(next.TMDBKey) != "",
+		"httpProxy":       next.HTTPProxy,
+		"logLevel":        next.LogLevel,
+		"webPort":         next.WebPort,
 	})
 }
 

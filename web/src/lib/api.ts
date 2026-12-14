@@ -32,6 +32,7 @@ export interface SystemSettingsResponse {
   hasTmdbKey: boolean
   httpProxy: string
   logLevel: string
+  webPort: number
   dataDir: string
   port: string
   disableLocal: boolean

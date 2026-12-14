@@ -1,5 +1,6 @@
 import { FormEvent, useId, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
 import {
   BookmarkPlus,
   Calendar,
@@ -33,10 +34,9 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
-import { SubscribeCalendarView } from '@/components/subscribe/SubscribeCalendarView'
 import { cn } from '@/lib/utils'
 
-type SubTab = 'media' | 'calendar' | 'rss' | 'history'
+type SubTab = 'media' | 'rss' | 'history'
 
 export function SubscribePage() {
   const qc = useQueryClient()
@@ -334,6 +334,13 @@ export function SubscribePage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Link
+            to="/calendar"
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-xs font-medium hover:border-[var(--color-accent)]"
+          >
+            <Calendar className="h-4 w-4" />
+            订阅日历
+          </Link>
           <Button variant="outline" size="sm" onClick={() => openAddTask()}>
             <Rss className="h-4 w-4" />
             添加 RSS 任务
@@ -366,16 +373,6 @@ export function SubscribePage() {
         >
           <BookmarkPlus className="h-4 w-4" />
           电影 / 剧集订阅 ({allSubs.length})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'calendar'}
-          onClick={() => setTab('calendar')}
-          className="inline-flex items-center gap-1.5"
-        >
-          <Calendar className="h-4 w-4" />
-          订阅日历
         </button>
         <button
           type="button"
@@ -555,20 +552,7 @@ export function SubscribePage() {
         )}
       </div>
 
-      {/* Tab 2: Unified Subscribe Calendar */}
-      <div role="tabpanel" hidden={tab !== 'calendar'}>
-        <SubscribeCalendarView
-          onSelectTVSub={(subId) => {
-            const found = allSubs.find((x) => x.id === subId)
-            if (found) {
-              setActiveMediaSub(found)
-              missDlgRef.current?.showModal()
-            }
-          }}
-        />
-      </div>
-
-      {/* Tab 3: Custom RSS Tasks */}
+      {/* Tab 2: Custom RSS Tasks */}
       <div role="tabpanel" hidden={tab !== 'rss'}>
         {tasks.length === 0 ? (
           <Card>

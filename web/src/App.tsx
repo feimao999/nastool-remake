@@ -2,10 +2,12 @@ import { Navigate, Route, Routes } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { AppShell } from '@/components/layout/AppShell'
 import { AuthStatusResponse, SystemSettingsResponse, apiRequest } from '@/lib/api'
+import { CalendarPage } from '@/pages/CalendarPage'
 import { DashboardPage } from '@/pages/DashboardPage'
 import { DownloadsPage } from '@/pages/DownloadsPage'
 import { LoginPage } from '@/pages/LoginPage'
 import { MikanPage } from '@/pages/MikanPage'
+import { ServicePage } from '@/pages/ServicePage'
 import { SettingsPage } from '@/pages/SettingsPage'
 import { SubscribePage } from '@/pages/SubscribePage'
 import { TransferPage } from '@/pages/TransferPage'
@@ -67,8 +69,10 @@ export default function App() {
         <Route path="/downloads" element={<DownloadsPage />} />
         <Route path="/subscribe" element={<SubscribePage />} />
         <Route path="/discover" element={<Navigate to="/subscribe" replace />} />
+        <Route path="/calendar" element={<CalendarPage />} />
         <Route path="/mikan" element={<MikanPage />} />
         <Route path="/transfer" element={<TransferPage />} />
+        <Route path="/service" element={<ServicePage />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="/login" element={<Navigate to="/" replace />} />
         <Route path="*" element={<Navigate to="/" replace />} />

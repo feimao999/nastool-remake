@@ -105,4 +105,12 @@ func TestPhase5NotifyBackupLogsAndSchedulerAPI(t *testing.T) {
 	if rec = doReq(http.MethodGet, "/api/logs", ""); rec.Code != http.StatusOK {
 		t.Fatalf("logs list failed: %d %s", rec.Code, rec.Body.String())
 	}
+
+	// 5. WebPort setting validation & persistence
+	if rec = doReq(http.MethodPut, "/api/settings/system", `{"siteTitle":"PortTest","webPort":99999}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid port, got %d %s", rec.Code, rec.Body.String())
+	}
+	if rec = doReq(http.MethodPut, "/api/settings/system", `{"siteTitle":"PortTest","webPort":8088,"logLevel":"info"}`); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"restartRequired":true`) {
+		t.Fatalf("expected restartRequired=true for changed webPort, got %d %s", rec.Code, rec.Body.String())
+	}
 }

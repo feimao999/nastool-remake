@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -45,6 +46,13 @@ func main() {
 			log.Printf("close database error: %v", err)
 		}
 	}()
+
+	var basicPort struct {
+		WebPort int `json:"webPort"`
+	}
+	if ok, _ := database.GetConfig(context.Background(), "system.basic", &basicPort); ok && basicPort.WebPort >= 1 && basicPort.WebPort <= 65535 {
+		cfg.Port = strconv.Itoa(basicPort.WebPort)
+	}
 
 	authSvc := auth.NewService(database, cfg.DisableLocalLogin)
 	if err := authSvc.BootstrapFromEnv(context.Background()); err != nil {
