@@ -1,7 +1,8 @@
 import { ReactNode } from 'react'
-import { NavLink, useNavigate } from 'react-router-dom'
+import { Link, NavLink, useNavigate } from 'react-router-dom'
 import {
   Compass,
+  Download,
   Film,
   FolderSync,
   LayoutDashboard,
@@ -10,8 +11,14 @@ import {
   ShieldCheck,
   Tv,
 } from 'lucide-react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { AuthStatusResponse, apiRequest } from '@/lib/api'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  AuthStatusResponse,
+  DownloaderDashboardData,
+  MediaDashboardData,
+  apiRequest,
+} from '@/lib/api'
+import { formatSpeed } from '@/lib/format'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -24,6 +31,7 @@ interface AppShellProps {
 
 const NAV_ITEMS = [
   { to: '/', label: '首页看板', mobileLabel: '首页', icon: LayoutDashboard, badge: '' },
+  { to: '/downloads', label: '下载任务', mobileLabel: '下载', icon: Download, badge: '' },
   { to: '/discover', label: '探索订阅', mobileLabel: '订阅', icon: Compass, badge: 'P4' },
   { to: '/mikan', label: 'Mikan 追番', mobileLabel: '追番', icon: Tv, badge: 'P4' },
   { to: '/transfer', label: '媒体整理', mobileLabel: '整理', icon: FolderSync, badge: 'P3' },
@@ -34,6 +42,18 @@ export function AppShell({ authStatus, siteTitle = 'Nastool Remake', children }:
   const navigate = useNavigate()
   const queryClient = useQueryClient()
 
+  const mediaQuery = useQuery({
+    queryKey: ['media-dashboard'],
+    queryFn: () => apiRequest<MediaDashboardData>('/api/media/dashboard'),
+    staleTime: 30_000,
+  })
+
+  const dlQuery = useQuery({
+    queryKey: ['downloader-overview', 'all'],
+    queryFn: () => apiRequest<DownloaderDashboardData>('/api/downloader/overview'),
+    refetchInterval: 10_000,
+  })
+
   const logoutMutation = useMutation({
     mutationFn: () => apiRequest('/api/auth/logout', { method: 'POST' }),
     onSuccess: async () => {
@@ -41,6 +61,9 @@ export function AppShell({ authStatus, siteTitle = 'Nastool Remake', children }:
       navigate('/login', { replace: true })
     },
   })
+
+  const mediaStatus = mediaQuery.data?.status
+  const dlStatus = dlQuery.data?.status
 
   return (
     <div className="min-h-dvh bg-[radial-gradient(ellipse_at_top_right,_rgba(99,102,241,0.14),_transparent_50%)] md:flex">
@@ -125,6 +148,30 @@ export function AppShell({ authStatus, siteTitle = 'Nastool Remake', children }:
 
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col pb-20 md:pb-0">
+        {/* Desktop Top Status Strip */}
+        <div className="hidden items-center justify-end gap-2 border-b border-[var(--color-border)] bg-[var(--color-surface)]/70 px-8 py-2.5 backdrop-blur-md md:flex">
+          <StatusPill
+            to="/settings?tab=media"
+            label={mediaStatus?.type === 'jellyfin' ? 'Jellyfin' : 'Emby'}
+            configured={Boolean(mediaStatus?.configured && mediaStatus?.enabled)}
+            online={Boolean(mediaStatus?.online)}
+            detail={mediaStatus?.online ? mediaStatus.serverName || '在线' : '未启用或离线'}
+          />
+          <StatusPill
+            to="/downloads"
+            label="qBittorrent"
+            configured={Boolean(dlStatus?.configured && dlStatus?.enabled)}
+            online={Boolean(dlStatus?.online)}
+            detail={
+              dlStatus?.online
+                ? `↓ ${formatSpeed(dlStatus.downloadSpeed)} · ↑ ${formatSpeed(dlStatus.uploadSpeed)}`
+                : dlStatus?.inCooldown
+                  ? '离线冷却中'
+                  : '未启用或离线'
+            }
+          />
+        </div>
+
         {/* Mobile Header */}
         <header className="sticky top-0 z-20 flex items-center justify-between border-b border-[var(--color-border)] bg-[var(--color-surface)]/90 px-4 py-3 backdrop-blur-md md:hidden">
           <div className="flex items-center gap-2.5">
@@ -133,15 +180,30 @@ export function AppShell({ authStatus, siteTitle = 'Nastool Remake', children }:
             </div>
             <span className="text-sm font-bold">{siteTitle}</span>
           </div>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => logoutMutation.mutate()}
-            disabled={logoutMutation.isPending}
-          >
-            <LogOut className="h-4 w-4" />
-            退出
-          </Button>
+          <div className="flex items-center gap-2">
+            <span
+              className={cn(
+                'h-2.5 w-2.5 rounded-full',
+                mediaStatus?.online ? 'bg-emerald-500' : 'bg-slate-400',
+              )}
+              title="媒体服务器状态"
+            />
+            <span
+              className={cn(
+                'h-2.5 w-2.5 rounded-full',
+                dlStatus?.online ? 'bg-emerald-500' : 'bg-slate-400',
+              )}
+              title="下载器状态"
+            />
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => logoutMutation.mutate()}
+              disabled={logoutMutation.isPending}
+            >
+              <LogOut className="h-4 w-4" />
+            </Button>
+          </div>
         </header>
 
         <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-8">{children}</main>
@@ -150,9 +212,9 @@ export function AppShell({ authStatus, siteTitle = 'Nastool Remake', children }:
       {/* Mobile Bottom Navigation */}
       <nav
         aria-label="底部导航"
-        className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-[var(--color-border)] bg-[var(--color-surface)]/95 px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-lg md:hidden"
+        className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-[var(--color-border)] bg-[var(--color-surface)]/95 px-1 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-lg md:hidden"
       >
-        {NAV_ITEMS.map((item) => {
+        {NAV_ITEMS.filter((it) => !it.badge || it.to === '/mikan').map((item) => {
           const Icon = item.icon
           return (
             <NavLink
@@ -161,7 +223,7 @@ export function AppShell({ authStatus, siteTitle = 'Nastool Remake', children }:
               end={item.to === '/'}
               className={({ isActive }) =>
                 cn(
-                  'flex min-h-11 min-w-14 flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1 text-[11px] font-medium transition-colors',
+                  'flex min-h-11 min-w-12 flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1 text-[11px] font-medium transition-colors',
                   isActive ? 'text-[var(--color-accent)]' : 'text-[var(--color-muted)]',
                 )
               }
@@ -173,5 +235,35 @@ export function AppShell({ authStatus, siteTitle = 'Nastool Remake', children }:
         })}
       </nav>
     </div>
+  )
+}
+
+function StatusPill({
+  to,
+  label,
+  configured,
+  online,
+  detail,
+}: {
+  to: string
+  label: string
+  configured: boolean
+  online: boolean
+  detail: string
+}) {
+  return (
+    <Link
+      to={to}
+      className="inline-flex items-center gap-2 rounded-full border border-[var(--color-border)] bg-[var(--color-elevated)]/70 px-3 py-1 text-xs transition-colors hover:border-[var(--color-accent)]"
+    >
+      <span
+        className={cn(
+          'h-2 w-2 rounded-full',
+          !configured ? 'bg-slate-400' : online ? 'bg-emerald-500' : 'bg-rose-500',
+        )}
+      />
+      <span className="font-medium">{label}</span>
+      <span className="text-[var(--color-muted)]">{detail}</span>
+    </Link>
   )
 }

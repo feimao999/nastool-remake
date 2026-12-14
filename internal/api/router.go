@@ -9,6 +9,8 @@ import (
 	"github.com/feimao999/nastool-remake/internal/auth"
 	"github.com/feimao999/nastool-remake/internal/config"
 	"github.com/feimao999/nastool-remake/internal/db"
+	"github.com/feimao999/nastool-remake/internal/downloader"
+	"github.com/feimao999/nastool-remake/internal/media"
 )
 
 type healthPayload struct {
@@ -25,27 +27,42 @@ type Dependencies struct {
 	Config     config.Config
 	DB         *db.DB
 	Auth       *auth.Service
+	Media      *media.Service
+	Downloader *downloader.Service
 	StartedAt  time.Time
 	WebHandler http.Handler
 }
 
 // Server serves REST API endpoints and the embedded SPA.
 type Server struct {
-	cfg       config.Config
-	db        *db.DB
-	auth      *auth.Service
-	startedAt time.Time
+	cfg        config.Config
+	db         *db.DB
+	auth       *auth.Service
+	media      *media.Service
+	downloader *downloader.Service
+	startedAt  time.Time
 }
 
 type authedHandler func(http.ResponseWriter, *http.Request, *auth.SessionInfo)
 
 // NewRouter builds the root HTTP handler combining /api endpoints and the embedded SPA.
 func NewRouter(deps Dependencies) http.Handler {
+	mediaSvc := deps.Media
+	if mediaSvc == nil {
+		mediaSvc = media.NewService(deps.DB)
+	}
+	dlSvc := deps.Downloader
+	if dlSvc == nil {
+		dlSvc = downloader.NewService(deps.DB)
+	}
+
 	s := &Server{
-		cfg:       deps.Config,
-		db:        deps.DB,
-		auth:      deps.Auth,
-		startedAt: deps.StartedAt,
+		cfg:        deps.Config,
+		db:         deps.DB,
+		auth:       deps.Auth,
+		media:      mediaSvc,
+		downloader: dlSvc,
+		startedAt:  deps.StartedAt,
 	}
 
 	mux := http.NewServeMux()
@@ -71,6 +88,25 @@ func NewRouter(deps Dependencies) http.Handler {
 	mux.HandleFunc("PUT /api/settings/authentik", s.requireAuth(s.handleUpdateAuthentikSettings))
 	mux.HandleFunc("POST /api/settings/authentik/test", s.requireAuth(s.handleTestAuthentikSettings))
 	mux.HandleFunc("POST /api/settings/authentik/unbind", s.requireAuth(s.handleUnbindAuthentik))
+
+	// Media server & image cache proxy
+	mux.HandleFunc("POST /api/media/webhook", s.handleMediaWebhook)
+	mux.HandleFunc("GET /api/media/dashboard", s.requireAuth(s.handleMediaDashboard))
+	mux.HandleFunc("GET /api/media/image/{itemId}", s.requireAuth(s.handleMediaImage))
+	mux.HandleFunc("POST /api/media/refresh", s.requireAuth(s.handleMediaRefresh))
+	mux.HandleFunc("GET /api/settings/media", s.requireAuth(s.handleGetMediaSettings))
+	mux.HandleFunc("PUT /api/settings/media", s.requireAuth(s.handleUpdateMediaSettings))
+	mux.HandleFunc("POST /api/settings/media/test", s.requireAuth(s.handleTestMediaSettings))
+
+	// Downloader & storage
+	mux.HandleFunc("GET /api/downloader/overview", s.requireAuth(s.handleDownloaderOverview))
+	mux.HandleFunc("POST /api/downloader/reconnect", s.requireAuth(s.handleDownloaderReconnect))
+	mux.HandleFunc("POST /api/downloader/torrents/action", s.requireAuth(s.handleTorrentAction))
+	mux.HandleFunc("POST /api/downloader/torrents/add", s.requireAuth(s.handleAddTorrent))
+	mux.HandleFunc("GET /api/settings/downloader", s.requireAuth(s.handleGetDownloaderSettings))
+	mux.HandleFunc("PUT /api/settings/downloader", s.requireAuth(s.handleUpdateDownloaderSettings))
+	mux.HandleFunc("POST /api/settings/downloader/test", s.requireAuth(s.handleTestDownloaderSettings))
+	mux.HandleFunc("GET /api/system/storage", s.requireAuth(s.handleSystemStorage))
 
 	// Reject unknown API paths as JSON 404 instead of falling through to SPA HTML.
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {

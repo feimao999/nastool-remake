@@ -62,6 +62,125 @@ export interface AuthentikSettingsResponse {
   disableLocalLogin: boolean
 }
 
+export type MediaServerType = 'emby' | 'jellyfin'
+
+export interface MediaConfigView {
+  type: MediaServerType
+  enable: boolean
+  host: string
+  playHost: string
+  hasApiKey: boolean
+  username: string
+  insecureSkipVerify: boolean
+}
+
+export interface MediaSettingsResponse {
+  config: MediaConfigView
+  webhookUrl: string
+}
+
+export interface MediaServerStatus {
+  configured: boolean
+  enabled: boolean
+  online: boolean
+  type: MediaServerType
+  serverName?: string
+  version?: string
+  serverId?: string
+  error?: string
+}
+
+export interface MediaCounts {
+  movieCount: number
+  seriesCount: number
+  episodeCount: number
+}
+
+export interface MediaLibraryItem {
+  id: string
+  name: string
+  collectionType: string
+  imageUrl: string
+}
+
+export interface MediaCard {
+  id: string
+  name: string
+  type: string
+  imageUrl: string
+  playUrl: string
+  percent?: number
+}
+
+export interface MediaDashboardData {
+  status: MediaServerStatus
+  counts: MediaCounts
+  libraries: MediaLibraryItem[]
+  resume: MediaCard[]
+  latest: MediaCard[]
+}
+
+export interface DownloaderConfigView {
+  type: 'qbittorrent'
+  enable: boolean
+  host: string
+  username: string
+  hasPassword: boolean
+  insecureSkipVerify: boolean
+  defaultSavePath: string
+  defaultCategory: string
+  defaultTags: string
+  paused: boolean
+}
+
+export interface DownloaderSettingsResponse {
+  config: DownloaderConfigView
+}
+
+export interface DownloaderStatus {
+  configured: boolean
+  enabled: boolean
+  online: boolean
+  inCooldown: boolean
+  retryAfterSeconds: number
+  type: 'qbittorrent'
+  version?: string
+  downloadSpeed: number
+  uploadSpeed: number
+  freeDiskBytes: number
+  activeCount: number
+  totalCount: number
+  error?: string
+  message?: string
+}
+
+export interface TorrentItem {
+  hash: string
+  name: string
+  size: number
+  progress: number
+  dlSpeed: number
+  upSpeed: number
+  eta: number
+  state: string
+  category: string
+  tags: string
+  savePath: string
+  addedOn: number
+}
+
+export interface DownloaderDashboardData {
+  status: DownloaderStatus
+  torrents: TorrentItem[]
+  categories: string[]
+}
+
+export interface StorageInfoResponse {
+  path: string
+  freeBytes: number
+  totalBytes: number
+}
+
 export class ApiError extends Error {
   status: number
   code: string

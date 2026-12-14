@@ -6,6 +6,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Download,
   KeyRound,
   Link2,
   Monitor,
@@ -17,13 +18,17 @@ import {
   Shield,
   Sliders,
   Sun,
+  Tv,
   Unlink,
 } from 'lucide-react'
 import {
   AdminMeResponse,
   ApiError,
   AuthentikSettingsResponse,
+  DownloaderSettingsResponse,
   HealthResponse,
+  MediaServerType,
+  MediaSettingsResponse,
   SECRET_UNCHANGED,
   SystemSettingsResponse,
   apiRequest,
@@ -42,17 +47,25 @@ import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
 
-type SettingsTabId = 'basic' | 'security' | 'authentik' | 'appearance'
+type SettingsTabId = 'basic' | 'media' | 'downloader' | 'security' | 'authentik' | 'appearance'
 
 const SETTINGS_TABS: { id: SettingsTabId; label: string; icon: typeof Sliders }[] = [
   { id: 'basic', label: '基础设置', icon: Sliders },
+  { id: 'media', label: '媒体服务器', icon: Tv },
+  { id: 'downloader', label: '下载器', icon: Download },
   { id: 'security', label: '账号与安全', icon: Shield },
   { id: 'authentik', label: 'Authentik 登录', icon: KeyRound },
   { id: 'appearance', label: '外观与系统', icon: Palette },
 ]
 
 function normalizeTab(raw: string | null): SettingsTabId {
-  if (raw === 'security' || raw === 'authentik' || raw === 'appearance') {
+  if (
+    raw === 'media' ||
+    raw === 'downloader' ||
+    raw === 'security' ||
+    raw === 'authentik' ||
+    raw === 'appearance'
+  ) {
     return raw
   }
   return 'basic'
@@ -130,6 +143,8 @@ export function SettingsPage() {
 
       <div role="tabpanel" aria-labelledby={`tab-${activeTab}`} className="focus:outline-none">
         {activeTab === 'basic' ? <BasicSettingsPanel /> : null}
+        {activeTab === 'media' ? <MediaSettingsPanel /> : null}
+        {activeTab === 'downloader' ? <DownloaderSettingsPanel /> : null}
         {activeTab === 'security' ? <SecuritySettingsPanel /> : null}
         {activeTab === 'authentik' ? <AuthentikSettingsPanel /> : null}
         {activeTab === 'appearance' ? <AppearanceSettingsPanel /> : null}
@@ -886,5 +901,472 @@ function AppearanceSettingsPanel() {
         </CardContent>
       </Card>
     </div>
+  )
+}
+
+function MediaSettingsPanel() {
+  const queryClient = useQueryClient()
+  const mediaQuery = useQuery({
+    queryKey: ['settings-media'],
+    queryFn: () => apiRequest<MediaSettingsResponse>('/api/settings/media'),
+  })
+
+  const [type, setType] = useState<MediaServerType>('emby')
+  const [enable, setEnable] = useState(false)
+  const [host, setHost] = useState('')
+  const [playHost, setPlayHost] = useState('')
+  const [apiKey, setApiKey] = useState('')
+  const [username, setUsername] = useState('')
+  const [insecureSkipVerify, setInsecureSkipVerify] = useState(false)
+  const [copiedWebhook, setCopiedWebhook] = useState(false)
+  const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null)
+
+  useEffect(() => {
+    if (mediaQuery.data?.config) {
+      const c = mediaQuery.data.config
+      setType(c.type)
+      setEnable(c.enable)
+      setHost(c.host)
+      setPlayHost(c.playHost)
+      setApiKey(c.hasApiKey ? SECRET_UNCHANGED : '')
+      setUsername(c.username)
+      setInsecureSkipVerify(c.insecureSkipVerify)
+    }
+  }, [mediaQuery.data])
+
+  const payload = () => ({
+    type,
+    enable,
+    host,
+    playHost,
+    apiKey,
+    username,
+    insecureSkipVerify,
+  })
+
+  const saveMutation = useMutation({
+    mutationFn: () =>
+      apiRequest<{ ok: boolean; message: string }>('/api/settings/media', {
+        method: 'PUT',
+        body: JSON.stringify(payload()),
+      }),
+    onSuccess: async (res) => {
+      setFeedback({ ok: true, msg: res.message || '媒体服务器配置已保存' })
+      await queryClient.invalidateQueries({ queryKey: ['settings-media'] })
+      await queryClient.invalidateQueries({ queryKey: ['media-dashboard'] })
+    },
+    onError: (err) => {
+      setFeedback({ ok: false, msg: err instanceof ApiError ? err.message : '保存失败' })
+    },
+  })
+
+  const testMutation = useMutation({
+    mutationFn: () =>
+      apiRequest<{ ok: boolean; message: string }>('/api/settings/media/test', {
+        method: 'POST',
+        body: JSON.stringify(payload()),
+      }),
+    onSuccess: (res) => {
+      setFeedback({ ok: true, msg: res.message })
+    },
+    onError: (err) => {
+      setFeedback({ ok: false, msg: err instanceof ApiError ? err.message : '连接测试失败' })
+    },
+  })
+
+  const copyWebhook = async () => {
+    if (!mediaQuery.data?.webhookUrl) return
+    await navigator.clipboard.writeText(mediaQuery.data.webhookUrl)
+    setCopiedWebhook(true)
+    setTimeout(() => setCopiedWebhook(false), 1800)
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Emby / Jellyfin 媒体服务器</CardTitle>
+        <CardDescription>
+          连接后首页将展示媒体库、正在观看与最新入库，海报通过内置内存缓存中转不写入磁盘
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            setFeedback(null)
+            saveMutation.mutate()
+          }}
+          className="flex max-w-2xl flex-col gap-4"
+        >
+          <div className="flex items-center justify-between rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/50 px-3.5 py-2.5">
+            <div>
+              <p className="text-sm font-medium">启用媒体服务器联动</p>
+              <p className="text-xs text-[var(--color-muted)]">关闭后首页不请求媒体库且不报错</p>
+            </div>
+            <Switch checked={enable} onCheckedChange={setEnable} label="启用媒体服务器联动" />
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="media-type" className="text-sm font-medium">
+                服务器类型
+              </label>
+              <select
+                id="media-type"
+                value={type}
+                onChange={(e) => setType(e.target.value as MediaServerType)}
+                className="flex h-10 w-full rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/80 px-3 text-sm text-[var(--color-text)] focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]"
+              >
+                <option value="emby">Emby</option>
+                <option value="jellyfin">Jellyfin</option>
+              </select>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="media-user" className="text-sm font-medium">
+                指定用户名（可选）
+              </label>
+              <Input
+                id="media-user"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="留空则自动选取管理员账号"
+                spellCheck={false}
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="media-host" className="text-sm font-medium">
+              服务器地址
+            </label>
+            <Input
+              id="media-host"
+              value={host}
+              onChange={(e) => setHost(e.target.value)}
+              placeholder="例如 http://192.168.0.10:8096"
+              spellCheck={false}
+            />
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="media-play-host" className="text-sm font-medium">
+              外部播放跳转地址（可选）
+            </label>
+            <Input
+              id="media-play-host"
+              value={playHost}
+              onChange={(e) => setPlayHost(e.target.value)}
+              placeholder="外网反代域名（留空则与上方内网地址相同）"
+              spellCheck={false}
+            />
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="media-apikey" className="text-sm font-medium">
+              API Key
+            </label>
+            <Input
+              id="media-apikey"
+              type="password"
+              value={apiKey === SECRET_UNCHANGED ? '' : apiKey}
+              onChange={(e) => setApiKey(e.target.value)}
+              placeholder={
+                mediaQuery.data?.config.hasApiKey
+                  ? '已保存（留空不修改，输入新值则覆盖）'
+                  : '在 Emby / Jellyfin 控制台「API 密钥」生成'
+              }
+            />
+          </div>
+
+          <div className="flex items-center justify-between rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/50 px-3.5 py-2.5">
+            <div>
+              <p className="text-sm font-medium">跳过 HTTPS 自签名证书校验</p>
+              <p className="text-xs text-[var(--color-muted)]">仅内网使用自签名 HTTPS 时开启</p>
+            </div>
+            <Switch
+              checked={insecureSkipVerify}
+              onCheckedChange={setInsecureSkipVerify}
+              label="跳过媒体服务器证书校验"
+            />
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <span className="text-sm font-medium">Webhook 接收地址（将 &lt;你的API_Key&gt; 替换为安全页密钥）</span>
+            <div className="flex items-center gap-2">
+              <Input readOnly value={mediaQuery.data?.webhookUrl || ''} className="font-mono text-xs" />
+              <Button type="button" variant="outline" size="icon" onClick={copyWebhook}>
+                {copiedWebhook ? <Check className="h-4 w-4 text-emerald-500" /> : <Copy className="h-4 w-4" />}
+              </Button>
+            </div>
+          </div>
+
+          {feedback ? (
+            <p
+              className={cn(
+                'text-sm',
+                feedback.ok
+                  ? 'text-[light-dark(#047857,#6ee7b7)]'
+                  : 'text-[light-dark(#be123c,#fda4af)]',
+              )}
+            >
+              {feedback.msg}
+            </p>
+          ) : null}
+
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setFeedback(null)
+                testMutation.mutate()
+              }}
+              disabled={testMutation.isPending}
+            >
+              {testMutation.isPending ? '测试中...' : '测试连通'}
+            </Button>
+            <Button type="submit" disabled={saveMutation.isPending}>
+              <Save className="h-4 w-4" />
+              {saveMutation.isPending ? '保存中...' : '保存配置'}
+            </Button>
+          </div>
+        </form>
+      </CardContent>
+    </Card>
+  )
+}
+
+function DownloaderSettingsPanel() {
+  const queryClient = useQueryClient()
+  const dlQuery = useQuery({
+    queryKey: ['settings-downloader'],
+    queryFn: () => apiRequest<DownloaderSettingsResponse>('/api/settings/downloader'),
+  })
+
+  const [enable, setEnable] = useState(false)
+  const [host, setHost] = useState('')
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [insecureSkipVerify, setInsecureSkipVerify] = useState(false)
+  const [defaultSavePath, setDefaultSavePath] = useState('')
+  const [defaultCategory, setDefaultCategory] = useState('')
+  const [defaultTags, setDefaultTags] = useState('')
+  const [paused, setPaused] = useState(false)
+  const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null)
+
+  useEffect(() => {
+    if (dlQuery.data?.config) {
+      const c = dlQuery.data.config
+      setEnable(c.enable)
+      setHost(c.host)
+      setUsername(c.username)
+      setPassword(c.hasPassword ? SECRET_UNCHANGED : '')
+      setInsecureSkipVerify(c.insecureSkipVerify)
+      setDefaultSavePath(c.defaultSavePath)
+      setDefaultCategory(c.defaultCategory)
+      setDefaultTags(c.defaultTags)
+      setPaused(c.paused)
+    }
+  }, [dlQuery.data])
+
+  const payload = () => ({
+    type: 'qbittorrent' as const,
+    enable,
+    host,
+    username,
+    password,
+    insecureSkipVerify,
+    defaultSavePath,
+    defaultCategory,
+    defaultTags,
+    paused,
+  })
+
+  const saveMutation = useMutation({
+    mutationFn: () =>
+      apiRequest<{ ok: boolean; message: string }>('/api/settings/downloader', {
+        method: 'PUT',
+        body: JSON.stringify(payload()),
+      }),
+    onSuccess: async (res) => {
+      setFeedback({ ok: true, msg: res.message || '下载器配置已保存' })
+      await queryClient.invalidateQueries({ queryKey: ['settings-downloader'] })
+      await queryClient.invalidateQueries({ queryKey: ['downloader-overview'] })
+    },
+    onError: (err) => {
+      setFeedback({ ok: false, msg: err instanceof ApiError ? err.message : '保存失败' })
+    },
+  })
+
+  const testMutation = useMutation({
+    mutationFn: () =>
+      apiRequest<{ ok: boolean; message: string }>('/api/settings/downloader/test', {
+        method: 'POST',
+        body: JSON.stringify(payload()),
+      }),
+    onSuccess: async (res) => {
+      setFeedback({ ok: true, msg: res.message })
+      await queryClient.invalidateQueries({ queryKey: ['downloader-overview'] })
+    },
+    onError: (err) => {
+      setFeedback({ ok: false, msg: err instanceof ApiError ? err.message : '连接测试失败' })
+    },
+  })
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>qBittorrent 下载器配置</CardTitle>
+        <CardDescription>
+          支持 qBittorrent v4 与 v5；断线自动进入 15 分钟冷却，测试连通成功后立即解除冷却
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            setFeedback(null)
+            saveMutation.mutate()
+          }}
+          className="flex max-w-2xl flex-col gap-4"
+        >
+          <div className="flex items-center justify-between rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/50 px-3.5 py-2.5">
+            <div>
+              <p className="text-sm font-medium">启用 qBittorrent 下载器</p>
+              <p className="text-xs text-[var(--color-muted)]">开启后首页展示实时速率并接收追番推送</p>
+            </div>
+            <Switch checked={enable} onCheckedChange={setEnable} label="启用 qBittorrent 下载器" />
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="qb-host" className="text-sm font-medium">
+              WebUI 地址
+            </label>
+            <Input
+              id="qb-host"
+              value={host}
+              onChange={(e) => setHost(e.target.value)}
+              placeholder="例如 http://192.168.0.10:8080"
+              spellCheck={false}
+            />
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="qb-user" className="text-sm font-medium">
+                用户名
+              </label>
+              <Input
+                id="qb-user"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                spellCheck={false}
+              />
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="qb-pass" className="text-sm font-medium">
+                密码
+              </label>
+              <Input
+                id="qb-pass"
+                type="password"
+                value={password === SECRET_UNCHANGED ? '' : password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder={dlQuery.data?.config.hasPassword ? '已保存（留空不修改）' : '请输入 WebUI 密码'}
+              />
+            </div>
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-3">
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="qb-savepath" className="text-sm font-medium">
+                默认保存目录（可选）
+              </label>
+              <Input
+                id="qb-savepath"
+                value={defaultSavePath}
+                onChange={(e) => setDefaultSavePath(e.target.value)}
+                placeholder="/downloads"
+              />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="qb-category" className="text-sm font-medium">
+                默认分类（可选）
+              </label>
+              <Input
+                id="qb-category"
+                value={defaultCategory}
+                onChange={(e) => setDefaultCategory(e.target.value)}
+                placeholder="anime"
+              />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="qb-tags" className="text-sm font-medium">
+                默认标签（可选）
+              </label>
+              <Input
+                id="qb-tags"
+                value={defaultTags}
+                onChange={(e) => setDefaultTags(e.target.value)}
+                placeholder="nastool"
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/50 px-3.5 py-2.5">
+            <div>
+              <p className="text-sm font-medium">推送种子时默认暂停</p>
+              <p className="text-xs text-[var(--color-muted)]">开启后新增任务需手动点击开始</p>
+            </div>
+            <Switch checked={paused} onCheckedChange={setPaused} label="推送种子时默认暂停" />
+          </div>
+
+          <div className="flex items-center justify-between rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/50 px-3.5 py-2.5">
+            <div>
+              <p className="text-sm font-medium">跳过 HTTPS 自签名证书校验</p>
+              <p className="text-xs text-[var(--color-muted)]">仅内网 HTTPS 且使用自签名证书时开启</p>
+            </div>
+            <Switch
+              checked={insecureSkipVerify}
+              onCheckedChange={setInsecureSkipVerify}
+              label="跳过下载器证书校验"
+            />
+          </div>
+
+          {feedback ? (
+            <p
+              className={cn(
+                'text-sm',
+                feedback.ok
+                  ? 'text-[light-dark(#047857,#6ee7b7)]'
+                  : 'text-[light-dark(#be123c,#fda4af)]',
+              )}
+            >
+              {feedback.msg}
+            </p>
+          ) : null}
+
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setFeedback(null)
+                testMutation.mutate()
+              }}
+              disabled={testMutation.isPending}
+            >
+              {testMutation.isPending ? '测试中...' : '测试连通（立即清除冷却）'}
+            </Button>
+            <Button type="submit" disabled={saveMutation.isPending}>
+              <Save className="h-4 w-4" />
+              {saveMutation.isPending ? '保存中...' : '保存配置'}
+            </Button>
+          </div>
+        </form>
+      </CardContent>
+    </Card>
   )
 }

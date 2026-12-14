@@ -14,6 +14,8 @@ import (
 	"github.com/feimao999/nastool-remake/internal/auth"
 	"github.com/feimao999/nastool-remake/internal/config"
 	"github.com/feimao999/nastool-remake/internal/db"
+	"github.com/feimao999/nastool-remake/internal/downloader"
+	"github.com/feimao999/nastool-remake/internal/media"
 	"github.com/feimao999/nastool-remake/internal/webui"
 )
 
@@ -35,11 +37,15 @@ func main() {
 	if err := authSvc.BootstrapFromEnv(context.Background()); err != nil {
 		log.Fatalf("failed to bootstrap admin account: %v", err)
 	}
+	mediaSvc := media.NewService(database)
+	dlSvc := downloader.NewService(database)
 
 	router := api.NewRouter(api.Dependencies{
 		Config:     cfg,
 		DB:         database,
 		Auth:       authSvc,
+		Media:      mediaSvc,
+		Downloader: dlSvc,
 		StartedAt:  startedAt,
 		WebHandler: webui.Handler(),
 	})

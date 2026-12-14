@@ -115,3 +115,56 @@ func TestDisableLocalLoginBlocksLoginEndpoint(t *testing.T) {
 		t.Fatalf("expected 403 when local login disabled, got %d", rec.Code)
 	}
 }
+
+func TestMediaWebhookAndStorageEndpoints(t *testing.T) {
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	authSvc := auth.NewService(database, false)
+	res, err := authSvc.SetupAdmin(t.Context(), "owner", "password123", "", "")
+	if err != nil {
+		t.Fatalf("SetupAdmin: %v", err)
+	}
+	summary, err := authSvc.GetAdminSummary(t.Context())
+	if err != nil {
+		t.Fatalf("GetAdminSummary: %v", err)
+	}
+
+	router := NewRouter(Dependencies{
+		Config:    config.Config{Version: "test", DataDir: t.TempDir(), Port: "3000"},
+		DB:        database,
+		Auth:      authSvc,
+		StartedAt: time.Now(),
+	})
+
+	// Unauthorized webhook fails
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/media/webhook?apikey=wrong", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for wrong webhook apikey, got %d", rec.Code)
+	}
+
+	// Valid webhook succeeds
+	whReq := httptest.NewRequest(
+		http.MethodPost,
+		"/api/media/webhook?apikey="+summary.APIKey,
+		bytes.NewBufferString(`{"Event":"library.new"}`),
+	)
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, whReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for valid webhook, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Storage endpoint works when authenticated
+	stReq := httptest.NewRequest(http.MethodGet, "/api/system/storage", nil)
+	stReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: res.Token})
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, stReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for storage endpoint, got %d body=%s", rec.Code, rec.Body.String())
+	}
+}

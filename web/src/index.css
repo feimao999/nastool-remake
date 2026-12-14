@@ -49,3 +49,34 @@ body {
   font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
   -webkit-font-smoothing: antialiased;
 }
+
+.skeleton-surface {
+  --skeleton-tone: color-mix(in oklab, var(--color-elevated) 85%, var(--color-text) 15%);
+  --skeleton-highlight: color-mix(in oklab, var(--color-elevated) 70%, var(--color-text) 30%);
+}
+
+.skeleton-box {
+  background-color: var(--skeleton-tone);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .skeleton-box {
+    background-image: linear-gradient(
+      110deg,
+      transparent 20%,
+      var(--skeleton-highlight) 50%,
+      transparent 80%
+    );
+    background-size: 200% 100%;
+    animation: skeleton-sweep 1.8s linear infinite;
+  }
+}
+
+@keyframes skeleton-sweep {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}

@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { AppShell } from '@/components/layout/AppShell'
 import { AuthStatusResponse, SystemSettingsResponse, apiRequest } from '@/lib/api'
 import { DashboardPage } from '@/pages/DashboardPage'
+import { DownloadsPage } from '@/pages/DownloadsPage'
 import { LoginPage } from '@/pages/LoginPage'
 import { PlaceholderPage } from '@/pages/PlaceholderPage'
 import { SettingsPage } from '@/pages/SettingsPage'
@@ -61,6 +62,7 @@ export default function App() {
     <AppShell authStatus={status} siteTitle={siteTitle}>
       <Routes>
         <Route path="/" element={<DashboardPage authStatus={status} />} />
+        <Route path="/downloads" element={<DownloadsPage />} />
         <Route
           path="/discover"
           element={
