@@ -22,6 +22,7 @@ type MediaSubscription struct {
 	Category           string `json:"category"`
 	Tags               string `json:"tags"`
 	OverEdition        bool   `json:"overEdition"`
+	IntervalMinutes    int    `json:"intervalMinutes"`
 	State              string `json:"state"` // "active" | "paused" | "completed"
 	Note               string `json:"note"`
 	LastCheckAt        string `json:"lastCheckAt"`

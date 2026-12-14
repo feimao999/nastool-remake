@@ -748,7 +748,7 @@ export function MikanPage() {
               />
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               <div>
                 <label className="mb-1 block text-xs font-medium text-[var(--color-muted)]">
                   番剧名称（留空则自动提取）
@@ -776,6 +776,19 @@ export function MikanPage() {
                   type="number"
                   value={addForm.offsetValue}
                   onChange={(e) => setAddForm({ ...addForm, offsetValue: Number(e.target.value) || 0 })}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[var(--color-muted)]">
+                  巡检间隔（分钟）
+                </label>
+                <Input
+                  type="number"
+                  min={10}
+                  value={addForm.intervalMinutes}
+                  onChange={(e) =>
+                    setAddForm({ ...addForm, intervalMinutes: Number(e.target.value) || 120 })
+                  }
                 />
               </div>
             </div>

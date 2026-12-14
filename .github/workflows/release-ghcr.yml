@@ -1,0 +1,150 @@
+name: Build GHCR Image & Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      custom_tag:
+        description: '可选自定义版本号标签（例如 v1.2.0，留空则自动递增小版本号）'
+        required: false
+        default: ''
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - '**.md'
+      - 'PLAN.md'
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: build-ghcr
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build frontend
+        working-directory: web
+        run: |
+          npm ci
+          npm run build:embed
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run unit tests
+        run: go test -count=1 ./...
+
+  docker-release:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute release version
+        run: |
+          base_ver="1.0"
+          latest_patch=$(git tag -l "v${base_ver}.*" | sed -E "s/^v${base_ver}\.([0-9]+)$/\1/" | grep -E '^[0-9]+$' | sort -n | tail -n 1 || true)
+          if [ -z "$latest_patch" ]; then
+            next_patch=0
+          else
+            next_patch=$((latest_patch + 1))
+          fi
+          full_version="v${base_ver}.${next_patch}"
+          if [ -n "${{ github.event.inputs.custom_tag }}" ]; then
+            full_version="${{ github.event.inputs.custom_tag }}"
+          fi
+          build_date=$(TZ=Asia/Shanghai date +%Y%m%d)
+          echo "full_version=${full_version}" >> "$GITHUB_ENV"
+          echo "build_date=${build_date}" >> "$GITHUB_ENV"
+
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=latest
+            type=raw,value=${{ env.full_version }}
+            type=raw,value=${{ env.build_date }}-b${{ github.run_number }}
+            type=sha,format=short
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push multi-arch image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          platforms: |
+            linux/amd64
+            linux/arm64
+          push: true
+          build-args: |
+            APP_VERSION=${{ env.full_version }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Create GitHub Release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ env.full_version }}
+          DATE_TAG: ${{ env.build_date }}-b${{ github.run_number }}
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          PREV_TAG=$(git describe --tags --abbrev=0 2>/dev/null || true)
+          if [ -n "$PREV_TAG" ]; then
+            CHANGES=$(git log "${PREV_TAG}..HEAD" --pretty=format:"### %s (%h)%n%b" --no-merges)
+          else
+            CHANGES=$(git log -n 8 --pretty=format:"### %s (%h)%n%b" --no-merges)
+          fi
+          if [ -z "$CHANGES" ]; then
+            CHANGES="- 构建并发布镜像 (${SHORT_SHA})"
+          fi
+          {
+            echo "## 变更记录${PREV_TAG:+（对比 ${PREV_TAG}）}"
+            echo "${CHANGES}"
+            echo ""
+            echo "## Docker 镜像"
+            echo '```bash'
+            echo "docker pull ghcr.io/${GITHUB_REPOSITORY}:${RELEASE_TAG}"
+            echo '```'
+            echo ""
+            echo "**可用标签**：\`${RELEASE_TAG}\`、\`${DATE_TAG}\`、\`latest\`"
+          } > /tmp/release_notes.md
+          gh release create "${RELEASE_TAG}" \
+            --target "${GITHUB_SHA}" \
+            --title "${RELEASE_TAG}" \
+            --notes-file /tmp/release_notes.md

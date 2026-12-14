@@ -311,6 +311,13 @@ CREATE TABLE IF NOT EXISTS notification_logs (
 CREATE INDEX IF NOT EXISTS idx_notification_logs_created ON notification_logs(created_at DESC);
 `,
 	},
+	{
+		version: 5,
+		name:    "media_subscription_interval",
+		upSQL: `
+ALTER TABLE media_subscriptions ADD COLUMN interval_minutes INTEGER NOT NULL DEFAULT 120;
+`,
+	},
 }
 
 func openSQLite(dbPath string) (*sql.DB, error) {

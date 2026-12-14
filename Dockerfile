@@ -10,13 +10,15 @@ RUN npm run build
 FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS backend-builder
 ARG TARGETOS
 ARG TARGETARCH
+ARG APP_VERSION=v1.0.0
 WORKDIR /app
 COPY go.mod go.sum* ./
 RUN go mod download || true
 COPY . .
 COPY --from=frontend-builder /app/web/dist ./internal/webui/dist
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
-    go build -trimpath -ldflags="-s -w" -o /out/nastool-remake ./cmd/server
+    go build -trimpath -ldflags="-s -w -X github.com/feimao999/nastool-remake/internal/config.Version=${APP_VERSION}" \
+    -o /out/nastool-remake ./cmd/server
 
 # Stage 3: Minimal production runtime
 FROM alpine:3.21

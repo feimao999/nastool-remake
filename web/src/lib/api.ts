@@ -510,6 +510,7 @@ export interface MediaSubscription {
   category: string
   tags: string
   overEdition: boolean
+  intervalMinutes: number
   state: 'active' | 'paused' | 'completed'
   note: string
   lastCheckAt: string

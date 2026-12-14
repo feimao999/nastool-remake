@@ -63,6 +63,7 @@ export function SubscribePage() {
     maxSizeMb: 0,
     savePath: '',
     overEdition: false,
+    intervalMinutes: 120,
     note: '',
   })
   const [searchResults, setSearchResults] = useState<SubscribeSearchCandidate[] | null>(null)
@@ -265,6 +266,7 @@ export function SubscribePage() {
       maxSizeMb: 0,
       savePath: '',
       overEdition: false,
+      intervalMinutes: 120,
       note: '',
     })
     setSearchResults(null)
@@ -287,6 +289,7 @@ export function SubscribePage() {
       maxSizeMb: item.maxSizeMb,
       savePath: item.savePath,
       overEdition: item.overEdition,
+      intervalMinutes: item.intervalMinutes || 120,
       note: item.note,
     })
     setSearchResults(null)
@@ -472,6 +475,7 @@ export function SubscribePage() {
                         {stateBadge}
                         {item.tmdbId > 0 ? <Badge variant="outline">TMDB {item.tmdbId}</Badge> : null}
                         {item.overEdition ? <Badge variant="warning">洗版</Badge> : null}
+                        <Badge variant="outline">每 {item.intervalMinutes || 120} 分钟</Badge>
                       </div>
 
                       <div className="mt-2.5 space-y-1 text-xs text-[var(--color-muted)]">
@@ -838,13 +842,24 @@ export function SubscribePage() {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div>
               <label className="mb-1 block text-xs text-[var(--color-muted)]">指定保存目录</label>
               <Input
                 value={subForm.savePath}
                 onChange={(e) => setSubForm({ ...subForm, savePath: e.target.value })}
                 placeholder="留空用下载器默认路径"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-[var(--color-muted)]">巡检间隔（分钟）</label>
+              <Input
+                type="number"
+                min={10}
+                value={subForm.intervalMinutes}
+                onChange={(e) =>
+                  setSubForm({ ...subForm, intervalMinutes: Number(e.target.value) || 120 })
+                }
               />
             </div>
             <div className="flex items-end pb-2">

@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build and embed frontend
+        working-directory: web
+        run: |
+          npm ci
+          npm run build:embed
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Go vet and tests
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+
+      - name: Build static binary check
+        run: CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /tmp/nastool-remake ./cmd/server

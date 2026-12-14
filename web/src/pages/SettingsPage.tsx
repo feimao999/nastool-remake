@@ -141,7 +141,7 @@ export function SettingsPage() {
       <div
         role="tablist"
         aria-label="系统设置分类"
-        className="flex overflow-x-auto border-b border-[var(--color-border)] gap-1"
+        className="flex flex-wrap gap-2 rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)]/70 p-2"
       >
         {SETTINGS_TABS.map((tab) => {
           const Icon = tab.icon
@@ -155,10 +155,10 @@ export function SettingsPage() {
               aria-selected={selected}
               onClick={() => selectTab(tab.id)}
               className={cn(
-                'relative flex shrink-0 items-center gap-2 px-4 py-2.5 text-sm font-medium transition-colors cursor-pointer whitespace-nowrap',
+                'flex items-center gap-2 rounded-xl border px-3.5 py-2 text-sm font-medium transition-colors cursor-pointer whitespace-nowrap',
                 selected
-                  ? 'text-[var(--color-accent)] after:absolute after:inset-x-0 after:bottom-0 after:border-b-2 after:border-[var(--color-accent)] after:content-[""]'
-                  : 'text-[var(--color-muted)] hover:text-[var(--color-text)]',
+                  ? 'border-[var(--color-accent)] bg-[var(--color-accent)] text-white shadow-sm'
+                  : 'border-transparent bg-[var(--color-elevated)]/60 text-[var(--color-muted)] hover:border-[var(--color-border)] hover:text-[var(--color-text)]',
               )}
             >
               <Icon className="h-4 w-4" />

@@ -57,7 +57,7 @@ export function CalendarPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">订阅日历</h1>
           <p className="text-sm text-[var(--color-muted)]">
-            聚合所有电影上映日期、电视剧分集首播及 Mikan 番剧追更日程（参照 TMDB 与媒体库状态标注）
+            聚合所有电视剧分集首播及 Mikan 番剧追更日程（参照 TMDB 与媒体库状态标注）
           </p>
         </div>
       </div>
@@ -71,7 +71,7 @@ export function CalendarPage() {
           className="inline-flex items-center gap-1.5"
         >
           <CalendarIcon className="h-4 w-4" />
-          订阅月历（电影 / 剧集 / Mikan）
+          订阅月历（电视剧 / Mikan）
         </button>
         <button
           type="button"

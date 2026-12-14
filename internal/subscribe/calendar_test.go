@@ -63,13 +63,23 @@ func TestGetCalendarAggregatesMovieTVAndMikan(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetCalendar failed: %v", err)
 	}
-	if len(cal.Events) != 4 {
-		t.Fatalf("expected 4 deduplicated events (1 movie + 2 shared TV/Mikan eps + 1 Mikan ep), got %d: %+v", len(cal.Events), cal.Events)
+	if len(cal.Events) != 3 {
+		t.Fatalf("expected 3 deduplicated TV/Mikan events (movies excluded from calendar), got %d: %+v", len(cal.Events), cal.Events)
 	}
 	if cal.Events[0].Source != "both" || !cal.Events[0].Downloaded ||
 		cal.Events[1].Source != "mikan" ||
-		cal.Events[2].Source != "both" || !cal.Events[2].Downloaded ||
-		cal.Events[3].Source != "movie" {
-		t.Fatalf("expected chronological calendar [both, mikan, both, movie], got %+v", cal.Events)
+		cal.Events[2].Source != "both" || !cal.Events[2].Downloaded {
+		t.Fatalf("expected chronological calendar [both, mikan, both], got %+v", cal.Events)
+	}
+
+	// Verify custom subscription intervalMinutes < 120 persists accurately
+	created, err := subSvc.CreateSubscription(ctx, MediaSubscription{
+		MediaType:       "tv",
+		Name:            "短间隔测试剧集",
+		Season:          1,
+		IntervalMinutes: 45,
+	})
+	if err != nil || created.IntervalMinutes != 45 {
+		t.Fatalf("expected intervalMinutes=45, got %+v err=%v", created, err)
 	}
 }

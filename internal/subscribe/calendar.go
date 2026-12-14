@@ -8,8 +8,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-
-	"github.com/feimao999/nastool-remake/internal/recognizer"
 )
 
 type calendarSeasonGroup struct {
@@ -37,24 +35,18 @@ func (s *Service) GetCalendar(ctx context.Context) (*CalendarResponse, error) {
 		tmdbKey, proxyURL = s.recognizer.LoadTMDBAndProxy(ctx)
 	}
 
-	subs, err := s.ListSubscriptions(ctx, "")
+	subs, err := s.ListSubscriptions(ctx, "tv")
 	if err != nil {
 		return nil, err
 	}
 
-	var movieSubs []MediaSubscription
 	seasonGroups := make(map[string]*calendarSeasonGroup)
 
 	for _, sub := range subs {
-		if sub.State == "paused" || sub.State == "completed" || sub.TMDBID <= 0 {
+		if sub.State == "paused" || sub.State == "completed" || sub.TMDBID <= 0 || sub.MediaType != "tv" {
 			continue
 		}
-		if sub.MediaType == "movie" {
-			movieSubs = append(movieSubs, sub)
-			continue
-		}
-		if sub.MediaType == "tv" {
-			season := sub.Season
+		season := sub.Season
 			if season <= 0 {
 				season = 1
 			}
@@ -77,7 +69,6 @@ func (s *Service) GetCalendar(ctx context.Context) (*CalendarResponse, error) {
 				downloadedEpisodes: dlSet,
 				libraryEpisodes:    libSet,
 			}
-		}
 	}
 
 	// Merge Mikan subscriptions (enabled) matching legacy MikanManager().get_calendar_mediainfos()
@@ -142,8 +133,8 @@ func (s *Service) GetCalendar(ctx context.Context) (*CalendarResponse, error) {
 	}
 
 	if strings.TrimSpace(tmdbKey) == "" || s.recognizer == nil {
-		if len(movieSubs) > 0 || len(seasonGroups) > 0 {
-			out.Warning = "未配置 TMDB API Key，无法自动拉取电影上映日与剧集首播日期"
+		if len(seasonGroups) > 0 {
+			out.Warning = "未配置 TMDB API Key，无法自动拉取电视剧与 Mikan 分集首播日期"
 		}
 		return out, nil
 	}
@@ -151,47 +142,6 @@ func (s *Service) GetCalendar(ctx context.Context) (*CalendarResponse, error) {
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 4)
-
-	// Fetch TMDB release dates for movies.
-	for _, mv := range movieSubs {
-		mv := mv
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-
-			info, detailErr := s.recognizer.TMDB().GetDetail(ctx, tmdbKey, proxyURL, recognizer.MediaTypeMovie, mv.TMDBID)
-			if detailErr != nil || info == nil || strings.TrimSpace(info.ReleaseDate) == "" {
-				return
-			}
-			poster := mv.PosterURL
-			if poster == "" && info.PosterPath != "" {
-				poster = "/api/media/tmdb-image?path=" + url.QueryEscape(info.PosterPath)
-			}
-			year := mv.Year
-			if year == "" && len(info.ReleaseDate) >= 4 {
-				year = info.ReleaseDate[:4]
-			}
-			ev := CalendarEvent{
-				ID:        fmt.Sprintf("movie:%d", mv.ID),
-				Source:    "movie",
-				MediaType: "movie",
-				Title:     mv.Name,
-				SubName:   mv.Name,
-				Date:      info.ReleaseDate,
-				Year:      year,
-				PosterURL: poster,
-				Rating:    info.VoteAverage,
-				TMDBID:    mv.TMDBID,
-				SubID:     mv.ID,
-				InLibrary: mv.InLibrary,
-			}
-			mu.Lock()
-			out.Events = append(out.Events, ev)
-			mu.Unlock()
-		}()
-	}
 
 	// Fetch TMDB season episode air dates for TV & Mikan series.
 	for _, grp := range seasonGroups {

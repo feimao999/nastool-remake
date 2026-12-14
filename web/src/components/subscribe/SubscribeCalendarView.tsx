@@ -26,7 +26,7 @@ export function SubscribeCalendarView({ onSelectTVSub }: SubscribeCalendarViewPr
     const now = new Date()
     return new Date(now.getFullYear(), now.getMonth(), 1)
   })
-  const [sourceFilter, setSourceFilter] = useState<'all' | 'tv' | 'mikan' | 'movie'>('all')
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'tv' | 'mikan'>('all')
 
   const calendarQuery = useQuery({
     queryKey: ['subscribe-calendar'],
@@ -42,8 +42,8 @@ export function SubscribeCalendarView({ onSelectTVSub }: SubscribeCalendarViewPr
   const filteredEvents = useMemo(() => {
     const raw = calendarQuery.data?.events ?? []
     return raw.filter((ev) => {
+      if (ev.mediaType === 'movie') return false
       if (sourceFilter === 'all') return true
-      if (sourceFilter === 'movie') return ev.mediaType === 'movie'
       if (sourceFilter === 'mikan') return ev.source === 'mikan' || ev.source === 'both'
       return ev.source === 'tv' || ev.source === 'both'
     })
@@ -131,10 +131,9 @@ export function SubscribeCalendarView({ onSelectTVSub }: SubscribeCalendarViewPr
         <div className="flex flex-wrap items-center gap-2">
           {(
             [
-              { id: 'all', label: '全部订阅' },
+              { id: 'all', label: '全部剧集' },
               { id: 'tv', label: '电视剧' },
               { id: 'mikan', label: 'Mikan' },
-              { id: 'movie', label: '电影' },
             ] as const
           ).map((f) => (
             <Button

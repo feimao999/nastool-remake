@@ -153,7 +153,7 @@ func (s *Service) ListSubscriptions(ctx context.Context, mediaType string) ([]Me
 		SELECT id, media_type, name, year, tmdb_id, season, poster_url, overview, keyword,
 		       include_rule, exclude_rule, min_size_mb, max_size_mb, total_episodes,
 		       lack_episodes_json, downloaded_episodes_json, save_path, category, tags,
-		       over_edition, state, note, last_check_at, created_at, updated_at
+		       over_edition, interval_minutes, state, note, last_check_at, created_at, updated_at
 		FROM media_subscriptions`
 	var args []any
 	if mt := strings.TrimSpace(mediaType); mt == "movie" || mt == "tv" {
@@ -185,7 +185,7 @@ func (s *Service) GetSubscription(ctx context.Context, id int64) (MediaSubscript
 		SELECT id, media_type, name, year, tmdb_id, season, poster_url, overview, keyword,
 		       include_rule, exclude_rule, min_size_mb, max_size_mb, total_episodes,
 		       lack_episodes_json, downloaded_episodes_json, save_path, category, tags,
-		       over_edition, state, note, last_check_at, created_at, updated_at
+		       over_edition, interval_minutes, state, note, last_check_at, created_at, updated_at
 		FROM media_subscriptions WHERE id = ?`, id)
 	return scanMediaSub(row)
 }
@@ -279,6 +279,9 @@ func (s *Service) CreateSubscription(ctx context.Context, input MediaSubscriptio
 		}
 	}
 
+	if input.IntervalMinutes <= 0 {
+		input.IntervalMinutes = defaultIntervalMins
+	}
 	now := time.Now().Format(time.RFC3339)
 	input.CreatedAt = now
 	input.UpdatedAt = now
@@ -290,13 +293,13 @@ func (s *Service) CreateSubscription(ctx context.Context, input MediaSubscriptio
 			media_type, name, year, tmdb_id, season, poster_url, overview, keyword,
 			include_rule, exclude_rule, min_size_mb, max_size_mb, total_episodes,
 			lack_episodes_json, downloaded_episodes_json, save_path, category, tags,
-			over_edition, state, note, last_check_at, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)`,
+			over_edition, interval_minutes, state, note, last_check_at, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)`,
 		input.MediaType, input.Name, input.Year, input.TMDBID, input.Season, input.PosterURL, input.Overview,
 		strings.TrimSpace(input.Keyword), strings.TrimSpace(input.IncludeRule), strings.TrimSpace(input.ExcludeRule),
 		input.MinSizeMB, input.MaxSizeMB, input.TotalEpisodes, string(lackJSON), string(dlJSON),
 		strings.TrimSpace(input.SavePath), strings.TrimSpace(input.Category), strings.TrimSpace(input.Tags),
-		boolToInt(input.OverEdition), input.State, strings.TrimSpace(input.Note), input.CreatedAt, input.UpdatedAt,
+		boolToInt(input.OverEdition), input.IntervalMinutes, input.State, strings.TrimSpace(input.Note), input.CreatedAt, input.UpdatedAt,
 	)
 	if err != nil {
 		return MediaSubscription{}, err
@@ -332,6 +335,9 @@ func (s *Service) UpdateSubscription(ctx context.Context, id int64, patch MediaS
 	cur.Category = strings.TrimSpace(patch.Category)
 	cur.Tags = strings.TrimSpace(patch.Tags)
 	cur.OverEdition = patch.OverEdition
+	if patch.IntervalMinutes > 0 {
+		cur.IntervalMinutes = patch.IntervalMinutes
+	}
 	cur.Note = strings.TrimSpace(patch.Note)
 	if patch.State == "active" || patch.State == "paused" || patch.State == "completed" {
 		cur.State = patch.State
@@ -902,9 +908,13 @@ func (s *Service) RunDueTasks(ctx context.Context) int {
 			if ctx.Err() != nil || sub.State != "active" {
 				continue
 			}
+			interval := sub.IntervalMinutes
+			if interval <= 0 {
+				interval = defaultIntervalMins
+			}
 			if sub.LastCheckAt != "" {
 				if parsed, perr := time.Parse(time.RFC3339, sub.LastCheckAt); perr == nil {
-					if now.Sub(parsed) < defaultIntervalMins*time.Minute {
+					if now.Sub(parsed) < time.Duration(interval)*time.Minute {
 						continue
 					}
 				}
@@ -1034,6 +1044,9 @@ func (s *Service) saveMediaSub(ctx context.Context, sub MediaSubscription) error
 	if sub.DownloadedEpisodes == nil {
 		sub.DownloadedEpisodes = []int{}
 	}
+	if sub.IntervalMinutes <= 0 {
+		sub.IntervalMinutes = defaultIntervalMins
+	}
 	lackJSON, _ := json.Marshal(sub.LackEpisodes)
 	dlJSON, _ := json.Marshal(sub.DownloadedEpisodes)
 	_, err := s.db.SQL().ExecContext(ctx, `
@@ -1041,12 +1054,12 @@ func (s *Service) saveMediaSub(ctx context.Context, sub MediaSubscription) error
 			name=?, year=?, tmdb_id=?, season=?, poster_url=?, overview=?, keyword=?,
 			include_rule=?, exclude_rule=?, min_size_mb=?, max_size_mb=?, total_episodes=?,
 			lack_episodes_json=?, downloaded_episodes_json=?, save_path=?, category=?, tags=?,
-			over_edition=?, state=?, note=?, last_check_at=?, updated_at=?
+			over_edition=?, interval_minutes=?, state=?, note=?, last_check_at=?, updated_at=?
 		WHERE id = ?`,
 		sub.Name, sub.Year, sub.TMDBID, sub.Season, sub.PosterURL, sub.Overview, sub.Keyword,
 		sub.IncludeRule, sub.ExcludeRule, sub.MinSizeMB, sub.MaxSizeMB, sub.TotalEpisodes,
 		string(lackJSON), string(dlJSON), sub.SavePath, sub.Category, sub.Tags,
-		boolToInt(sub.OverEdition), sub.State, sub.Note, sub.LastCheckAt, sub.UpdatedAt, sub.ID,
+		boolToInt(sub.OverEdition), sub.IntervalMinutes, sub.State, sub.Note, sub.LastCheckAt, sub.UpdatedAt, sub.ID,
 	)
 	return err
 }
@@ -1083,7 +1096,7 @@ func scanMediaSub(r rowScanner) (MediaSubscription, error) {
 		&sub.ID, &sub.MediaType, &sub.Name, &sub.Year, &sub.TMDBID, &sub.Season,
 		&sub.PosterURL, &sub.Overview, &sub.Keyword, &sub.IncludeRule, &sub.ExcludeRule,
 		&sub.MinSizeMB, &sub.MaxSizeMB, &sub.TotalEpisodes, &lackJSON, &dlJSON,
-		&sub.SavePath, &sub.Category, &sub.Tags, &over, &sub.State, &sub.Note,
+		&sub.SavePath, &sub.Category, &sub.Tags, &over, &sub.IntervalMinutes, &sub.State, &sub.Note,
 		&sub.LastCheckAt, &sub.CreatedAt, &sub.UpdatedAt,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
