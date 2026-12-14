@@ -11,6 +11,8 @@ import (
 	"github.com/feimao999/nastool-remake/internal/db"
 	"github.com/feimao999/nastool-remake/internal/downloader"
 	"github.com/feimao999/nastool-remake/internal/media"
+	"github.com/feimao999/nastool-remake/internal/recognizer"
+	"github.com/feimao999/nastool-remake/internal/transfer"
 )
 
 type healthPayload struct {
@@ -29,6 +31,8 @@ type Dependencies struct {
 	Auth       *auth.Service
 	Media      *media.Service
 	Downloader *downloader.Service
+	Recognizer *recognizer.Service
+	Transfer   *transfer.Service
 	StartedAt  time.Time
 	WebHandler http.Handler
 }
@@ -40,6 +44,8 @@ type Server struct {
 	auth       *auth.Service
 	media      *media.Service
 	downloader *downloader.Service
+	recognizer *recognizer.Service
+	transfer   *transfer.Service
 	startedAt  time.Time
 }
 
@@ -55,6 +61,14 @@ func NewRouter(deps Dependencies) http.Handler {
 	if dlSvc == nil {
 		dlSvc = downloader.NewService(deps.DB)
 	}
+	recSvc := deps.Recognizer
+	if recSvc == nil {
+		recSvc = recognizer.NewService(deps.DB)
+	}
+	xferSvc := deps.Transfer
+	if xferSvc == nil {
+		xferSvc = transfer.NewService(deps.DB, recSvc, mediaSvc)
+	}
 
 	s := &Server{
 		cfg:        deps.Config,
@@ -62,6 +76,8 @@ func NewRouter(deps Dependencies) http.Handler {
 		auth:       deps.Auth,
 		media:      mediaSvc,
 		downloader: dlSvc,
+		recognizer: recSvc,
+		transfer:   xferSvc,
 		startedAt:  deps.StartedAt,
 	}
 
@@ -107,6 +123,39 @@ func NewRouter(deps Dependencies) http.Handler {
 	mux.HandleFunc("PUT /api/settings/downloader", s.requireAuth(s.handleUpdateDownloaderSettings))
 	mux.HandleFunc("POST /api/settings/downloader/test", s.requireAuth(s.handleTestDownloaderSettings))
 	mux.HandleFunc("GET /api/system/storage", s.requireAuth(s.handleSystemStorage))
+
+	// Recognition, AI settings, transfer, categories, unmatched & directory sync
+	mux.HandleFunc("POST /api/recognize/test", s.requireAuth(s.handleRecognizeTest))
+	mux.HandleFunc("GET /api/recognize/search", s.requireAuth(s.handleRecognizeSearch))
+	mux.HandleFunc("GET /api/recognize/words", s.requireAuth(s.handleListCustomWords))
+	mux.HandleFunc("POST /api/recognize/words", s.requireAuth(s.handleCreateCustomWord))
+	mux.HandleFunc("POST /api/recognize/words/{id}/toggle", s.requireAuth(s.handleToggleCustomWord))
+	mux.HandleFunc("DELETE /api/recognize/words/{id}", s.requireAuth(s.handleDeleteCustomWord))
+
+	mux.HandleFunc("GET /api/settings/ai", s.requireAuth(s.handleGetAISettings))
+	mux.HandleFunc("PUT /api/settings/ai", s.requireAuth(s.handleUpdateAISettings))
+	mux.HandleFunc("POST /api/settings/ai/test", s.requireAuth(s.handleTestAISettings))
+
+	mux.HandleFunc("GET /api/settings/transfer", s.requireAuth(s.handleGetTransferSettings))
+	mux.HandleFunc("PUT /api/settings/transfer", s.requireAuth(s.handleUpdateTransferSettings))
+	mux.HandleFunc("GET /api/settings/categories", s.requireAuth(s.handleGetCategorySettings))
+	mux.HandleFunc("PUT /api/settings/categories", s.requireAuth(s.handleUpdateCategorySettings))
+	mux.HandleFunc("POST /api/settings/categories/reset", s.requireAuth(s.handleResetCategorySettings))
+
+	mux.HandleFunc("POST /api/transfer/run", s.requireAuth(s.handleRunTransfer))
+	mux.HandleFunc("GET /api/transfer/history", s.requireAuth(s.handleListTransferHistory))
+	mux.HandleFunc("DELETE /api/transfer/history/{id}", s.requireAuth(s.handleDeleteTransferHistoryItem))
+	mux.HandleFunc("DELETE /api/transfer/history", s.requireAuth(s.handleClearTransferHistory))
+	mux.HandleFunc("GET /api/transfer/unmatched", s.requireAuth(s.handleListUnmatched))
+	mux.HandleFunc("POST /api/transfer/unmatched/{id}/resolve", s.requireAuth(s.handleResolveUnmatched))
+	mux.HandleFunc("POST /api/transfer/unmatched/{id}/ignore", s.requireAuth(s.handleIgnoreUnmatched))
+	mux.HandleFunc("DELETE /api/transfer/unmatched/{id}", s.requireAuth(s.handleDeleteUnmatched))
+
+	mux.HandleFunc("GET /api/sync/dirs", s.requireAuth(s.handleListSyncDirs))
+	mux.HandleFunc("POST /api/sync/dirs", s.requireAuth(s.handleCreateSyncDir))
+	mux.HandleFunc("PUT /api/sync/dirs/{id}", s.requireAuth(s.handleUpdateSyncDir))
+	mux.HandleFunc("DELETE /api/sync/dirs/{id}", s.requireAuth(s.handleDeleteSyncDir))
+	mux.HandleFunc("POST /api/sync/dirs/{id}/run", s.requireAuth(s.handleRunSyncDir))
 
 	// Reject unknown API paths as JSON 404 instead of falling through to SPA HTML.
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {

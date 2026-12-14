@@ -7,6 +7,7 @@ import { DownloadsPage } from '@/pages/DownloadsPage'
 import { LoginPage } from '@/pages/LoginPage'
 import { PlaceholderPage } from '@/pages/PlaceholderPage'
 import { SettingsPage } from '@/pages/SettingsPage'
+import { TransferPage } from '@/pages/TransferPage'
 
 export default function App() {
   const authQuery = useQuery({
@@ -93,21 +94,7 @@ export default function App() {
             />
           }
         />
-        <Route
-          path="/transfer"
-          element={
-            <PlaceholderPage
-              title="媒体识别与文件整理"
-              phase="Phase 3"
-              description="移植老项目识别规则并结合多服务商 AI 引擎，实现低内存高并发自动整理。"
-              highlights={[
-                '规则解析 + 中文数字集数转换 + OpenAI/Claude/Gemini/Ollama AI 识别与联网回退',
-                '硬链接 / 软链接 / 复制 / 移动 + 二级分类 + NFO 与海报刮削',
-                '附带未识别手动处理列表与基于 fsnotify 的目录同步（备用）',
-              ]}
-            />
-          }
-        />
+        <Route path="/transfer" element={<TransferPage />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="/login" element={<Navigate to="/" replace />} />
         <Route path="*" element={<Navigate to="/" replace />} />

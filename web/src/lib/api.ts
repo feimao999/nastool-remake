@@ -181,6 +181,185 @@ export interface StorageInfoResponse {
   totalBytes: number
 }
 
+export type MediaCategoryType = 'movie' | 'tv' | 'anime'
+export type TransferMode = 'link' | 'softlink' | 'copy' | 'move'
+export type OverwriteMode = 'never' | 'size' | 'always'
+
+export interface ParsedMeta {
+  rawName: string
+  revName: string
+  title: string
+  enTitle?: string
+  originalTitle?: string
+  year?: string
+  type: MediaCategoryType
+  isAnime: boolean
+  isSpecial: boolean
+  season: number | null
+  episodes?: number[]
+  part?: string
+  revision?: string
+  resolution?: string
+  source?: string
+  videoCodec?: string
+  audioCodec?: string
+  effect?: string
+  releaseGroup?: string
+}
+
+export interface TMDBInfo {
+  id: number
+  type: MediaCategoryType
+  title: string
+  originalTitle: string
+  enTitle: string
+  year: string
+  releaseDate: string
+  overview: string
+  posterPath: string
+  voteAverage: number
+  genres: string[]
+  originCountry: string[]
+  episodeTitle?: string
+}
+
+export interface TMDBCandidate {
+  id: number
+  type: MediaCategoryType
+  title: string
+  originalTitle: string
+  year: string
+  overview?: string
+  originCountry?: string[]
+}
+
+export interface RecognizeResult {
+  matched: boolean
+  method: string
+  mediaType: MediaCategoryType
+  category: string
+  parsed: ParsedMeta
+  tmdb?: TMDBInfo
+  warnings?: string[]
+  confidence: number
+}
+
+export interface CustomWord {
+  id: number
+  wordType: 1 | 2 | 3 | 4
+  pattern: string
+  replacement: string
+  frontRe: string
+  backRe: string
+  offsetExpr: string
+  isRegex: boolean
+  enabled: boolean
+  note: string
+  createdAt: string
+}
+
+export interface AIConfigView {
+  enabled: boolean
+  provider: 'openai' | 'claude' | 'gemini' | 'local'
+  baseUrl: string
+  hasApiKey: boolean
+  model: string
+  webSearch: boolean
+  tavilyEnabled: boolean
+  hasTavilyKey: boolean
+}
+
+export interface TransferSettings {
+  defaultMode: TransferMode
+  overwriteMode: OverwriteMode
+  minFileSizeMb: number
+  movieTargetDir: string
+  tvTargetDir: string
+  animeTargetDir: string
+  unknownDir: string
+  movieFormat: string
+  tvFormat: string
+  secondaryCategory: boolean
+  scrapeNfo: boolean
+  scrapeImages: boolean
+  collectionGuideTxt: boolean
+  refreshMediaServer: boolean
+}
+
+export interface CategoryRule {
+  name: string
+  attributes?: Record<string, string>
+}
+
+export interface CategoryConfig {
+  enabled: boolean
+  movie: CategoryRule[]
+  tv: CategoryRule[]
+  anime: CategoryRule[]
+}
+
+export interface TransferHistoryRecord {
+  id: number
+  sourcePath: string
+  destPath: string
+  mode: TransferMode
+  mediaType: string
+  tmdbId: number
+  title: string
+  year: string
+  category: string
+  season: number | null
+  episode: string
+  sizeBytes: number
+  status: 'success' | 'failed' | 'skipped'
+  message: string
+  createdAt: string
+}
+
+export interface UnmatchedRecord {
+  id: number
+  sourcePath: string
+  targetDir: string
+  mode: TransferMode
+  reason: string
+  sizeBytes: number
+  status: 'pending' | 'resolved' | 'ignored'
+  createdAt: string
+  updatedAt: string
+}
+
+export interface SyncDir {
+  id: number
+  sourceDir: string
+  targetDir: string
+  unknownDir: string
+  mode: TransferMode
+  renameEnabled: boolean
+  compatibility: boolean
+  enabled: boolean
+  note: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface BatchTransferReport {
+  totalFiles: number
+  succeeded: number
+  skipped: number
+  unmatched: number
+  failed: number
+  guideWritten?: string
+  items: {
+    sourcePath: string
+    destPath: string
+    status: string
+    message: string
+    title?: string
+    tmdbId?: number
+    category?: string
+  }[]
+}
+
 export class ApiError extends Error {
   status: number
   code: string

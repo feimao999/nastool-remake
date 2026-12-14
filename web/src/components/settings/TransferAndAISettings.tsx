@@ -1,0 +1,536 @@
+import { FormEvent, useEffect, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Bot, FolderCog, RotateCcw, Save, Sparkles } from 'lucide-react'
+import {
+  AIConfigView,
+  CategoryConfig,
+  OverwriteMode,
+  SECRET_UNCHANGED,
+  TransferMode,
+  TransferSettings,
+  apiRequest,
+} from '@/lib/api'
+import { Button } from '@/components/ui/button'
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Switch } from '@/components/ui/switch'
+import { cn } from '@/lib/utils'
+
+const PROVIDER_DEFAULTS: Record<
+  AIConfigView['provider'],
+  { url: string; model: string; label: string }
+> = {
+  openai: { url: 'https://api.openai.com', model: 'gpt-4o-mini', label: 'OpenAI / 兼容接口' },
+  claude: { url: 'https://api.anthropic.com', model: 'claude-sonnet-4-5', label: 'Anthropic Claude' },
+  gemini: { url: 'https://generativelanguage.googleapis.com', model: 'gemini-2.5-flash', label: 'Google Gemini' },
+  local: { url: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b', label: '本地 Ollama / vLLM' },
+}
+
+export function TransferSettingsPanel() {
+  const queryClient = useQueryClient()
+  const settingsQuery = useQuery({
+    queryKey: ['settings-transfer'],
+    queryFn: () => apiRequest<TransferSettings>('/api/settings/transfer'),
+  })
+  const categoriesQuery = useQuery({
+    queryKey: ['settings-categories'],
+    queryFn: () => apiRequest<CategoryConfig>('/api/settings/categories'),
+  })
+
+  const [form, setForm] = useState<TransferSettings | null>(null)
+  const [catJson, setCatJson] = useState('')
+  const [catEnabled, setCatEnabled] = useState(true)
+  const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null)
+
+  useEffect(() => {
+    if (settingsQuery.data) setForm(settingsQuery.data)
+  }, [settingsQuery.data])
+
+  useEffect(() => {
+    if (categoriesQuery.data) {
+      setCatEnabled(categoriesQuery.data.enabled)
+      setCatJson(
+        JSON.stringify(
+          {
+            movie: categoriesQuery.data.movie,
+            tv: categoriesQuery.data.tv,
+            anime: categoriesQuery.data.anime,
+          },
+          null,
+          2,
+        ),
+      )
+    }
+  }, [categoriesQuery.data])
+
+  const saveMutation = useMutation({
+    mutationFn: async () => {
+      if (!form) return
+      await apiRequest('/api/settings/transfer', {
+        method: 'PUT',
+        body: JSON.stringify(form),
+      })
+      if (catJson.trim()) {
+        const parsed = JSON.parse(catJson) as Pick<CategoryConfig, 'movie' | 'tv' | 'anime'>
+        await apiRequest('/api/settings/categories', {
+          method: 'PUT',
+          body: JSON.stringify({ enabled: catEnabled, ...parsed }),
+        })
+      }
+    },
+    onSuccess: () => {
+      setFeedback({ ok: true, msg: '媒体库路径、重命名格式与二级分类策略已保存' })
+      queryClient.invalidateQueries({ queryKey: ['settings-transfer'] })
+      queryClient.invalidateQueries({ queryKey: ['settings-categories'] })
+    },
+    onError: (err: Error) => setFeedback({ ok: false, msg: err.message }),
+  })
+
+  const resetCatsMutation = useMutation({
+    mutationFn: () =>
+      apiRequest<{ config: CategoryConfig }>('/api/settings/categories/reset', {
+        method: 'POST',
+      }),
+    onSuccess: (res) => {
+      setFeedback({ ok: true, msg: '已恢复默认二级分类策略' })
+      setCatEnabled(res.config.enabled)
+      setCatJson(
+        JSON.stringify(
+          { movie: res.config.movie, tv: res.config.tv, anime: res.config.anime },
+          null,
+          2,
+        ),
+      )
+      queryClient.invalidateQueries({ queryKey: ['settings-categories'] })
+    },
+  })
+
+  if (!form) {
+    return (
+      <Card>
+        <CardContent className="py-8 text-center text-sm text-[var(--color-muted)]">
+          正在加载整理配置...
+        </CardContent>
+      </Card>
+    )
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-base">
+          <FolderCog className="h-4 w-4 text-[var(--color-accent)]" />
+          媒体库目录、重命名格式与刮削
+        </CardTitle>
+        <CardDescription>
+          配置文件整理落盘目录、默认转移方式（硬链接零额外占用）、NFO/海报刮削与二级分类目录
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <form
+          onSubmit={(e: FormEvent) => {
+            e.preventDefault()
+            setFeedback(null)
+            saveMutation.mutate()
+          }}
+          className="space-y-5"
+        >
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="flex flex-col gap-1.5">
+              <label className="text-sm font-medium">电影媒体库目录</label>
+              <Input
+                value={form.movieTargetDir}
+                onChange={(e) => setForm({ ...form, movieTargetDir: e.target.value })}
+                placeholder="/media/movies"
+              />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <label className="text-sm font-medium">电视剧媒体库目录</label>
+              <Input
+                value={form.tvTargetDir}
+                onChange={(e) => setForm({ ...form, tvTargetDir: e.target.value })}
+                placeholder="/media/tv"
+              />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <label className="text-sm font-medium">动漫独立目录（留空归入电视剧）</label>
+              <Input
+                value={form.animeTargetDir}
+                onChange={(e) => setForm({ ...form, animeTargetDir: e.target.value })}
+                placeholder="/media/anime"
+              />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <label className="text-sm font-medium">未识别媒体存放目录（可选）</label>
+              <Input
+                value={form.unknownDir}
+                onChange={(e) => setForm({ ...form, unknownDir: e.target.value })}
+                placeholder="/media/unknown"
+              />
+            </div>
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-3">
+            <div className="flex flex-col gap-1.5">
+              <label className="text-sm font-medium">默认转移方式</label>
+              <select
+                value={form.defaultMode}
+                onChange={(e) => setForm({ ...form, defaultMode: e.target.value as TransferMode })}
+                className="h-10 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)] px-3 text-sm"
+              >
+                <option value="link">硬链接 (推荐，不占双倍空间)</option>
+                <option value="softlink">软链接 (Symlink)</option>
+                <option value="copy">复制 (Copy)</option>
+                <option value="move">移动 (Move)</option>
+              </select>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <label className="text-sm font-medium">目标已存在处理</label>
+              <select
+                value={form.overwriteMode}
+                onChange={(e) => setForm({ ...form, overwriteMode: e.target.value as OverwriteMode })}
+                className="h-10 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)] px-3 text-sm"
+              >
+                <option value="size">仅当新文件更大时覆盖（洗版）</option>
+                <option value="never">跳过已存在文件</option>
+                <option value="always">始终覆盖替换</option>
+              </select>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <label className="text-sm font-medium">最小文件阈值 (MB)</label>
+              <Input
+                type="number"
+                min={0}
+                value={form.minFileSizeMb}
+                onChange={(e) =>
+                  setForm({ ...form, minFileSizeMb: Number.parseInt(e.target.value, 10) || 0 })
+                }
+              />
+            </div>
+          </div>
+
+          <div className="grid gap-4">
+            <div className="flex flex-col gap-1.5">
+              <label className="text-sm font-medium">电影重命名格式</label>
+              <Input
+                value={form.movieFormat}
+                onChange={(e) => setForm({ ...form, movieFormat: e.target.value })}
+              />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <label className="text-sm font-medium">剧集/动漫重命名格式</label>
+              <Input
+                value={form.tvFormat}
+                onChange={(e) => setForm({ ...form, tvFormat: e.target.value })}
+              />
+              <p className="text-xs text-[var(--color-muted)]">
+                可用变量：{'{title} {en_title} {year} {season} {episode} {season_episode} {episode_title} {videoFormat} {videoCodec} {audioCodec} {releaseGroup} {part} {tmdbid}'}
+              </p>
+            </div>
+          </div>
+
+          <div className="grid gap-2.5 sm:grid-cols-2">
+            <div className="flex items-center justify-between rounded-xl border border-[var(--color-border)] px-3.5 py-2.5">
+              <span className="text-sm">开启二级分类目录（华语/动画/国漫等）</span>
+              <Switch
+                checked={form.secondaryCategory}
+                onCheckedChange={(v) => setForm({ ...form, secondaryCategory: v })}
+                label="开启二级分类"
+              />
+            </div>
+            <div className="flex items-center justify-between rounded-xl border border-[var(--color-border)] px-3.5 py-2.5">
+              <span className="text-sm">生成 Kodi/Emby 兼容 NFO 文件</span>
+              <Switch
+                checked={form.scrapeNfo}
+                onCheckedChange={(v) => setForm({ ...form, scrapeNfo: v })}
+                label="生成 NFO"
+              />
+            </div>
+            <div className="flex items-center justify-between rounded-xl border border-[var(--color-border)] px-3.5 py-2.5">
+              <span className="text-sm">下载海报与背景图片</span>
+              <Switch
+                checked={form.scrapeImages}
+                onCheckedChange={(v) => setForm({ ...form, scrapeImages: v })}
+                label="下载海报"
+              />
+            </div>
+            <div className="flex items-center justify-between rounded-xl border border-[var(--color-border)] px-3.5 py-2.5">
+              <span className="text-sm">合集自动生成 AI《文件夹内容说明.txt》</span>
+              <Switch
+                checked={form.collectionGuideTxt}
+                onCheckedChange={(v) => setForm({ ...form, collectionGuideTxt: v })}
+                label="生成合集说明"
+              />
+            </div>
+            <div className="flex items-center justify-between rounded-xl border border-[var(--color-border)] px-3.5 py-2.5 sm:col-span-2">
+              <span className="text-sm">整理成功后自动通知 Emby / Jellyfin 刷新媒体库</span>
+              <Switch
+                checked={form.refreshMediaServer}
+                onCheckedChange={(v) => setForm({ ...form, refreshMediaServer: v })}
+                label="自动刷新媒体库"
+              />
+            </div>
+          </div>
+
+          <details className="rounded-xl border border-[var(--color-border)] p-3.5">
+            <summary className="cursor-pointer text-sm font-medium">
+              二级分类策略规则（JSON 高级编辑）
+            </summary>
+            <div className="mt-3 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs text-[var(--color-muted)]">
+                  按顺序匹配第一条规则，支持 genre_ids / original_language / origin_country / status
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => resetCatsMutation.mutate()}
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  恢复默认策略
+                </Button>
+              </div>
+              <textarea
+                value={catJson}
+                onChange={(e) => setCatJson(e.target.value)}
+                rows={10}
+                className="w-full rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)] p-3 font-mono text-xs"
+              />
+            </div>
+          </details>
+
+          {feedback ? (
+            <p
+              className={cn(
+                'text-sm',
+                feedback.ok
+                  ? 'text-[light-dark(#047857,#6ee7b7)]'
+                  : 'text-[light-dark(#be123c,#fda4af)]',
+              )}
+            >
+              {feedback.msg}
+            </p>
+          ) : null}
+
+          <Button type="submit" disabled={saveMutation.isPending}>
+            <Save className="h-4 w-4" />
+            {saveMutation.isPending ? '保存中...' : '保存整理设置'}
+          </Button>
+        </form>
+      </CardContent>
+    </Card>
+  )
+}
+
+export function AISettingsPanel() {
+  const queryClient = useQueryClient()
+  const aiQuery = useQuery({
+    queryKey: ['settings-ai'],
+    queryFn: () => apiRequest<AIConfigView>('/api/settings/ai'),
+  })
+
+  const [enabled, setEnabled] = useState(false)
+  const [provider, setProvider] = useState<AIConfigView['provider']>('openai')
+  const [baseUrl, setBaseUrl] = useState('')
+  const [apiKey, setApiKey] = useState('')
+  const [model, setModel] = useState('')
+  const [webSearch, setWebSearch] = useState(false)
+  const [tavilyEnabled, setTavilyEnabled] = useState(false)
+  const [tavilyApiKey, setTavilyApiKey] = useState('')
+  const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null)
+
+  useEffect(() => {
+    const c = aiQuery.data
+    if (!c) return
+    setEnabled(c.enabled)
+    setProvider(c.provider)
+    setBaseUrl(c.baseUrl)
+    setModel(c.model)
+    setWebSearch(c.webSearch)
+    setTavilyEnabled(c.tavilyEnabled)
+    setApiKey(c.hasApiKey ? SECRET_UNCHANGED : '')
+    setTavilyApiKey(c.hasTavilyKey ? SECRET_UNCHANGED : '')
+  }, [aiQuery.data])
+
+  const handleProviderChange = (next: AIConfigView['provider']) => {
+    setProvider(next)
+    setBaseUrl(PROVIDER_DEFAULTS[next].url)
+    setModel(PROVIDER_DEFAULTS[next].model)
+  }
+
+  const buildPayload = () => ({
+    enabled,
+    provider,
+    baseUrl,
+    apiKey,
+    model,
+    webSearch,
+    tavilyEnabled,
+    tavilyApiKey,
+  })
+
+  const saveMutation = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/settings/ai', {
+        method: 'PUT',
+        body: JSON.stringify(buildPayload()),
+      }),
+    onSuccess: () => {
+      setFeedback({ ok: true, msg: 'AI 识别配置已保存' })
+      queryClient.invalidateQueries({ queryKey: ['settings-ai'] })
+    },
+    onError: (err: Error) => setFeedback({ ok: false, msg: err.message }),
+  })
+
+  const testMutation = useMutation({
+    mutationFn: () =>
+      apiRequest<{ message: string }>('/api/settings/ai/test', {
+        method: 'POST',
+        body: JSON.stringify(buildPayload()),
+      }),
+    onSuccess: (res) => setFeedback({ ok: true, msg: res.message }),
+    onError: (err: Error) => setFeedback({ ok: false, msg: err.message }),
+  })
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-base">
+          <Bot className="h-4 w-4 text-[var(--color-accent)]" />
+          AI 智能识别与合集说明
+        </CardTitle>
+        <CardDescription>
+          支持 OpenAI、Claude、Gemini 及本地 Ollama；仅当 TMDB 常规规则未匹配时自动触发二阶段 AI 识别与合集说明生成
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <form
+          onSubmit={(e: FormEvent) => {
+            e.preventDefault()
+            setFeedback(null)
+            saveMutation.mutate()
+          }}
+          className="space-y-4"
+        >
+          <div className="flex items-center justify-between rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/50 px-3.5 py-2.5">
+            <div>
+              <p className="text-sm font-medium">启用 AI 辅助识别兜底</p>
+              <p className="text-xs text-[var(--color-muted)]">
+                处理冷门剧场版、多季度番剧副标题及合集文件夹结构摘要
+              </p>
+            </div>
+            <Switch checked={enabled} onCheckedChange={setEnabled} label="启用 AI 识别" />
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="flex flex-col gap-1.5">
+              <label className="text-sm font-medium">服务商 (Provider)</label>
+              <select
+                value={provider}
+                onChange={(e) => handleProviderChange(e.target.value as AIConfigView['provider'])}
+                className="h-10 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)] px-3 text-sm"
+              >
+                {(Object.keys(PROVIDER_DEFAULTS) as AIConfigView['provider'][]).map((p) => (
+                  <option key={p} value={p}>
+                    {PROVIDER_DEFAULTS[p].label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <label className="text-sm font-medium">模型名称 (Model)</label>
+              <Input value={model} onChange={(e) => setModel(e.target.value)} />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <label className="text-sm font-medium">API Base URL</label>
+              <Input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <label className="text-sm font-medium">
+                API Key {provider === 'local' ? '（本地模型可留空）' : ''}
+              </label>
+              <Input
+                type="password"
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                placeholder={aiQuery.data?.hasApiKey ? '已保存（保持不变）' : '输入 API Key'}
+              />
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between rounded-xl border border-[var(--color-border)] px-3.5 py-2.5">
+              <div>
+                <p className="text-sm font-medium">启用模型原生联网搜索（600s 失败自动冷却）</p>
+                <p className="text-xs text-[var(--color-muted)]">
+                  OpenAI / Claude / Gemini 自动联网核对最新电影与番剧正式译名
+                </p>
+              </div>
+              <Switch checked={webSearch} onCheckedChange={setWebSearch} label="模型原生联网" />
+            </div>
+            <div className="flex items-center justify-between rounded-xl border border-[var(--color-border)] px-3.5 py-2.5">
+              <div>
+                <p className="text-sm font-medium">启用 Tavily 搜索兜底</p>
+                <p className="text-xs text-[var(--color-muted)]">
+                  当模型原生联网不可用或本地模型识别时自动补充网页检索上下文
+                </p>
+              </div>
+              <Switch checked={tavilyEnabled} onCheckedChange={setTavilyEnabled} label="Tavily 回退" />
+            </div>
+          </div>
+
+          {tavilyEnabled ? (
+            <div className="flex flex-col gap-1.5">
+              <label className="text-sm font-medium">Tavily API Key</label>
+              <Input
+                type="password"
+                value={tavilyApiKey}
+                onChange={(e) => setTavilyApiKey(e.target.value)}
+                placeholder={aiQuery.data?.hasTavilyKey ? '已保存（保持不变）' : 'tvly-...'}
+              />
+            </div>
+          ) : null}
+
+          {feedback ? (
+            <p
+              className={cn(
+                'text-sm',
+                feedback.ok
+                  ? 'text-[light-dark(#047857,#6ee7b7)]'
+                  : 'text-[light-dark(#be123c,#fda4af)]',
+              )}
+            >
+              {feedback.msg}
+            </p>
+          ) : null}
+
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setFeedback(null)
+                testMutation.mutate()
+              }}
+              disabled={testMutation.isPending}
+            >
+              <Sparkles className="h-4 w-4" />
+              {testMutation.isPending ? '测试中...' : '测试 AI 连通'}
+            </Button>
+            <Button type="submit" disabled={saveMutation.isPending}>
+              <Save className="h-4 w-4" />
+              {saveMutation.isPending ? '保存中...' : '保存 AI 配置'}
+            </Button>
+          </div>
+        </form>
+      </CardContent>
+    </Card>
+  )
+}

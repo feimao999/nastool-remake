@@ -1,0 +1,553 @@
+package recognizer
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/feimao999/nastool-remake/internal/db"
+)
+
+const (
+	configKeySystemBasic = "system.basic"
+	configKeyCategories  = "transfer.categories"
+)
+
+type systemBasicSlice struct {
+	TMDBKey   string `json:"tmdbKey"`
+	HTTPProxy string `json:"httpProxy"`
+}
+
+// Service coordinates custom words, local parsing, TMDB lookup, AI fallback, and secondary categories.
+type Service struct {
+	db   *db.DB
+	tmdb *TMDBClient
+	ai   *AIClient
+}
+
+// NewService constructs a recognition service backed by SQLite config.
+func NewService(database *db.DB) *Service {
+	return &Service{
+		db:   database,
+		tmdb: NewTMDBClient(),
+		ai:   NewAIClient(),
+	}
+}
+
+// TMDB returns the underlying TMDB client (also used by scraper/NFO generation).
+func (s *Service) TMDB() *TMDBClient {
+	return s.tmdb
+}
+
+// SetTMDBBaseURL overrides the TMDB API base URL (primarily for tests/mirrors).
+func (s *Service) SetTMDBBaseURL(baseURL string) {
+	if s.tmdb != nil && strings.TrimSpace(baseURL) != "" {
+		s.tmdb.baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	}
+}
+
+// AI returns the underlying AI client (also used by collection summary generator).
+func (s *Service) AI() *AIClient {
+	return s.ai
+}
+
+// LoadTMDBAndProxy reads TMDB API key & HTTP proxy from system.basic.
+func (s *Service) LoadTMDBAndProxy(ctx context.Context) (tmdbKey, proxyURL string) {
+	if s.db == nil {
+		return "", ""
+	}
+	var cfg systemBasicSlice
+	_, _ = s.db.GetConfig(ctx, configKeySystemBasic, &cfg)
+	return strings.TrimSpace(cfg.TMDBKey), strings.TrimSpace(cfg.HTTPProxy)
+}
+
+// GetAIConfig reads the raw AI config (including keys) from SQLite.
+func (s *Service) GetAIConfig(ctx context.Context) (AIConfig, error) {
+	cfg := NormalizeAIConfig(AIConfig{Provider: "openai"})
+	if s.db != nil {
+		_, err := s.db.GetConfig(ctx, configKeyAI, &cfg)
+		if err != nil {
+			return cfg, err
+		}
+	}
+	return NormalizeAIConfig(cfg), nil
+}
+
+// GetAIConfigView returns the redacted AI configuration.
+func (s *Service) GetAIConfigView(ctx context.Context) (AIConfigView, error) {
+	cfg, err := s.GetAIConfig(ctx)
+	if err != nil {
+		return AIConfigView{}, err
+	}
+	return cfg.ToView(), nil
+}
+
+// SaveAIConfig persists AI settings while preserving masked secrets on __UNCHANGED__.
+func (s *Service) SaveAIConfig(ctx context.Context, input AIConfig) (AIConfigView, error) {
+	existing, err := s.GetAIConfig(ctx)
+	if err != nil {
+		return AIConfigView{}, err
+	}
+	if strings.TrimSpace(input.APIKey) == secretUnchangedSentinel {
+		input.APIKey = existing.APIKey
+	}
+	if strings.TrimSpace(input.TavilyAPIKey) == secretUnchangedSentinel {
+		input.TavilyAPIKey = existing.TavilyAPIKey
+	}
+	norm := NormalizeAIConfig(input)
+	if err := s.db.SetConfig(ctx, configKeyAI, norm); err != nil {
+		return AIConfigView{}, err
+	}
+	return norm.ToView(), nil
+}
+
+// TestAIConnection tests an unsaved or stored AI config (preserving unchanged keys).
+func (s *Service) TestAIConnection(ctx context.Context, input AIConfig) (string, error) {
+	existing, _ := s.GetAIConfig(ctx)
+	if strings.TrimSpace(input.APIKey) == secretUnchangedSentinel {
+		input.APIKey = existing.APIKey
+	}
+	if strings.TrimSpace(input.TavilyAPIKey) == secretUnchangedSentinel {
+		input.TavilyAPIKey = existing.TavilyAPIKey
+	}
+	_, proxy := s.LoadTMDBAndProxy(ctx)
+	return s.ai.TestConnection(ctx, input, proxy)
+}
+
+// GetCategoryConfig loads secondary classification rules, falling back to legacy defaults.
+func (s *Service) GetCategoryConfig(ctx context.Context) (CategoryConfig, error) {
+	cfg := DefaultCategoryConfig()
+	if s.db == nil {
+		return cfg, nil
+	}
+	ok, err := s.db.GetConfig(ctx, configKeyCategories, &cfg)
+	if err != nil {
+		return cfg, err
+	}
+	if !ok {
+		return DefaultCategoryConfig(), nil
+	}
+	return cfg, nil
+}
+
+// SaveCategoryConfig persists secondary classification rules.
+func (s *Service) SaveCategoryConfig(ctx context.Context, cfg CategoryConfig) (CategoryConfig, error) {
+	if s.db == nil {
+		return cfg, errors.New("database not configured")
+	}
+	if err := s.db.SetConfig(ctx, configKeyCategories, cfg); err != nil {
+		return cfg, err
+	}
+	return cfg, nil
+}
+
+// ListCustomWords returns all custom recognition words ordered by id.
+func (s *Service) ListCustomWords(ctx context.Context) ([]CustomWord, error) {
+	if s.db == nil {
+		return nil, nil
+	}
+	rows, err := s.db.SQL().QueryContext(ctx, `
+		SELECT id, word_type, pattern, replacement, front_re, back_re, offset_expr, is_regex, enabled, note, created_at
+		FROM custom_words
+		ORDER BY id ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []CustomWord
+	for rows.Next() {
+		var w CustomWord
+		var wtype, isRe, enabled int
+		if err := rows.Scan(&w.ID, &wtype, &w.Pattern, &w.Replacement, &w.FrontRe, &w.BackRe, &w.OffsetExpr, &isRe, &enabled, &w.Note, &w.CreatedAt); err != nil {
+			return nil, err
+		}
+		w.WordType = WordType(wtype)
+		w.IsRegex = isRe != 0
+		w.Enabled = enabled != 0
+		out = append(out, w)
+	}
+	return out, rows.Err()
+}
+
+// CreateCustomWord inserts a new custom recognition word rule.
+func (s *Service) CreateCustomWord(ctx context.Context, w CustomWord) (CustomWord, error) {
+	if w.WordType < WordIgnore || w.WordType > WordOffsetOnly {
+		return w, errors.New("无效的自定义词类型")
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	res, err := s.db.SQL().ExecContext(ctx, `
+		INSERT INTO custom_words (word_type, pattern, replacement, front_re, back_re, offset_expr, is_regex, enabled, note, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, int(w.WordType), w.Pattern, w.Replacement, w.FrontRe, w.BackRe, w.OffsetExpr, boolToInt(w.IsRegex), boolToInt(w.Enabled), w.Note, now)
+	if err != nil {
+		return w, err
+	}
+	w.ID, _ = res.LastInsertId()
+	w.CreatedAt = now
+	return w, nil
+}
+
+// ToggleCustomWord enables or disables a custom word rule.
+func (s *Service) ToggleCustomWord(ctx context.Context, id int64, enabled bool) error {
+	res, err := s.db.SQL().ExecContext(ctx, `UPDATE custom_words SET enabled = ? WHERE id = ?`, boolToInt(enabled), id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// DeleteCustomWord removes a custom word rule.
+func (s *Service) DeleteCustomWord(ctx context.Context, id int64) error {
+	res, err := s.db.SQL().ExecContext(ctx, `DELETE FROM custom_words WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// SearchTMDB exposes multi-type TMDB search for manual UI identification.
+func (s *Service) SearchTMDB(ctx context.Context, query string, mtype MediaType, year string) ([]TMDBCandidate, error) {
+	tmdbKey, proxy := s.LoadTMDBAndProxy(ctx)
+	if tmdbKey == "" {
+		return nil, errors.New("请先在「基础设置」中配置 TMDB API Key")
+	}
+	switch mtype {
+	case MediaTypeMovie:
+		return s.tmdb.SearchMovies(ctx, tmdbKey, proxy, query, year)
+	case MediaTypeTV, MediaTypeAnime:
+		return s.tmdb.SearchTV(ctx, tmdbKey, proxy, query, year)
+	default:
+		return s.tmdb.SearchMulti(ctx, tmdbKey, proxy, query)
+	}
+}
+
+// Recognize identifies a filename/path using custom words, regex parser, TMDB API, and AI fallback.
+// If hintTMDBID > 0, it loads that TMDB item directly (manual identification).
+func (s *Service) Recognize(ctx context.Context, input string, hintTMDBID int, hintType MediaType) RecognizeResult {
+	words, _ := s.ListCustomWords(ctx)
+	parsed := ParseFilename(input, words)
+	if hintType == MediaTypeMovie || hintType == MediaTypeTV || hintType == MediaTypeAnime {
+		parsed.Type = hintType
+		if hintType == MediaTypeAnime {
+			parsed.IsAnime = true
+		}
+	}
+
+	tmdbKey, proxy := s.LoadTMDBAndProxy(ctx)
+	cats, _ := s.GetCategoryConfig(ctx)
+
+	res := RecognizeResult{
+		Parsed:    parsed,
+		MediaType: parsed.Type,
+		Method:    "unmatched",
+	}
+
+	// Manual TMDB override path.
+	if hintTMDBID > 0 {
+		if tmdbKey == "" {
+			res.Warnings = append(res.Warnings, "未配置 TMDB API Key，无法拉取指定 TMDB 详情")
+			return res
+		}
+		targetType := hintType
+		if targetType == "" {
+			targetType = parsed.Type
+		}
+		info, err := s.tmdb.GetDetail(ctx, tmdbKey, proxy, targetType, hintTMDBID)
+		if err != nil {
+			res.Warnings = append(res.Warnings, "TMDB 详情拉取失败: "+err.Error())
+			return res
+		}
+		s.enrichTVDetails(ctx, tmdbKey, proxy, info, parsed)
+		effType := info.EffectiveMediaType(parsed)
+		res.Matched = true
+		res.Method = "manual"
+		res.TMDB = info
+		res.MediaType = effType
+		res.Category = cats.Classify(info, effType)
+		res.Confidence = 1.0
+		return res
+	}
+
+	if tmdbKey == "" {
+		res.Warnings = append(res.Warnings, "未配置 TMDB API Key，仅执行本地规则解析")
+		res.Method = "rule-only"
+		return res
+	}
+
+	// Stage 1: Rule-based TMDB matching across parsed queries.
+	var collectedCandidates []TMDBCandidate
+	seenCand := make(map[string]struct{})
+	addCands := func(cands []TMDBCandidate) {
+		for _, c := range cands {
+			key := string(c.Type) + ":" + strconvItoa(c.ID)
+			if _, ok := seenCand[key]; ok {
+				continue
+			}
+			seenCand[key] = struct{}{}
+			collectedCandidates = append(collectedCandidates, c)
+		}
+	}
+
+	for _, q := range parsed.SearchQueries {
+		var cands []TMDBCandidate
+		var err error
+		if parsed.Type == MediaTypeMovie {
+			cands, err = s.tmdb.SearchMovies(ctx, tmdbKey, proxy, q, parsed.Year)
+			if err == nil && len(cands) == 0 && parsed.Year != "" {
+				cands, err = s.tmdb.SearchMovies(ctx, tmdbKey, proxy, q, "")
+			}
+		} else {
+			cands, err = s.tmdb.SearchTV(ctx, tmdbKey, proxy, q, parsed.Year)
+			if err == nil && len(cands) == 0 && parsed.Year != "" {
+				cands, err = s.tmdb.SearchTV(ctx, tmdbKey, proxy, q, "")
+			}
+		}
+		if err != nil {
+			res.Warnings = append(res.Warnings, "TMDB 查询异常: "+err.Error())
+			continue
+		}
+		addCands(cands)
+
+		if best, conf := pickExactCandidate(ctx, s.tmdb, tmdbKey, proxy, parsed, q, cands); best != nil {
+			info, err := s.tmdb.GetDetail(ctx, tmdbKey, proxy, best.Type, best.ID)
+			if err == nil {
+				s.enrichTVDetails(ctx, tmdbKey, proxy, info, parsed)
+				effType := info.EffectiveMediaType(parsed)
+				res.Matched = true
+				res.Method = "tmdb"
+				res.TMDB = info
+				res.MediaType = effType
+				res.Category = cats.Classify(info, effType)
+				res.Confidence = conf
+				return res
+			}
+		}
+	}
+
+	// Also try TMDB multi-search if typed searches yielded nothing.
+	if len(collectedCandidates) == 0 && len(parsed.SearchQueries) > 0 {
+		if multi, err := s.tmdb.SearchMulti(ctx, tmdbKey, proxy, parsed.SearchQueries[0]); err == nil {
+			addCands(multi)
+			if best, conf := pickExactCandidate(ctx, s.tmdb, tmdbKey, proxy, parsed, parsed.SearchQueries[0], multi); best != nil {
+				if info, err := s.tmdb.GetDetail(ctx, tmdbKey, proxy, best.Type, best.ID); err == nil {
+					s.enrichTVDetails(ctx, tmdbKey, proxy, info, parsed)
+					effType := info.EffectiveMediaType(parsed)
+					res.Matched = true
+					res.Method = "tmdb"
+					res.TMDB = info
+					res.MediaType = effType
+					res.Category = cats.Classify(info, effType)
+					res.Confidence = conf
+					return res
+				}
+			}
+		}
+	}
+
+	// Stage 2: Two-phase AI fallback (extract clean queries -> multi TMDB search -> AI pick).
+	aiCfg, _ := s.GetAIConfig(ctx)
+	if aiCfg.isReady() {
+		extracted, err := s.ai.ExtractMediaName(ctx, aiCfg, proxy, input)
+		if err != nil {
+			res.Warnings = append(res.Warnings, "AI 第一阶段解析失败: "+err.Error())
+		} else if extracted != nil {
+			// Apply AI season/episode hints when local parser missed them.
+			if extracted.Season != nil && parsed.Season == nil {
+				parsed.Season = extracted.Season
+			}
+			if extracted.Episode != nil && len(parsed.Episodes) == 0 {
+				parsed.Episodes = []int{*extracted.Episode}
+			}
+			if extracted.Year != "" && parsed.Year == "" {
+				parsed.Year = extracted.Year
+			}
+			if extracted.Type == "movie" {
+				parsed.Type = MediaTypeMovie
+			} else if extracted.Type == "tv" && parsed.Type == MediaTypeMovie {
+				if parsed.IsAnime {
+					parsed.Type = MediaTypeAnime
+				} else {
+					parsed.Type = MediaTypeTV
+				}
+			}
+			res.Parsed = parsed
+
+			aiQueries := collectAIQueries(extracted)
+			for _, aq := range aiQueries {
+				var cands []TMDBCandidate
+				if parsed.Type == MediaTypeMovie {
+					cands, _ = s.tmdb.SearchMovies(ctx, tmdbKey, proxy, aq, parsed.Year)
+				} else {
+					cands, _ = s.tmdb.SearchTV(ctx, tmdbKey, proxy, aq, parsed.Year)
+				}
+				if len(cands) == 0 {
+					cands, _ = s.tmdb.SearchMulti(ctx, tmdbKey, proxy, aq)
+				}
+				addCands(cands)
+			}
+
+			if len(collectedCandidates) > 0 {
+				// First check deterministic match on AI-cleaned titles.
+				for _, aq := range aiQueries {
+					if best, conf := pickExactCandidate(ctx, s.tmdb, tmdbKey, proxy, parsed, aq, collectedCandidates); best != nil {
+						if info, err := s.tmdb.GetDetail(ctx, tmdbKey, proxy, best.Type, best.ID); err == nil {
+							s.enrichTVDetails(ctx, tmdbKey, proxy, info, parsed)
+							effType := info.EffectiveMediaType(parsed)
+							res.Matched = true
+							res.Method = "ai+tmdb"
+							res.TMDB = info
+							res.MediaType = effType
+							res.Category = cats.Classify(info, effType)
+							res.Confidence = conf
+							return res
+						}
+					}
+				}
+				// Let AI select from the top candidates.
+				top := collectedCandidates
+				if len(top) > 12 {
+					top = top[:12]
+				}
+				sel, err := s.ai.SelectTMDBCandidate(ctx, aiCfg, proxy, input, extracted, top)
+				if err != nil {
+					res.Warnings = append(res.Warnings, "AI 候选匹配失败: "+err.Error())
+				} else if sel != nil && sel.TMDBID != nil && *sel.TMDBID > 0 {
+					mtype := MediaTypeTV
+					if sel.Type == "movie" {
+						mtype = MediaTypeMovie
+					}
+					if info, err := s.tmdb.GetDetail(ctx, tmdbKey, proxy, mtype, *sel.TMDBID); err == nil {
+						s.enrichTVDetails(ctx, tmdbKey, proxy, info, parsed)
+						effType := info.EffectiveMediaType(parsed)
+						res.Matched = true
+						res.Method = "ai+tmdb"
+						res.TMDB = info
+						res.MediaType = effType
+						res.Category = cats.Classify(info, effType)
+						res.Confidence = 0.85
+						return res
+					}
+				}
+			}
+		}
+	}
+
+	// Stage 3: Top candidate fallback if query similarity & year are strong and only one unambiguous hit exists.
+	if len(collectedCandidates) == 1 && len(parsed.SearchQueries) > 0 {
+		c := collectedCandidates[0]
+		if parsed.Year == "" || c.Year == "" || parsed.Year == c.Year {
+			if info, err := s.tmdb.GetDetail(ctx, tmdbKey, proxy, c.Type, c.ID); err == nil {
+				s.enrichTVDetails(ctx, tmdbKey, proxy, info, parsed)
+				effType := info.EffectiveMediaType(parsed)
+				res.Matched = true
+				res.Method = "tmdb"
+				res.TMDB = info
+				res.MediaType = effType
+				res.Category = cats.Classify(info, effType)
+				res.Confidence = 0.72
+				return res
+			}
+		}
+	}
+
+	res.Warnings = append(res.Warnings, "未在 TMDB 中找到高置信度匹配，请手动指定 TMDB ID")
+	return res
+}
+
+func (s *Service) enrichTVDetails(ctx context.Context, tmdbKey, proxy string, info *TMDBInfo, parsed ParsedMeta) {
+	if info == nil || info.Type != MediaTypeTV {
+		return
+	}
+	ep := 0
+	if len(parsed.Episodes) > 0 {
+		ep = parsed.Episodes[0]
+	}
+	s.tmdb.EnrichSeasonEpisode(ctx, tmdbKey, proxy, info, parsed.SeasonNumber(), ep)
+}
+
+func pickExactCandidate(ctx context.Context, client *TMDBClient, tmdbKey, proxy string, parsed ParsedMeta, query string, cands []TMDBCandidate) (*TMDBCandidate, float64) {
+	normQuery := normalizeCompareName(query)
+	if normQuery == "" {
+		return nil, 0
+	}
+	for i := range cands {
+		c := &cands[i]
+		if parsed.Year != "" && c.Year != "" && parsed.Year != c.Year {
+			continue
+		}
+		if normalizeCompareName(c.Title) == normQuery || normalizeCompareName(c.OriginalTitle) == normQuery {
+			return c, 0.96
+		}
+	}
+	// Check TMDB alternative titles for top 3 candidates.
+	limit := len(cands)
+	if limit > 3 {
+		limit = 3
+	}
+	for i := 0; i < limit; i++ {
+		c := &cands[i]
+		if parsed.Year != "" && c.Year != "" && parsed.Year != c.Year {
+			continue
+		}
+		for _, alt := range client.GetAlternativeTitles(ctx, tmdbKey, proxy, c.Type, c.ID) {
+			if normalizeCompareName(alt) == normQuery {
+				return c, 0.9
+			}
+		}
+	}
+	return nil, 0
+}
+
+func collectAIQueries(res *AIExtractResult) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return
+		}
+		k := strings.ToLower(s)
+		if _, ok := seen[k]; ok {
+			return
+		}
+		seen[k] = struct{}{}
+		out = append(out, s)
+	}
+	add(res.Title)
+	add(res.OriginalTitle)
+	add(res.EnTitle)
+	for _, kw := range res.SearchKeywords {
+		add(kw)
+	}
+	return out
+}
+
+func normalizeCompareName(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.Is(unicode.Han, r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}

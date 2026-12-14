@@ -168,3 +168,81 @@ func TestMediaWebhookAndStorageEndpoints(t *testing.T) {
 		t.Fatalf("expected 200 for storage endpoint, got %d body=%s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestPhase3RecognizeTransferAndSyncAPI(t *testing.T) {
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	authSvc := auth.NewService(database, false)
+	res, err := authSvc.SetupAdmin(t.Context(), "owner", "password123", "", "")
+	if err != nil {
+		t.Fatalf("SetupAdmin: %v", err)
+	}
+	router := NewRouter(Dependencies{
+		Config:    config.Config{Version: "test", DataDir: t.TempDir(), Port: "3000"},
+		DB:        database,
+		Auth:      authSvc,
+		StartedAt: time.Now(),
+	})
+	cookie := &http.Cookie{Name: auth.SessionCookieName, Value: res.Token}
+
+	doJSON := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Custom word create & list
+	rec := doJSON(http.MethodPost, "/api/recognize/words", `{"wordType":2,"pattern":"FOO","replacement":"Bar","enabled":true}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create custom word failed: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(http.MethodGet, "/api/recognize/words", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"FOO"`) {
+		t.Fatalf("list custom words failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Rule-only recognition test
+	rec = doJSON(http.MethodPost, "/api/recognize/test", `{"filename":"庆余年 第二季 第十二集 [1080p].mp4"}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"庆余年"`) {
+		t.Fatalf("recognize test failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// AI settings save preserves __UNCHANGED__
+	rec = doJSON(http.MethodPut, "/api/settings/ai", `{"enabled":true,"provider":"openai","apiKey":"sk-secret","model":"gpt-4o-mini"}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"hasApiKey":true`) {
+		t.Fatalf("save AI settings failed: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(http.MethodPut, "/api/settings/ai", `{"enabled":true,"provider":"openai","apiKey":"__UNCHANGED__","model":"gpt-4o"}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"hasApiKey":true`) {
+		t.Fatalf("preserve AI secret failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Categories get + save + reset
+	rec = doJSON(http.MethodGet, "/api/settings/categories", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `华语电影`) {
+		t.Fatalf("get categories failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// SyncDir create & list & delete
+	srcDir := t.TempDir()
+	rec = doJSON(http.MethodPost, "/api/sync/dirs", `{"sourceDir":`+mustJSONString(srcDir)+`,"targetDir":`+mustJSONString(t.TempDir())+`,"mode":"copy","renameEnabled":false,"enabled":true}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {
+		t.Fatalf("create sync dir failed: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(http.MethodGet, "/api/transfer/history", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list transfer history failed: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func mustJSONString(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}

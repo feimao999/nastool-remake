@@ -16,6 +16,8 @@ import (
 	"github.com/feimao999/nastool-remake/internal/db"
 	"github.com/feimao999/nastool-remake/internal/downloader"
 	"github.com/feimao999/nastool-remake/internal/media"
+	"github.com/feimao999/nastool-remake/internal/recognizer"
+	"github.com/feimao999/nastool-remake/internal/transfer"
 	"github.com/feimao999/nastool-remake/internal/webui"
 )
 
@@ -39,6 +41,12 @@ func main() {
 	}
 	mediaSvc := media.NewService(database)
 	dlSvc := downloader.NewService(database)
+	recSvc := recognizer.NewService(database)
+	xferSvc := transfer.NewService(database, recSvc, mediaSvc)
+
+	watchCtx, watchCancel := context.WithCancel(context.Background())
+	defer watchCancel()
+	xferSvc.StartWatcher(watchCtx)
 
 	router := api.NewRouter(api.Dependencies{
 		Config:     cfg,
@@ -46,6 +54,8 @@ func main() {
 		Auth:       authSvc,
 		Media:      mediaSvc,
 		Downloader: dlSvc,
+		Recognizer: recSvc,
+		Transfer:   xferSvc,
 		StartedAt:  startedAt,
 		WebHandler: webui.Handler(),
 	})
@@ -70,6 +80,8 @@ func main() {
 	<-stop
 
 	log.Println("shutting down server...")
+	xferSvc.StopWatcher()
+	watchCancel()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {

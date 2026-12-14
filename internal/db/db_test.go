@@ -39,4 +39,12 @@ func TestOpenWALAndConfigRoundTrip(t *testing.T) {
 	if got != want {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
+
+	for _, table := range []string{"transfer_history", "unmatched_items", "sync_dirs", "custom_words"} {
+		var name string
+		err := d.SQL().QueryRow(`SELECT name FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&name)
+		if err != nil {
+			t.Fatalf("expected table %s from migration v2: %v", table, err)
+		}
+	}
 }

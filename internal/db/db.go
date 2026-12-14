@@ -70,6 +70,72 @@ CREATE TABLE IF NOT EXISTS oidc_states (
 CREATE INDEX IF NOT EXISTS idx_oidc_states_expires ON oidc_states(expires_at);
 `,
 	},
+	{
+		version: 2,
+		name:    "transfer_recognition_and_sync_tables",
+		upSQL: `
+CREATE TABLE IF NOT EXISTS transfer_history (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	source_path TEXT NOT NULL,
+	dest_path TEXT NOT NULL DEFAULT '',
+	mode TEXT NOT NULL,
+	media_type TEXT NOT NULL DEFAULT 'unknown',
+	tmdb_id INTEGER NOT NULL DEFAULT 0,
+	title TEXT NOT NULL DEFAULT '',
+	year TEXT NOT NULL DEFAULT '',
+	category TEXT NOT NULL DEFAULT '',
+	season INTEGER,
+	episode TEXT NOT NULL DEFAULT '',
+	size_bytes INTEGER NOT NULL DEFAULT 0,
+	status TEXT NOT NULL,
+	message TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_transfer_history_created ON transfer_history(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_transfer_history_source ON transfer_history(source_path);
+
+CREATE TABLE IF NOT EXISTS unmatched_items (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	source_path TEXT NOT NULL UNIQUE,
+	target_dir TEXT NOT NULL DEFAULT '',
+	mode TEXT NOT NULL DEFAULT 'link',
+	reason TEXT NOT NULL DEFAULT '',
+	size_bytes INTEGER NOT NULL DEFAULT 0,
+	status TEXT NOT NULL DEFAULT 'pending',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_unmatched_status ON unmatched_items(status);
+
+CREATE TABLE IF NOT EXISTS sync_dirs (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	source_dir TEXT NOT NULL,
+	target_dir TEXT NOT NULL,
+	unknown_dir TEXT NOT NULL DEFAULT '',
+	mode TEXT NOT NULL DEFAULT 'link',
+	rename_enabled INTEGER NOT NULL DEFAULT 1,
+	compatibility INTEGER NOT NULL DEFAULT 0,
+	enabled INTEGER NOT NULL DEFAULT 1,
+	note TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS custom_words (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	word_type INTEGER NOT NULL,
+	pattern TEXT NOT NULL DEFAULT '',
+	replacement TEXT NOT NULL DEFAULT '',
+	front_re TEXT NOT NULL DEFAULT '',
+	back_re TEXT NOT NULL DEFAULT '',
+	offset_expr TEXT NOT NULL DEFAULT '',
+	is_regex INTEGER NOT NULL DEFAULT 0,
+	enabled INTEGER NOT NULL DEFAULT 1,
+	note TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+`,
+	},
 }
 
 // Open initializes SQLite in WAL mode at <dataDir>/nastool.db and runs pending migrations.

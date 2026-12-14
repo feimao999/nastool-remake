@@ -1,0 +1,712 @@
+package recognizer
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+)
+
+const (
+	configKeyAI             = "recognizer.ai"
+	nativeSearchCooldown    = 10 * time.Minute
+	maxTavilyCacheEntries   = 256
+	defaultTavilySearchURL  = "https://api.tavily.com/search"
+	secretUnchangedSentinel = "__UNCHANGED__"
+)
+
+var defaultProviderURLs = map[string]string{
+	"openai": "https://api.openai.com",
+	"claude": "https://api.anthropic.com",
+	"gemini": "https://generativelanguage.googleapis.com",
+	"local":  "http://127.0.0.1:11434/v1",
+}
+
+var defaultProviderModels = map[string]string{
+	"openai": "gpt-4o-mini",
+	"claude": "claude-sonnet-4-5",
+	"gemini": "gemini-2.5-flash",
+	"local":  "qwen2.5:7b",
+}
+
+var (
+	thinkTagRe     = regexp.MustCompile(`(?is)<think>.*?</think>`)
+	fencedJSONRe   = regexp.MustCompile("(?is)```(?:json)?\\s*(\\{.*?\\})\\s*```")
+	jsonNoNoiseRe  = regexp.MustCompile(`(?i)\.(mp4|mkv|ts|iso|rmvb|avi|mov|mpeg|mpg|wmv|m4v|flv|srt|ass|ssa)$`)
+	crcOrBracketRe = regexp.MustCompile(`(?i)[\[\(][0-9a-f]{8}[\]\)]|\[[^\]]*\]`)
+)
+
+// AIExtractResult holds structured fields extracted by AI from a filename/torrent title.
+type AIExtractResult struct {
+	Title          string   `json:"title"`
+	OriginalTitle  string   `json:"original_title"`
+	EnTitle        string   `json:"en_title"`
+	SearchKeywords []string `json:"search_keywords"`
+	Type           string   `json:"type"`
+	Version        string   `json:"version"`
+	Part           string   `json:"part"`
+	Year           string   `json:"year"`
+	Resolution     string   `json:"resolution"`
+	Season         *int     `json:"season"`
+	Episode        *int     `json:"episode"`
+}
+
+// AITMDBSelectResult holds the selected TMDB ID and media type from AI candidate matching.
+type AITMDBSelectResult struct {
+	TMDBID *int   `json:"tmdb_id"`
+	Type   string `json:"type"`
+}
+
+type tavilyCacheEntry struct {
+	text string
+	at   time.Time
+}
+
+// AIClient handles multi-provider AI recognition, optional web search/Tavily, and collection summaries.
+type AIClient struct {
+	mu               sync.Mutex
+	searchCooldowns  map[string]time.Time
+	tavilyCache      map[string]tavilyCacheEntry
+	tavilyOrder      []string
+	tavilyEndpoint   string
+	requestTimeout   time.Duration
+}
+
+// NewAIClient constructs a reusable AI client.
+func NewAIClient() *AIClient {
+	return &AIClient{
+		searchCooldowns: make(map[string]time.Time),
+		tavilyCache:     make(map[string]tavilyCacheEntry),
+		tavilyEndpoint:  defaultTavilySearchURL,
+		requestTimeout:  45 * time.Second,
+	}
+}
+
+// NormalizeAIConfig applies provider defaults and sanitizes fields.
+func NormalizeAIConfig(cfg AIConfig) AIConfig {
+	p := strings.ToLower(strings.TrimSpace(cfg.Provider))
+	if _, ok := defaultProviderURLs[p]; !ok {
+		p = "openai"
+	}
+	cfg.Provider = p
+	cfg.BaseURL = strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	if cfg.BaseURL == "" {
+		cfg.BaseURL = defaultProviderURLs[p]
+	}
+	cfg.Model = strings.TrimSpace(cfg.Model)
+	if cfg.Model == "" {
+		cfg.Model = defaultProviderModels[p]
+	}
+	cfg.APIKey = strings.TrimSpace(cfg.APIKey)
+	cfg.TavilyAPIKey = strings.TrimSpace(cfg.TavilyAPIKey)
+	return cfg
+}
+
+// ToView redacts sensitive API keys.
+func (c AIConfig) ToView() AIConfigView {
+	norm := NormalizeAIConfig(c)
+	return AIConfigView{
+		Enabled:       norm.Enabled,
+		Provider:      norm.Provider,
+		BaseURL:       norm.BaseURL,
+		HasAPIKey:     norm.APIKey != "",
+		Model:         norm.Model,
+		WebSearch:     norm.WebSearch,
+		TavilyEnabled: norm.TavilyEnabled,
+		HasTavilyKey:  norm.TavilyAPIKey != "",
+	}
+}
+
+func (c AIConfig) isReady() bool {
+	norm := NormalizeAIConfig(c)
+	if !norm.Enabled {
+		return false
+	}
+	if norm.Provider == "local" {
+		return norm.BaseURL != "" && norm.Model != ""
+	}
+	return norm.APIKey != "" && norm.Model != ""
+}
+
+// TestConnection verifies provider connectivity with a minimal prompt.
+func (a *AIClient) TestConnection(ctx context.Context, cfg AIConfig, proxyURL string) (string, error) {
+	norm := NormalizeAIConfig(cfg)
+	if norm.Provider != "local" && norm.APIKey == "" {
+		return "", errors.New("请填写 API Key")
+	}
+	norm.Enabled = true
+	reply, err := a.complete(ctx, norm, proxyURL,
+		"Reply with a single word OK.",
+		"healthcheck",
+		false,
+		false,
+		0,
+	)
+	if err != nil {
+		return "", err
+	}
+	trimmed := strings.TrimSpace(reply)
+	if trimmed == "" {
+		return "", errors.New("AI 返回空响应")
+	}
+	return fmt.Sprintf("连接成功 (%s / %s)：%s", norm.Provider, norm.Model, truncateRunes(trimmed, 48)), nil
+}
+
+// ExtractMediaName performs stage-1 AI filename/torrent title parsing.
+func (a *AIClient) ExtractMediaName(ctx context.Context, cfg AIConfig, proxyURL, filename string) (*AIExtractResult, error) {
+	if !cfg.isReady() || strings.TrimSpace(filename) == "" {
+		return nil, nil
+	}
+	norm := NormalizeAIConfig(cfg)
+	anySearch := (norm.WebSearch && norm.Provider != "local") || (norm.TavilyEnabled && norm.TavilyAPIKey != "")
+	searchHint := ""
+	if anySearch {
+		searchHint = "If the release is a recent/unfamiliar movie, anime theatrical film (e.g. 'Movie 29'), or non-Chinese title, use web search or any provided web search reference results to find its official Chinese title, original-language title (e.g. Japanese), and release year on TMDB/Wikipedia.\n"
+	}
+
+	prompt := "You are an expert media filename & torrent parser for TMDB metadata matching.\n" +
+		searchHint +
+		"Rules:\n" +
+		"1. Strip release/fansub groups ([DBD-Raws], [VCB-Studio], etc.), resolutions, codecs, audio tags, and non-official sequel numbering like 'Movie 29', 'M29', 'The Movie 29', '剧场版29' that TMDB does NOT include in official titles.\n" +
+		"2. Prefer the official Chinese title found in web search results for 'title'; ONLY put a Chinese title in 'title' if confirmed in web search results or known with high confidence, otherwise put the clean original/English title from the filename.\n" +
+		"3. Put official original-language title in 'original_title' if known, else ''.\n" +
+		"4. Put clean English title in 'en_title' if present/known, else ''.\n" +
+		"5. Put 2 to 4 TMDB search queries in 'search_keywords' ordered from specific to broad.\n" +
+		"6. Set 'type' to 'movie' for films & theatrical anime movies, or 'tv' for episodic TV/anime series.\n" +
+		"7. For multi-season anime with arc subtitles, put the parent TV series title in 'title' and set 'season' to its TMDB season number.\n" +
+		"8. For series specials ('OVA', 'OAD', 'SP', 'Special', '特典'), set 'type' to 'tv' and 'season' to 0.\n" +
+		"9. Return ONLY a valid JSON object without explanation:\n" +
+		`{"title":string,"original_title":string,"en_title":string,"search_keywords":[string],"type":"movie"|"tv"|null,"version":string,"part":string,"year":string,"resolution":string,"season":number|null,"episode":number|null}`
+
+	userMsg := filename
+	useNativeSearch := norm.WebSearch && norm.Provider != "local"
+	var raw string
+	var err error
+
+	if useNativeSearch && !a.isSearchCooledDown(norm) {
+		raw, err = a.complete(ctx, norm, proxyURL, prompt, userMsg, true, true, 0)
+		if err != nil {
+			a.markSearchCooldown(norm)
+			raw = ""
+		}
+	}
+
+	if raw == "" {
+		if norm.TavilyEnabled && norm.TavilyAPIKey != "" {
+			if ctxText := a.searchTavilyContext(ctx, norm.TavilyAPIKey, proxyURL, filename); ctxText != "" {
+				userMsg += "\n\nWeb search reference results (for verifying official Chinese/original title & release year):\n" + ctxText
+			}
+		}
+		raw, err = a.complete(ctx, norm, proxyURL, prompt, userMsg, true, false, 0)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	jsonStr, ok := extractJSON(raw)
+	if !ok {
+		return nil, fmt.Errorf("AI 未返回有效 JSON")
+	}
+	var out AIExtractResult
+	if err := json.Unmarshal([]byte(jsonStr), &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// SelectTMDBCandidate runs stage-2 AI candidate selection against real TMDB results.
+func (a *AIClient) SelectTMDBCandidate(ctx context.Context, cfg AIConfig, proxyURL, filename string, parsed any, candidates []TMDBCandidate) (*AITMDBSelectResult, error) {
+	if !cfg.isReady() || len(candidates) == 0 {
+		return nil, nil
+	}
+	norm := NormalizeAIConfig(cfg)
+	prompt := "You match a media filename/torrent against real TMDB search results.\n" +
+		"Compare the filename and parsed hints against each candidate's title, original_title, year, type, and overview.\n" +
+		"Rules:\n" +
+		"1. Recognize cross-language equivalents across Chinese/English/Japanese/Korean.\n" +
+		"2. Distinguish sequels/installments carefully: do NOT pick a different movie number or TV series if subtitle/year does not match.\n" +
+		"3. If NONE of the candidates matches this media file, return {\"tmdb_id\": null, \"type\": null}.\n" +
+		"4. Return ONLY a valid JSON object:\n" +
+		`{"tmdb_id":number|null,"type":"movie"|"tv"|null}`
+
+	payload := map[string]any{
+		"filename":        filename,
+		"parsed_hints":    parsed,
+		"tmdb_candidates": candidates,
+	}
+	encoded, _ := json.Marshal(payload)
+	raw, err := a.complete(ctx, norm, proxyURL, prompt, string(encoded), true, false, 0)
+	if err != nil {
+		return nil, err
+	}
+	jsonStr, ok := extractJSON(raw)
+	if !ok {
+		return nil, fmt.Errorf("AI 候选匹配未返回有效 JSON")
+	}
+	var out AITMDBSelectResult
+	if err := json.Unmarshal([]byte(jsonStr), &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// GenerateFolderSummary generates the Chinese 文件夹内容说明.txt body for transferred collection folders.
+func (a *AIClient) GenerateFolderSummary(ctx context.Context, cfg AIConfig, proxyURL, showTitle, srcRootName string, allRelFiles, transferredItems, skippedPeripherals []string) (string, error) {
+	if !cfg.isReady() {
+		return "", nil
+	}
+	norm := NormalizeAIConfig(cfg)
+	prompt := "你是家庭媒体库整理助手。请根据提供的「原下载文件夹完整文件列表」、「已自动转入媒体库的文件」和「已跳过的周边视频」，" +
+		"用清晰易读的中文纯文本（不要用 Markdown 代码块包裹）生成一份《文件夹内容说明》。\n" +
+		"要求包含以下三部分：\n" +
+		"一、【合集内容概览】：一眼看懂这个下载包里都有什么板块（例如正片共几集、是否有 OVA/OAD/SP 特典、是否附带 OST 原声音乐、Radio CD 广播剧、Booklet/Scans 扫图画册、NCOP/NCED/PV 花絮等）。\n" +
+		"二、【已转入媒体库】：概括哪些内容已整理到当前番剧目录的哪个子文件夹（如 Season X、Specials）。\n" +
+		"三、【未转移（保留在原下载目录）】：列出未转入媒体库的附属资源及其在原文件夹中的子目录位置，方便按需前往原目录取用。\n" +
+		"保持条理清晰、简洁实用。"
+
+	limit := func(s []string, n int) []string {
+		if len(s) <= n {
+			return s
+		}
+		return s[:n]
+	}
+	bodyObj := map[string]any{
+		"media_title":               showTitle,
+		"source_folder":             srcRootName,
+		"total_source_files_count":  len(allRelFiles),
+		"source_files_sample":       limit(allRelFiles, 180),
+		"transferred_to_library":    limit(transferredItems, 120),
+		"skipped_peripheral_videos": limit(skippedPeripherals, 60),
+	}
+	encoded, _ := json.Marshal(bodyObj)
+	res, err := a.complete(ctx, norm, proxyURL, prompt, string(encoded), false, false, 0.2)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(thinkTagRe.ReplaceAllString(res, "")), nil
+}
+
+func (a *AIClient) complete(ctx context.Context, cfg AIConfig, proxyURL, systemPrompt, userMessage string, jsonMode, webSearch bool, temperature float64) (string, error) {
+	client := buildHTTPClient(cfg.BaseURL, proxyURL, a.requestTimeout)
+	switch cfg.Provider {
+	case "claude":
+		return a.callClaude(ctx, client, cfg, systemPrompt, userMessage, webSearch, temperature)
+	case "gemini":
+		return a.callGemini(ctx, client, cfg, systemPrompt, userMessage, jsonMode, webSearch, temperature)
+	default: // openai & local
+		return a.callOpenAICompat(ctx, client, cfg, systemPrompt, userMessage, jsonMode, webSearch, temperature)
+	}
+}
+
+func (a *AIClient) callOpenAICompat(ctx context.Context, client *http.Client, cfg AIConfig, systemPrompt, userMessage string, jsonMode, webSearch bool, temperature float64) (string, error) {
+	endpoint := buildOpenAIEndpoint(cfg.BaseURL)
+	payload := map[string]any{
+		"model": cfg.Model,
+		"messages": []map[string]string{
+			{"role": "system", "content": systemPrompt},
+			{"role": "user", "content": userMessage},
+		},
+		"temperature": temperature,
+	}
+	if jsonMode && cfg.Provider == "openai" {
+		payload["response_format"] = map[string]string{"type": "json_object"}
+	}
+	if webSearch && cfg.Provider == "openai" && strings.Contains(strings.ToLower(cfg.BaseURL), "api.openai.com") {
+		payload["web_search_options"] = map[string]string{"search_context_size": "low"}
+	}
+
+	raw, _ := json.Marshal(payload)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if cfg.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
+	}
+
+	respBody, err := doAIRequest(client, req)
+	if err != nil {
+		return "", err
+	}
+	var parsed struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(respBody, &parsed); err != nil {
+		return "", err
+	}
+	if len(parsed.Choices) == 0 {
+		return "", errors.New("OpenAI 兼容接口未返回 choices")
+	}
+	return parsed.Choices[0].Message.Content, nil
+}
+
+func (a *AIClient) callClaude(ctx context.Context, client *http.Client, cfg AIConfig, systemPrompt, userMessage string, webSearch bool, temperature float64) (string, error) {
+	base := strings.TrimRight(cfg.BaseURL, "/")
+	if !strings.HasSuffix(base, "/v1") {
+		base += "/v1"
+	}
+	endpoint := base + "/messages"
+
+	payload := map[string]any{
+		"model":       cfg.Model,
+		"max_tokens":  1536,
+		"temperature": temperature,
+		"system":      systemPrompt,
+		"messages": []map[string]string{
+			{"role": "user", "content": userMessage},
+		},
+	}
+	if webSearch {
+		payload["tools"] = []map[string]any{
+			{"type": "web_search_20250305", "name": "web_search", "max_uses": 2},
+		}
+	}
+
+	raw, _ := json.Marshal(payload)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-api-key", cfg.APIKey)
+	req.Header.Set("anthropic-version", "2023-06-01")
+
+	respBody, err := doAIRequest(client, req)
+	if err != nil {
+		return "", err
+	}
+	var parsed struct {
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(respBody, &parsed); err != nil {
+		return "", err
+	}
+	var sb strings.Builder
+	for _, block := range parsed.Content {
+		if block.Type == "text" {
+			sb.WriteString(block.Text)
+		}
+	}
+	if sb.Len() == 0 {
+		return "", errors.New("Claude 未返回文本内容")
+	}
+	return sb.String(), nil
+}
+
+func (a *AIClient) callGemini(ctx context.Context, client *http.Client, cfg AIConfig, systemPrompt, userMessage string, jsonMode, webSearch bool, temperature float64) (string, error) {
+	base := strings.TrimRight(cfg.BaseURL, "/")
+	if !strings.HasSuffix(base, "/v1beta") && !strings.HasSuffix(base, "/v1") {
+		base += "/v1beta"
+	}
+	endpoint := fmt.Sprintf("%s/models/%s:generateContent", base, url.PathEscape(cfg.Model))
+
+	genCfg := map[string]any{
+		"temperature": temperature,
+	}
+	if jsonMode && !webSearch {
+		genCfg["responseMimeType"] = "application/json"
+	}
+
+	payload := map[string]any{
+		"system_instruction": map[string]any{
+			"parts": []map[string]string{{"text": systemPrompt}},
+		},
+		"contents": []map[string]any{
+			{"role": "user", "parts": []map[string]string{{"text": userMessage}}},
+		},
+		"generationConfig": genCfg,
+		"safetySettings": []map[string]string{
+			{"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
+			{"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
+			{"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
+			{"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
+		},
+	}
+	if webSearch {
+		payload["tools"] = []map[string]any{{"google_search": map[string]any{}}}
+	}
+
+	raw, _ := json.Marshal(payload)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-goog-api-key", cfg.APIKey)
+
+	respBody, err := doAIRequest(client, req)
+	if err != nil {
+		return "", err
+	}
+	var parsed struct {
+		Candidates []struct {
+			Content struct {
+				Parts []struct {
+					Text string `json:"text"`
+				} `json:"parts"`
+			} `json:"content"`
+		} `json:"candidates"`
+	}
+	if err := json.Unmarshal(respBody, &parsed); err != nil {
+		return "", err
+	}
+	if len(parsed.Candidates) == 0 {
+		return "", errors.New("Gemini 未返回候选响应")
+	}
+	var sb strings.Builder
+	for _, p := range parsed.Candidates[0].Content.Parts {
+		sb.WriteString(p.Text)
+	}
+	return sb.String(), nil
+}
+
+func (a *AIClient) searchTavilyContext(ctx context.Context, apiKey, proxyURL, source string) string {
+	query := buildTavilyQuery(source)
+	if query == "" {
+		return ""
+	}
+
+	a.mu.Lock()
+	if entry, ok := a.tavilyCache[query]; ok && time.Since(entry.at) < 2*time.Hour {
+		a.mu.Unlock()
+		return entry.text
+	}
+	a.mu.Unlock()
+
+	client := buildHTTPClient(a.tavilyEndpoint, proxyURL, 15*time.Second)
+	payload := map[string]any{
+		"query":          query,
+		"search_depth":   "basic",
+		"max_results":    5,
+		"include_answer": true,
+	}
+	raw, _ := json.Marshal(payload)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.tavilyEndpoint, bytes.NewReader(raw))
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+
+	respBody, err := doAIRequest(client, req)
+	if err != nil {
+		return ""
+	}
+	var res struct {
+		Answer  string `json:"answer"`
+		Results []struct {
+			Title   string `json:"title"`
+			URL     string `json:"url"`
+			Content string `json:"content"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(respBody, &res); err != nil {
+		return ""
+	}
+
+	var lines []string
+	if strings.TrimSpace(res.Answer) != "" {
+		lines = append(lines, "Summary: "+strings.TrimSpace(res.Answer))
+	}
+	for _, r := range res.Results {
+		lines = append(lines, fmt.Sprintf("- %s (%s): %s", r.Title, r.URL, truncateRunes(r.Content, 240)))
+	}
+	joined := strings.Join(lines, "\n")
+	if joined == "" {
+		return ""
+	}
+
+	a.mu.Lock()
+	if len(a.tavilyOrder) >= maxTavilyCacheEntries {
+		evict := a.tavilyOrder[0]
+		a.tavilyOrder = a.tavilyOrder[1:]
+		delete(a.tavilyCache, evict)
+	}
+	if _, exists := a.tavilyCache[query]; !exists {
+		a.tavilyOrder = append(a.tavilyOrder, query)
+	}
+	a.tavilyCache[query] = tavilyCacheEntry{text: joined, at: time.Now()}
+	a.mu.Unlock()
+	return joined
+}
+
+func (a *AIClient) cooldownKey(cfg AIConfig) string {
+	prefix := cfg.APIKey
+	if len(prefix) > 8 {
+		prefix = prefix[:8]
+	}
+	return cfg.Provider + "|" + cfg.Model + "|" + prefix
+}
+
+func (a *AIClient) isSearchCooledDown(cfg AIConfig) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	t, ok := a.searchCooldowns[a.cooldownKey(cfg)]
+	return ok && time.Since(t) < nativeSearchCooldown
+}
+
+func (a *AIClient) markSearchCooldown(cfg AIConfig) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.searchCooldowns[a.cooldownKey(cfg)] = time.Now()
+}
+
+func buildOpenAIEndpoint(baseURL string) string {
+	b := strings.TrimRight(baseURL, "/")
+	b = strings.TrimSuffix(b, "/chat/completions")
+	b = strings.TrimSuffix(b, "/models")
+	if !strings.HasSuffix(b, "/v1") && !strings.Contains(b, "/v1/") {
+		b += "/v1"
+	}
+	return b + "/chat/completions"
+}
+
+func doAIRequest(client *http.Client, req *http.Request) ([]byte, error) {
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("AI HTTP %d: %s", resp.StatusCode, truncateRunes(string(body), 200))
+	}
+	return body, nil
+}
+
+func extractJSON(raw string) (string, bool) {
+	clean := thinkTagRe.ReplaceAllString(raw, "")
+	clean = strings.TrimSpace(clean)
+	if clean == "" {
+		return "", false
+	}
+
+	if matches := fencedJSONRe.FindAllStringSubmatch(clean, -1); len(matches) > 0 {
+		last := strings.TrimSpace(matches[len(matches)-1][1])
+		if json.Valid([]byte(last)) {
+			return last, true
+		}
+	}
+
+	if json.Valid([]byte(clean)) && strings.HasPrefix(clean, "{") {
+		return clean, true
+	}
+
+	// Scan for outermost balanced `{...}` object.
+	for i := 0; i < len(clean); i++ {
+		if clean[i] != '{' {
+			continue
+		}
+		depth := 0
+		inStr := false
+		escaped := false
+		for j := i; j < len(clean); j++ {
+			ch := clean[j]
+			if escaped {
+				escaped = false
+				continue
+			}
+			if ch == '\\' && inStr {
+				escaped = true
+				continue
+			}
+			if ch == '"' {
+				inStr = !inStr
+				continue
+			}
+			if inStr {
+				continue
+			}
+			if ch == '{' {
+				depth++
+			} else if ch == '}' {
+				depth--
+				if depth == 0 {
+					cand := clean[i : j+1]
+					if json.Valid([]byte(cand)) {
+						return cand, true
+					}
+					break
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+func buildTavilyQuery(source string) string {
+	q := jsonNoNoiseRe.ReplaceAllString(strings.TrimSpace(source), "")
+	q = crcOrBracketRe.ReplaceAllString(q, " ")
+	q = multiSpaceRe.ReplaceAllString(strings.TrimSpace(q), " ")
+	if q == "" {
+		return ""
+	}
+	hasCN := false
+	for _, r := range q {
+		if unicode.Is(unicode.Han, r) {
+			hasCN = true
+			break
+		}
+	}
+	if !hasCN {
+		q += " 中文 译名 TMDB"
+	}
+	return q
+}
+
+func buildHTTPClient(targetURL, proxyURL string, timeout time.Duration) *http.Client {
+	transport := &http.Transport{
+		DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
+	}
+	if strings.TrimSpace(proxyURL) != "" && !isLocalOrPrivateTarget(targetURL) {
+		if pu, err := url.Parse(strings.TrimSpace(proxyURL)); err == nil {
+			transport.Proxy = http.ProxyURL(pu)
+		}
+	}
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: transport,
+	}
+}
+
+func isLocalOrPrivateTarget(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" || host == "127.0.0.1" || host == "::1" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && (ip.IsLoopback() || ip.IsPrivate())
+}
+
+func truncateRunes(s string, max int) string {
+	r := []rune(strings.TrimSpace(s))
+	if len(r) <= max {
+		return string(r)
+	}
+	return string(r[:max]) + "..."
+}

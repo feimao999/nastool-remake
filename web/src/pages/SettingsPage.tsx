@@ -3,10 +3,12 @@ import { useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
+  Bot,
   Check,
   CheckCircle2,
   Copy,
   Download,
+  FolderCog,
   KeyRound,
   Link2,
   Monitor,
@@ -45,14 +47,17 @@ import {
 } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
+import { AISettingsPanel, TransferSettingsPanel } from '@/components/settings/TransferAndAISettings'
 import { cn } from '@/lib/utils'
 
-type SettingsTabId = 'basic' | 'media' | 'downloader' | 'security' | 'authentik' | 'appearance'
+type SettingsTabId = 'basic' | 'media' | 'downloader' | 'transfer' | 'ai' | 'security' | 'authentik' | 'appearance'
 
 const SETTINGS_TABS: { id: SettingsTabId; label: string; icon: typeof Sliders }[] = [
   { id: 'basic', label: '基础设置', icon: Sliders },
   { id: 'media', label: '媒体服务器', icon: Tv },
   { id: 'downloader', label: '下载器', icon: Download },
+  { id: 'transfer', label: '整理与分类', icon: FolderCog },
+  { id: 'ai', label: 'AI 识别', icon: Bot },
   { id: 'security', label: '账号与安全', icon: Shield },
   { id: 'authentik', label: 'Authentik 登录', icon: KeyRound },
   { id: 'appearance', label: '外观与系统', icon: Palette },
@@ -62,6 +67,8 @@ function normalizeTab(raw: string | null): SettingsTabId {
   if (
     raw === 'media' ||
     raw === 'downloader' ||
+    raw === 'transfer' ||
+    raw === 'ai' ||
     raw === 'security' ||
     raw === 'authentik' ||
     raw === 'appearance'
@@ -145,6 +152,8 @@ export function SettingsPage() {
         {activeTab === 'basic' ? <BasicSettingsPanel /> : null}
         {activeTab === 'media' ? <MediaSettingsPanel /> : null}
         {activeTab === 'downloader' ? <DownloaderSettingsPanel /> : null}
+        {activeTab === 'transfer' ? <TransferSettingsPanel /> : null}
+        {activeTab === 'ai' ? <AISettingsPanel /> : null}
         {activeTab === 'security' ? <SecuritySettingsPanel /> : null}
         {activeTab === 'authentik' ? <AuthentikSettingsPanel /> : null}
         {activeTab === 'appearance' ? <AppearanceSettingsPanel /> : null}

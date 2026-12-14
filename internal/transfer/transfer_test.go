@@ -1,0 +1,291 @@
+package transfer
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/feimao999/nastool-remake/internal/db"
+	"github.com/feimao999/nastool-remake/internal/recognizer"
+)
+
+func TestFormatRelativeDestAndSubtitles(t *testing.T) {
+	season := 2
+	parsed := recognizer.ParsedMeta{
+		Title:      "庆余年",
+		Year:       "2019",
+		Resolution: "1080p",
+		Season:     &season,
+		Episodes:   []int{12},
+	}
+	info := &recognizer.TMDBInfo{
+		ID:    9527,
+		Type:  recognizer.MediaTypeTV,
+		Title: "庆余年",
+		Year:  "2019",
+	}
+
+	gotTV := FormatRelativeDest(DefaultTVFormat, parsed, info, true)
+	wantTV := filepath.Join("庆余年 (2019)", "Season 02", "庆余年 - S02E12 - 第 12 集")
+	if gotTV != wantTV {
+		t.Fatalf("FormatRelativeDest TV = %q, want %q", gotTV, wantTV)
+	}
+
+	parsedMovie := recognizer.ParsedMeta{
+		Title:      "流浪地球2",
+		Year:       "2023",
+		Resolution: "2160p",
+	}
+	infoMovie := &recognizer.TMDBInfo{
+		ID:    842675,
+		Type:  recognizer.MediaTypeMovie,
+		Title: "流浪地球2",
+		Year:  "2023",
+	}
+	gotMovie := FormatRelativeDest(DefaultMovieFormat, parsedMovie, infoMovie, false)
+	wantMovie := filepath.Join("流浪地球2 (2023)", "流浪地球2 (2023) - 2160p")
+	if gotMovie != wantMovie {
+		t.Fatalf("FormatRelativeDest Movie = %q, want %q", gotMovie, wantMovie)
+	}
+
+	// Subtitle transfer check
+	tmp := t.TempDir()
+	srcDir := filepath.Join(tmp, "src")
+	dstDir := filepath.Join(tmp, "dst")
+	_ = os.MkdirAll(srcDir, 0o755)
+	srcVid := filepath.Join(srcDir, "Movie.2023.mkv")
+	srcSub := filepath.Join(srcDir, "Movie.2023.chs.ass")
+	dstVid := filepath.Join(dstDir, "流浪地球2 (2023) - 2160p.mkv")
+	_ = os.WriteFile(srcVid, []byte("video"), 0o644)
+	_ = os.WriteFile(srcSub, []byte("sub"), 0o644)
+
+	ok, skipped, err := TransferFile(srcVid, dstVid, ModeCopy, OverwriteAlways)
+	if err != nil || !ok || skipped {
+		t.Fatalf("TransferFile failed: ok=%v skipped=%v err=%v", ok, skipped, err)
+	}
+	TransferMatchingSubtitles(srcVid, dstVid, ModeCopy, OverwriteAlways)
+
+	dstSub := filepath.Join(dstDir, "流浪地球2 (2023) - 2160p.chs.ass")
+	if _, err := os.Stat(dstSub); err != nil {
+		t.Fatalf("expected subtitle at %s: %v", dstSub, err)
+	}
+}
+
+func TestCollectionTransferScrapingUnmatchedAndWatcher(t *testing.T) {
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	ctx := context.Background()
+	_ = database.SetConfig(ctx, "system.basic", map[string]string{
+		"tmdbKey": "test-tmdb-key",
+	})
+
+	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/3/search/tv":
+			q := r.URL.Query().Get("query")
+			if strings.Contains(q, "芙莉莲") {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"results": []map[string]any{
+						{
+							"id":                209867,
+							"name":              "葬送的芙莉莲",
+							"original_name":     "葬送のフリーレン",
+							"first_air_date":    "2023-09-29",
+							"genre_ids":         []int{16},
+							"original_language": "ja",
+							"origin_country":    []string{"JP"},
+						},
+					},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"results": []any{}})
+		case "/3/search/movie", "/3/search/multi":
+			_ = json.NewEncoder(w).Encode(map[string]any{"results": []any{}})
+		case "/3/tv/209867":
+			if r.URL.Query().Get("language") == "en-US" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"name": "Frieren"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":                209867,
+				"name":              "葬送的芙莉莲",
+				"original_name":     "葬送のフリーレン",
+				"first_air_date":    "2023-09-29",
+				"overview":          "魔幻冒险故事",
+				"poster_path":       "/poster.jpg",
+				"backdrop_path":     "/backdrop.jpg",
+				"vote_average":      8.8,
+				"original_language": "ja",
+				"origin_country":    []string{"JP"},
+				"status":            "Ended",
+				"genres":            []map[string]any{{"id": 16, "name": "动画"}},
+				"external_ids":      map[string]any{"imdb_id": "tt22248376"},
+			})
+		case "/3/tv/209867/season/1":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name":     "第 1 季",
+				"air_date": "2023-09-29",
+				"episodes": []map[string]any{
+					{"episode_number": 1, "name": "冒险的结束", "air_date": "2023-09-29", "vote_average": 8.5},
+					{"episode_number": 2, "name": "不必杀死魔法", "air_date": "2023-09-29", "vote_average": 8.6},
+				},
+			})
+		case "/img/poster.jpg", "/img/backdrop.jpg":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write([]byte("fake-jpeg-bytes"))
+		case "/ai/v1/chat/completions":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{"message": map[string]any{"content": "一、【合集内容概览】：正片 2 集 + NCOP。\n二、【已转入媒体库】：Season 01。\n三、【未转移】：NCOP 留在原目录。"}}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockServer.Close()
+
+	recSvc := recognizer.NewService(database)
+	recSvc.SetTMDBBaseURL(mockServer.URL + "/3")
+	_, _ = recSvc.SaveAIConfig(ctx, recognizer.AIConfig{
+		Enabled:  true,
+		Provider: "local",
+		BaseURL:  mockServer.URL + "/ai",
+		Model:    "qwen2.5:7b",
+	})
+
+	xferSvc := NewService(database, recSvc, nil)
+	xferSvc.SetScraperImageBaseURL(mockServer.URL + "/img")
+
+	workspace := t.TempDir()
+	srcCollection := filepath.Join(workspace, "downloads", "FrierenCollection")
+	animeLib := filepath.Join(workspace, "library", "anime")
+	_ = os.MkdirAll(srcCollection, 0o755)
+	_ = os.MkdirAll(animeLib, 0o755)
+
+	_ = os.WriteFile(filepath.Join(srcCollection, "[ANi] 葬送的芙莉莲 - 01 [1080P].mkv"), []byte("ep1"), 0o644)
+	_ = os.WriteFile(filepath.Join(srcCollection, "[ANi] 葬送的芙莉莲 - 02 [1080P].mkv"), []byte("ep2"), 0o644)
+	_ = os.WriteFile(filepath.Join(srcCollection, "[ANi] 葬送的芙莉莲 - NCOP [1080P].mkv"), []byte("ncop"), 0o644)
+
+	_, err = xferSvc.SaveSettings(ctx, Settings{
+		DefaultMode:        ModeCopy,
+		OverwriteMode:      OverwriteAlways,
+		MinFileSizeMB:      0,
+		AnimeTargetDir:     animeLib,
+		TVTargetDir:        animeLib,
+		MovieTargetDir:     animeLib,
+		MovieFormat:        DefaultMovieFormat,
+		TVFormat:           DefaultTVFormat,
+		SecondaryCategory:  true,
+		ScrapeNFO:          true,
+		ScrapeImages:       true,
+		CollectionGuideTxt: true,
+		RefreshMediaServer: false,
+	})
+	if err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+
+	report, err := xferSvc.TransferPath(ctx, TransferRequest{SourcePath: srcCollection})
+	if err != nil {
+		t.Fatalf("TransferPath collection: %v", err)
+	}
+	if report.TotalFiles != 2 || report.Succeeded != 2 {
+		t.Fatalf("expected 2 main episodes transferred (skipping NCOP), got %+v", report)
+	}
+	if report.GuideWritten == "" {
+		t.Fatalf("expected 文件夹内容说明.txt to be written")
+	}
+
+	showDir := filepath.Join(animeLib, "完结动漫", "葬送的芙莉莲 (2023)")
+	for _, mustExist := range []string{
+		filepath.Join(showDir, "tvshow.nfo"),
+		filepath.Join(showDir, "poster.jpg"),
+		filepath.Join(showDir, "fanart.jpg"),
+		filepath.Join(showDir, "文件夹内容说明.txt"),
+		filepath.Join(showDir, "Season 01", "season.nfo"),
+		filepath.Join(showDir, "Season 01", "葬送的芙莉莲 - S01E01 - 第 01 集.mkv"),
+		filepath.Join(showDir, "Season 01", "葬送的芙莉莲 - S01E01 - 第 01 集.nfo"),
+	} {
+		if _, err := os.Stat(mustExist); err != nil {
+			t.Fatalf("expected artifact missing (%s): %v", mustExist, err)
+		}
+	}
+
+	// Unmatched manual resolution test
+	unknownSrc := filepath.Join(workspace, "downloads", "MysteryShow.S01E01.mkv")
+	_ = os.WriteFile(unknownSrc, []byte("mystery"), 0o644)
+	unReport, err := xferSvc.TransferPath(ctx, TransferRequest{SourcePath: unknownSrc})
+	if err != nil {
+		t.Fatalf("TransferPath unknown: %v", err)
+	}
+	if unReport.Unmatched != 1 {
+		t.Fatalf("expected 1 unmatched item, got %+v", unReport)
+	}
+	pending, err := xferSvc.ListUnmatched(ctx, false)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("expected 1 pending unmatched row, got %+v err=%v", pending, err)
+	}
+	resReport, err := xferSvc.ResolveUnmatched(ctx, pending[0].ID, 209867, recognizer.MediaTypeAnime, nil, "", ModeCopy)
+	if err != nil || resReport.Succeeded != 1 {
+		t.Fatalf("ResolveUnmatched failed: rep=%+v err=%v", resReport, err)
+	}
+	pendingAfter, _ := xferSvc.ListUnmatched(ctx, false)
+	if len(pendingAfter) != 0 {
+		t.Fatalf("expected 0 pending after resolution, got %d", len(pendingAfter))
+	}
+
+	// SyncDir CRUD + fsnotify Watcher test
+	watchSrc := filepath.Join(workspace, "watch-in")
+	_ = os.MkdirAll(watchSrc, 0o755)
+	syncRule, err := xferSvc.CreateSyncDir(ctx, SyncDir{
+		SourceDir:     watchSrc,
+		TargetDir:     animeLib,
+		Mode:          ModeCopy,
+		RenameEnabled: true,
+		Compatibility: false,
+		Enabled:       true,
+	})
+	if err != nil || syncRule.ID == 0 {
+		t.Fatalf("CreateSyncDir failed: %+v err=%v", syncRule, err)
+	}
+
+	// Speed up watcher debounce in test by constructing watcher directly
+	wCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	w := &Watcher{
+		svc:            xferSvc,
+		debounceDelay:  200 * time.Millisecond,
+		compatInterval: 10 * time.Second,
+		cancel:         cancel,
+		reloadC:        make(chan struct{}, 1),
+		pending:        make(map[string]pendingEvent),
+	}
+	go w.run(wCtx)
+	time.Sleep(250 * time.Millisecond)
+
+	dropped := filepath.Join(watchSrc, "葬送的芙莉莲.S01E02.1080p.mkv")
+	_ = os.WriteFile(dropped, []byte("watched-ep2"), 0o644)
+
+	deadline := time.Now().Add(4 * time.Second)
+	syncedOK := false
+	for time.Now().Before(deadline) {
+		if xferSvc.IsSourceSucceeded(ctx, dropped) {
+			syncedOK = true
+			break
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	if !syncedOK {
+		t.Fatalf("expected fsnotify watcher to auto-transfer %s within 4s", dropped)
+	}
+}
