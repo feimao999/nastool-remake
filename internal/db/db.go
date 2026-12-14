@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -15,6 +17,7 @@ import (
 
 // DB wraps the SQLite database connection configured in WAL mode.
 type DB struct {
+	mu   sync.Mutex
 	sql  *sql.DB
 	path string
 }
@@ -278,15 +281,39 @@ CREATE INDEX IF NOT EXISTS idx_rss_history_enc ON rss_history(enclosure);
 CREATE INDEX IF NOT EXISTS idx_rss_history_created ON rss_history(created_at DESC);
 `,
 	},
+	{
+		version: 4,
+		name:    "notifications",
+		upSQL: `
+CREATE TABLE IF NOT EXISTS notification_channels (
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL,
+	type TEXT NOT NULL,
+	enabled INTEGER NOT NULL DEFAULT 1,
+	events_json TEXT NOT NULL DEFAULT '["download","transfer","subscribe","offline"]',
+	config_json TEXT NOT NULL DEFAULT '{}',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS notification_logs (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	channel_id TEXT NOT NULL DEFAULT '',
+	channel_name TEXT NOT NULL DEFAULT '',
+	channel_type TEXT NOT NULL DEFAULT '',
+	event_type TEXT NOT NULL DEFAULT '',
+	title TEXT NOT NULL,
+	message TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT 'sent',
+	error TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_notification_logs_created ON notification_logs(created_at DESC);
+`,
+	},
 }
 
-// Open initializes SQLite in WAL mode at <dataDir>/nastool.db and runs pending migrations.
-func Open(dataDir string) (*DB, error) {
-	if err := os.MkdirAll(dataDir, 0o755); err != nil {
-		return nil, fmt.Errorf("create data dir: %w", err)
-	}
-
-	dbPath := filepath.Join(dataDir, "nastool.db")
+func openSQLite(dbPath string) (*sql.DB, error) {
 	sqlDB, err := sql.Open("sqlite", dbPath)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
@@ -308,6 +335,20 @@ func Open(dataDir string) (*DB, error) {
 			return nil, fmt.Errorf("apply pragma %q: %w", p, err)
 		}
 	}
+	return sqlDB, nil
+}
+
+// Open initializes SQLite in WAL mode at <dataDir>/nastool.db and runs pending migrations.
+func Open(dataDir string) (*DB, error) {
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		return nil, fmt.Errorf("create data dir: %w", err)
+	}
+
+	dbPath := filepath.Join(dataDir, "nastool.db")
+	sqlDB, err := openSQLite(dbPath)
+	if err != nil {
+		return nil, err
+	}
 
 	d := &DB{sql: sqlDB, path: dbPath}
 	if err := d.migrate(); err != nil {
@@ -319,6 +360,8 @@ func Open(dataDir string) (*DB, error) {
 
 // SQL exposes the underlying *sql.DB handle for package queries.
 func (d *DB) SQL() *sql.DB {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	return d.sql
 }
 
@@ -327,12 +370,100 @@ func (d *DB) Path() string {
 	return d.path
 }
 
+// DataDir returns the directory containing the SQLite database file.
+func (d *DB) DataDir() string {
+	return filepath.Dir(d.path)
+}
+
 // Close closes the database connection.
 func (d *DB) Close() error {
-	if d == nil || d.sql == nil {
+	if d == nil {
+		return nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.sql == nil {
 		return nil
 	}
 	return d.sql.Close()
+}
+
+// BackupTo writes a transactionally consistent online snapshot to dstPath via VACUUM INTO.
+func (d *DB) BackupTo(ctx context.Context, dstPath string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.sql == nil {
+		return errors.New("database is closed")
+	}
+	_ = os.Remove(dstPath)
+	_, err := d.sql.ExecContext(ctx, `VACUUM INTO ?`, dstPath)
+	return err
+}
+
+// RestoreFromSQLite replaces the live database file atomically with a validated SQLite backup file.
+func (d *DB) RestoreFromSQLite(ctx context.Context, srcPath string) error {
+	_ = ctx
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.sql == nil {
+		return errors.New("database is closed")
+	}
+
+	// Checkpoint and close active handle so Windows & POSIX file swaps never collide.
+	_, _ = d.sql.Exec(`PRAGMA wal_checkpoint(TRUNCATE);`)
+	if err := d.sql.Close(); err != nil {
+		return fmt.Errorf("close db before restore: %w", err)
+	}
+	d.sql = nil
+
+	_ = os.Remove(d.path + "-wal")
+	_ = os.Remove(d.path + "-shm")
+
+	stagePath := d.path + ".restoring"
+	_ = os.Remove(stagePath)
+	if err := copyDBFile(srcPath, stagePath); err != nil {
+		// Attempt recovery reopen of existing DB before returning error.
+		if reopened, rerr := openSQLite(d.path); rerr == nil {
+			d.sql = reopened
+		}
+		return fmt.Errorf("stage backup db: %w", err)
+	}
+	if err := os.Rename(stagePath, d.path); err != nil {
+		_ = os.Remove(stagePath)
+		if reopened, rerr := openSQLite(d.path); rerr == nil {
+			d.sql = reopened
+		}
+		return fmt.Errorf("replace db file: %w", err)
+	}
+
+	newSQL, err := openSQLite(d.path)
+	if err != nil {
+		return fmt.Errorf("reopen restored db: %w", err)
+	}
+	d.sql = newSQL
+	if err := d.migrate(); err != nil {
+		return fmt.Errorf("migrate restored db: %w", err)
+	}
+	return nil
+}
+
+func copyDBFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = in.Close() }()
+
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = out.Close() }()
+
+	if _, err := io.Copy(out, in); err != nil {
+		return err
+	}
+	return out.Sync()
 }
 
 func (d *DB) migrate() error {

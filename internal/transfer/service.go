@@ -27,8 +27,16 @@ type Service struct {
 	media   *media.Service
 	scraper *Scraper
 
-	mu      sync.Mutex
-	watcher *Watcher
+	mu       sync.Mutex
+	watcher  *Watcher
+	notifyFn func(ctx context.Context, event, title, text string)
+}
+
+// SetNotifier registers an optional notification callback for transfer completions.
+func (s *Service) SetNotifier(fn func(ctx context.Context, event, title, text string)) {
+	s.mu.Lock()
+	s.notifyFn = fn
+	s.mu.Unlock()
 }
 
 // NewService constructs a transfer service.
@@ -222,7 +230,32 @@ func (s *Service) TransferPath(ctx context.Context, req TransferRequest) (BatchT
 	if report.Succeeded > 0 && settings.RefreshMediaServer && s.media != nil {
 		_ = s.media.RefreshLibrary(ctx)
 	}
+	s.emitTransferNotice(ctx, report)
 	return report, nil
+}
+
+func (s *Service) emitTransferNotice(ctx context.Context, report BatchTransferReport) {
+	if report.Succeeded == 0 {
+		return
+	}
+	s.mu.Lock()
+	fn := s.notifyFn
+	s.mu.Unlock()
+	if fn == nil {
+		return
+	}
+	var names []string
+	for _, it := range report.Items {
+		if it.Status == "success" && it.Title != "" && len(names) < 3 {
+			names = append(names, filepath.Base(it.DestPath))
+		}
+	}
+	summary := fmt.Sprintf("共处理 %d 个文件：成功 %d，失败 %d，未匹配 %d",
+		report.TotalFiles, report.Succeeded, report.Failed, report.Unmatched)
+	if len(names) > 0 {
+		summary += "\n内容：" + strings.Join(names, "、")
+	}
+	go fn(context.Background(), "transfer", "媒体整理入库完成", summary)
 }
 
 func (s *Service) transferSingleFile(ctx context.Context, settings Settings, filePath, rootDir string, sizeBytes int64, req TransferRequest, mode Mode, renameEnabled, fromDir bool) TransferItemResult {

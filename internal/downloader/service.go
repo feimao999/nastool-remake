@@ -27,6 +27,16 @@ type Service struct {
 	client        Client
 	cooldownUntil time.Time
 	lastError     string
+	onOffline     func(reason string)
+	onRecovered   func()
+}
+
+// SetOfflineHooks registers callbacks fired when entering cooldown or recovering connectivity.
+func (s *Service) SetOfflineHooks(onOffline func(reason string), onRecovered func()) {
+	s.mu.Lock()
+	s.onOffline = onOffline
+	s.onRecovered = onRecovered
+	s.mu.Unlock()
 }
 
 // NewService creates a downloader Service using DefaultCooldown (15 minutes).
@@ -169,7 +179,11 @@ func (s *Service) TestConnection(ctx context.Context, override *Config) (Status,
 	if override == nil {
 		s.client = cli
 	}
+	onRec := s.onRecovered
 	s.mu.Unlock()
+	if onRec != nil {
+		onRec()
+	}
 
 	return Status{
 		Configured: true,
@@ -229,17 +243,29 @@ func (s *Service) GetClient(ctx context.Context, force bool) (Client, Config, er
 	s.client = cli
 	s.cooldownUntil = time.Time{}
 	s.lastError = ""
+	onRec := s.onRecovered
 	s.mu.Unlock()
+	if onRec != nil {
+		onRec()
+	}
 	return cli, cfg, nil
 }
 
 func (s *Service) enterCooldown(err error) {
+	msg := ""
+	if err != nil {
+		msg = err.Error()
+	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.client = nil
 	s.cooldownUntil = s.nowFn().Add(s.cooldown)
-	if err != nil {
-		s.lastError = err.Error()
+	if msg != "" {
+		s.lastError = msg
+	}
+	onOff := s.onOffline
+	s.mu.Unlock()
+	if onOff != nil {
+		onOff(msg)
 	}
 }
 

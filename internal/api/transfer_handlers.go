@@ -163,6 +163,23 @@ func (s *Server) handleTestAISettings(w http.ResponseWriter, r *http.Request, _ 
 	})
 }
 
+func (s *Server) handleListAIModels(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	var body recognizer.AIConfig
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "请求格式无效")
+		return
+	}
+	models, err := s.recognizer.ListAIModels(r.Context(), body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "list_models_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"models": models,
+	})
+}
+
 func (s *Server) handleGetTransferSettings(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
 	cfg, err := s.transfer.GetSettings(r.Context())
 	if err != nil {

@@ -7,11 +7,14 @@ import (
 	"time"
 
 	"github.com/feimao999/nastool-remake/internal/auth"
+	"github.com/feimao999/nastool-remake/internal/backup"
 	"github.com/feimao999/nastool-remake/internal/config"
 	"github.com/feimao999/nastool-remake/internal/db"
 	"github.com/feimao999/nastool-remake/internal/downloader"
+	"github.com/feimao999/nastool-remake/internal/logbus"
 	"github.com/feimao999/nastool-remake/internal/media"
 	"github.com/feimao999/nastool-remake/internal/mikan"
+	"github.com/feimao999/nastool-remake/internal/notify"
 	"github.com/feimao999/nastool-remake/internal/recognizer"
 	"github.com/feimao999/nastool-remake/internal/subscribe"
 	"github.com/feimao999/nastool-remake/internal/transfer"
@@ -37,6 +40,9 @@ type Dependencies struct {
 	Transfer   *transfer.Service
 	Mikan      *mikan.Service
 	Subscribe  *subscribe.Service
+	Notify     *notify.Service
+	Backup     *backup.Service
+	LogBus     *logbus.Bus
 	StartedAt  time.Time
 	WebHandler http.Handler
 }
@@ -52,6 +58,9 @@ type Server struct {
 	transfer     *transfer.Service
 	mikan        *mikan.Service
 	subscribe    *subscribe.Service
+	notify       *notify.Service
+	backup       *backup.Service
+	logBus       *logbus.Bus
 	tmdbImgCache *media.ImageCache
 	startedAt    time.Time
 }
@@ -84,6 +93,20 @@ func NewRouter(deps Dependencies) http.Handler {
 	if subSvc == nil {
 		subSvc = subscribe.NewService(deps.DB, recSvc, dlSvc, mediaSvc)
 	}
+	notifySvc := deps.Notify
+	if notifySvc == nil {
+		notifySvc = notify.NewService(deps.DB)
+	}
+	backupSvc := deps.Backup
+	if backupSvc == nil {
+		backupSvc = backup.NewService(deps.DB, deps.Config.Version, func() {
+			dlSvc.ResetCooldown()
+		})
+	}
+	bus := deps.LogBus
+	if bus == nil {
+		bus = logbus.New(500)
+	}
 
 	s := &Server{
 		cfg:          deps.Config,
@@ -95,6 +118,9 @@ func NewRouter(deps Dependencies) http.Handler {
 		transfer:     xferSvc,
 		mikan:        mikanSvc,
 		subscribe:    subSvc,
+		notify:       notifySvc,
+		backup:       backupSvc,
+		logBus:       bus,
 		tmdbImgCache: media.NewImageCache(12<<20, 6*time.Hour),
 		startedAt:    deps.StartedAt,
 	}
@@ -153,6 +179,7 @@ func NewRouter(deps Dependencies) http.Handler {
 	mux.HandleFunc("GET /api/settings/ai", s.requireAuth(s.handleGetAISettings))
 	mux.HandleFunc("PUT /api/settings/ai", s.requireAuth(s.handleUpdateAISettings))
 	mux.HandleFunc("POST /api/settings/ai/test", s.requireAuth(s.handleTestAISettings))
+	mux.HandleFunc("POST /api/settings/ai/models", s.requireAuth(s.handleListAIModels))
 
 	mux.HandleFunc("GET /api/settings/transfer", s.requireAuth(s.handleGetTransferSettings))
 	mux.HandleFunc("PUT /api/settings/transfer", s.requireAuth(s.handleUpdateTransferSettings))
@@ -203,6 +230,7 @@ func NewRouter(deps Dependencies) http.Handler {
 
 	// Movie/TV subscriptions & custom RSS tasks
 	mux.HandleFunc("GET /api/subscribe/search", s.requireAuth(s.handleSubscribeSearch))
+	mux.HandleFunc("GET /api/subscribe/calendar", s.requireAuth(s.handleSubscribeCalendar))
 	mux.HandleFunc("GET /api/subscribe/items", s.requireAuth(s.handleListSubscribeItems))
 	mux.HandleFunc("POST /api/subscribe/items", s.requireAuth(s.handleCreateSubscribeItem))
 	mux.HandleFunc("PUT /api/subscribe/items/{id}", s.requireAuth(s.handleUpdateSubscribeItem))
@@ -219,6 +247,28 @@ func NewRouter(deps Dependencies) http.Handler {
 	mux.HandleFunc("POST /api/rss/preview", s.requireAuth(s.handlePreviewRSSRaw))
 	mux.HandleFunc("GET /api/rss/history", s.requireAuth(s.handleListRSSHistory))
 	mux.HandleFunc("DELETE /api/rss/history/{id}", s.requireAuth(s.handleDeleteRSSHistory))
+
+	// Notifications, hot backup/restore, live logs (SSE) & scheduler
+	mux.HandleFunc("GET /api/notify/channels", s.requireAuth(s.handleListNotifyChannels))
+	mux.HandleFunc("POST /api/notify/channels", s.requireAuth(s.handleCreateNotifyChannel))
+	mux.HandleFunc("PUT /api/notify/channels/{id}", s.requireAuth(s.handleUpdateNotifyChannel))
+	mux.HandleFunc("DELETE /api/notify/channels/{id}", s.requireAuth(s.handleDeleteNotifyChannel))
+	mux.HandleFunc("POST /api/notify/channels/{id}/test", s.requireAuth(s.handleTestNotifyChannel))
+	mux.HandleFunc("POST /api/notify/test", s.requireAuth(s.handleTestDraftNotifyChannel))
+	mux.HandleFunc("GET /api/notify/logs", s.requireAuth(s.handleListNotifyLogs))
+
+	mux.HandleFunc("GET /api/backup/info", s.requireAuth(s.handleBackupInfo))
+	mux.HandleFunc("GET /api/backup/download", s.requireAuth(s.handleBackupDownload))
+	mux.HandleFunc("POST /api/backup/restore", s.requireAuth(s.handleBackupRestore))
+	mux.HandleFunc("GET /api/backup/snapshots/{name}", s.requireAuth(s.handleDownloadSnapshot))
+	mux.HandleFunc("DELETE /api/backup/snapshots/{name}", s.requireAuth(s.handleDeleteSnapshot))
+
+	mux.HandleFunc("GET /api/logs", s.requireAuth(s.handleListLogs))
+	mux.HandleFunc("GET /api/logs/stream", s.requireAuth(s.handleStreamLogs))
+	mux.HandleFunc("DELETE /api/logs", s.requireAuth(s.handleClearLogs))
+
+	mux.HandleFunc("GET /api/scheduler/tasks", s.requireAuth(s.handleListSchedulerTasks))
+	mux.HandleFunc("POST /api/scheduler/tasks/{id}/run", s.requireAuth(s.handleRunSchedulerTask))
 
 	// Reject unknown API paths as JSON 404 instead of falling through to SPA HTML.
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {

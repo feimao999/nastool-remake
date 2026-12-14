@@ -1,6 +1,6 @@
-import { FormEvent, useEffect, useState } from 'react'
+import { FormEvent, useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Bot, FolderCog, RotateCcw, Save, Sparkles } from 'lucide-react'
+import { Bot, FolderCog, RefreshCw, RotateCcw, Save, Sparkles } from 'lucide-react'
 import {
   AIConfigView,
   CategoryConfig,
@@ -260,14 +260,6 @@ export function TransferSettingsPanel() {
                 label="下载海报"
               />
             </div>
-            <div className="flex items-center justify-between rounded-xl border border-[var(--color-border)] px-3.5 py-2.5">
-              <span className="text-sm">合集自动生成 AI《文件夹内容说明.txt》</span>
-              <Switch
-                checked={form.collectionGuideTxt}
-                onCheckedChange={(v) => setForm({ ...form, collectionGuideTxt: v })}
-                label="生成合集说明"
-              />
-            </div>
             <div className="flex items-center justify-between rounded-xl border border-[var(--color-border)] px-3.5 py-2.5 sm:col-span-2">
               <span className="text-sm">整理成功后自动通知 Emby / Jellyfin 刷新媒体库</span>
               <Switch
@@ -335,6 +327,10 @@ export function AISettingsPanel() {
     queryKey: ['settings-ai'],
     queryFn: () => apiRequest<AIConfigView>('/api/settings/ai'),
   })
+  const transferQuery = useQuery({
+    queryKey: ['settings-transfer'],
+    queryFn: () => apiRequest<TransferSettings>('/api/settings/transfer'),
+  })
 
   const [enabled, setEnabled] = useState(false)
   const [provider, setProvider] = useState<AIConfigView['provider']>('openai')
@@ -344,7 +340,12 @@ export function AISettingsPanel() {
   const [webSearch, setWebSearch] = useState(false)
   const [tavilyEnabled, setTavilyEnabled] = useState(false)
   const [tavilyApiKey, setTavilyApiKey] = useState('')
+  const [collectionGuideTxt, setCollectionGuideTxt] = useState(true)
+  const [availableModels, setAvailableModels] = useState<string[]>([])
+  const [manualModelInput, setManualModelInput] = useState(false)
+  const [modelHint, setModelHint] = useState('')
   const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null)
+  const hydratedRef = useRef(false)
 
   useEffect(() => {
     const c = aiQuery.data
@@ -357,12 +358,21 @@ export function AISettingsPanel() {
     setTavilyEnabled(c.tavilyEnabled)
     setApiKey(c.hasApiKey ? SECRET_UNCHANGED : '')
     setTavilyApiKey(c.hasTavilyKey ? SECRET_UNCHANGED : '')
+    hydratedRef.current = true
   }, [aiQuery.data])
+
+  useEffect(() => {
+    if (transferQuery.data) {
+      setCollectionGuideTxt(transferQuery.data.collectionGuideTxt)
+    }
+  }, [transferQuery.data])
 
   const handleProviderChange = (next: AIConfigView['provider']) => {
     setProvider(next)
     setBaseUrl(PROVIDER_DEFAULTS[next].url)
     setModel(PROVIDER_DEFAULTS[next].model)
+    setAvailableModels([])
+    setModelHint('')
   }
 
   const buildPayload = () => ({
@@ -376,15 +386,64 @@ export function AISettingsPanel() {
     tavilyApiKey,
   })
 
+  const fetchModelsMutation = useMutation({
+    mutationFn: (silent: boolean) =>
+      apiRequest<{ models: string[] }>('/api/settings/ai/models', {
+        method: 'POST',
+        body: JSON.stringify(buildPayload()),
+      }).then((res) => ({ models: res.models ?? [], silent })),
+    onSuccess: ({ models, silent }) => {
+      setAvailableModels(models)
+      if (models.length > 0) {
+        setModelHint(`已拉取 ${models.length} 个可用模型`)
+        if (!model.trim() || !models.includes(model.trim())) {
+          setModel((prev) => (prev.trim() && manualModelInput ? prev : models[0]))
+        }
+      } else if (!silent) {
+        setModelHint('接口未返回可用模型，可切换手动输入')
+      }
+    },
+    onError: (err: Error, silent: boolean) => {
+      if (!silent) {
+        setModelHint(`拉取模型失败：${err.message}`)
+      }
+    },
+  })
+
+  // Auto-fetch available models when provider / URL / key changes and credentials exist.
+  useEffect(() => {
+    if (!hydratedRef.current) return
+    const hasKey = apiKey.trim() !== ''
+    if (provider !== 'local' && !hasKey) {
+      return
+    }
+    const timer = window.setTimeout(() => {
+      fetchModelsMutation.mutate(true)
+    }, 450)
+    return () => window.clearTimeout(timer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [provider, baseUrl, apiKey])
+
   const saveMutation = useMutation({
-    mutationFn: () =>
-      apiRequest('/api/settings/ai', {
+    mutationFn: async () => {
+      await apiRequest('/api/settings/ai', {
         method: 'PUT',
         body: JSON.stringify(buildPayload()),
-      }),
+      })
+      if (transferQuery.data) {
+        await apiRequest('/api/settings/transfer', {
+          method: 'PUT',
+          body: JSON.stringify({
+            ...transferQuery.data,
+            collectionGuideTxt,
+          }),
+        })
+      }
+    },
     onSuccess: () => {
-      setFeedback({ ok: true, msg: 'AI 识别配置已保存' })
+      setFeedback({ ok: true, msg: 'AI 识别配置与合集说明设置已保存' })
       queryClient.invalidateQueries({ queryKey: ['settings-ai'] })
+      queryClient.invalidateQueries({ queryKey: ['settings-transfer'] })
     },
     onError: (err: Error) => setFeedback({ ok: false, msg: err.message }),
   })
@@ -398,6 +457,10 @@ export function AISettingsPanel() {
     onSuccess: (res) => setFeedback({ ok: true, msg: res.message }),
     onError: (err: Error) => setFeedback({ ok: false, msg: err.message }),
   })
+
+  const modelOptions = availableModels.length > 0 && model && !availableModels.includes(model)
+    ? [model, ...availableModels]
+    : availableModels
 
   return (
     <Card>
@@ -445,8 +508,51 @@ export function AISettingsPanel() {
               </select>
             </div>
             <div className="flex flex-col gap-1.5">
-              <label className="text-sm font-medium">模型名称 (Model)</label>
-              <Input value={model} onChange={(e) => setModel(e.target.value)} />
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-sm font-medium">模型名称 (Model)</label>
+                <div className="flex items-center gap-2 text-xs">
+                  {availableModels.length > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => setManualModelInput((v) => !v)}
+                      className="text-[var(--color-accent)] hover:underline cursor-pointer"
+                    >
+                      {manualModelInput ? '切回列表选择' : '手动输入'}
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => fetchModelsMutation.mutate(false)}
+                    disabled={fetchModelsMutation.isPending}
+                    className="inline-flex items-center gap-1 text-[var(--color-accent)] hover:underline cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={cn('h-3 w-3', fetchModelsMutation.isPending && 'animate-spin')}
+                    />
+                    获取模型
+                  </button>
+                </div>
+              </div>
+              {!manualModelInput && modelOptions.length > 0 ? (
+                <select
+                  value={model}
+                  onChange={(e) => setModel(e.target.value)}
+                  className="h-10 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)] px-3 text-sm"
+                >
+                  {modelOptions.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <Input
+                  value={model}
+                  onChange={(e) => setModel(e.target.value)}
+                  placeholder={PROVIDER_DEFAULTS[provider].model}
+                />
+              )}
+              {modelHint ? <p className="text-xs text-[var(--color-muted)]">{modelHint}</p> : null}
             </div>
             <div className="flex flex-col gap-1.5">
               <label className="text-sm font-medium">API Base URL</label>
@@ -466,6 +572,19 @@ export function AISettingsPanel() {
           </div>
 
           <div className="space-y-2.5">
+            <div className="flex items-center justify-between rounded-xl border border-[var(--color-border)] px-3.5 py-2.5">
+              <div>
+                <p className="text-sm font-medium">合集自动生成 AI《文件夹内容说明.txt》</p>
+                <p className="text-xs text-[var(--color-muted)]">
+                  整理包含正片、特典与附属文件的合集目录时，自动在媒体库目录生成结构说明文件
+                </p>
+              </div>
+              <Switch
+                checked={collectionGuideTxt}
+                onCheckedChange={setCollectionGuideTxt}
+                label="生成合集说明"
+              />
+            </div>
             <div className="flex items-center justify-between rounded-xl border border-[var(--color-border)] px-3.5 py-2.5">
               <div>
                 <p className="text-sm font-medium">启用模型原生联网搜索（600s 失败自动冷却）</p>

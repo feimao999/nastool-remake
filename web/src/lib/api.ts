@@ -610,6 +610,97 @@ export interface RSSHistoryItem {
   createdAt: string
 }
 
+export interface SubscribeCalendarEvent {
+  id: string
+  source: 'movie' | 'tv' | 'mikan' | 'both'
+  mediaType: 'movie' | 'tv'
+  title: string
+  subName: string
+  episodeTitle?: string
+  date: string
+  year?: string
+  season?: number
+  episodeNumber?: number
+  posterUrl?: string
+  rating?: number
+  tmdbId?: number
+  subId?: number
+  mikanSubId?: string
+  downloaded: boolean
+  inLibrary: boolean
+}
+
+export interface SubscribeCalendarMikanItem {
+  id: string
+  name: string
+  posterUrl?: string
+  season: number
+  tmdbId: number
+  airWeekday: number
+  downloaded: number
+  total: number
+}
+
+export interface SubscribeCalendarResponse {
+  events: SubscribeCalendarEvent[]
+  mikanWeekly: SubscribeCalendarMikanItem[]
+  warning?: string
+}
+
+export interface NotifyChannel {
+  id: string
+  name: string
+  type: 'ntfy' | 'telegram' | 'webhook'
+  enabled: boolean
+  events: string[]
+  config: Record<string, string>
+  hasToken: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export interface NotifyLogItem {
+  id: number
+  channelId: string
+  channelName: string
+  channelType: string
+  eventType: string
+  title: string
+  message: string
+  status: string
+  error?: string
+  createdAt: string
+}
+
+export interface BackupSnapshot {
+  name: string
+  sizeBytes: number
+  createdAt: string
+}
+
+export interface BackupInfo {
+  dbSizeBytes: number
+  backupDir: string
+  snapshots: BackupSnapshot[]
+}
+
+export interface LogEntry {
+  id: number
+  time: string
+  level: 'INFO' | 'WARN' | 'ERROR'
+  source: string
+  message: string
+}
+
+export interface SchedulerTask {
+  id: string
+  name: string
+  description: string
+  interval: string
+  lastRunAt: string
+  nextRunAt: string
+}
+
 export class ApiError extends Error {
   status: number
   code: string

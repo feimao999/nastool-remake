@@ -3,9 +3,12 @@ import { useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
+  ArchiveRestore,
+  Bell,
   Bot,
   Check,
   CheckCircle2,
+  Clock3,
   Copy,
   Download,
   FolderCog,
@@ -48,9 +51,25 @@ import {
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { AISettingsPanel, TransferSettingsPanel } from '@/components/settings/TransferAndAISettings'
+import {
+  BackupPanel,
+  NotificationsPanel,
+  SchedulerPanel,
+} from '@/components/settings/SystemOpsSettings'
 import { cn } from '@/lib/utils'
 
-type SettingsTabId = 'basic' | 'media' | 'downloader' | 'transfer' | 'ai' | 'security' | 'authentik' | 'appearance'
+type SettingsTabId =
+  | 'basic'
+  | 'media'
+  | 'downloader'
+  | 'transfer'
+  | 'ai'
+  | 'notify'
+  | 'backup'
+  | 'scheduler'
+  | 'security'
+  | 'authentik'
+  | 'appearance'
 
 const SETTINGS_TABS: { id: SettingsTabId; label: string; icon: typeof Sliders }[] = [
   { id: 'basic', label: '基础设置', icon: Sliders },
@@ -58,6 +77,9 @@ const SETTINGS_TABS: { id: SettingsTabId; label: string; icon: typeof Sliders }[
   { id: 'downloader', label: '下载器', icon: Download },
   { id: 'transfer', label: '整理与分类', icon: FolderCog },
   { id: 'ai', label: 'AI 识别', icon: Bot },
+  { id: 'notify', label: '消息通知', icon: Bell },
+  { id: 'backup', label: '备份恢复', icon: ArchiveRestore },
+  { id: 'scheduler', label: '计划任务', icon: Clock3 },
   { id: 'security', label: '账号与安全', icon: Shield },
   { id: 'authentik', label: 'Authentik 登录', icon: KeyRound },
   { id: 'appearance', label: '外观与系统', icon: Palette },
@@ -69,6 +91,9 @@ function normalizeTab(raw: string | null): SettingsTabId {
     raw === 'downloader' ||
     raw === 'transfer' ||
     raw === 'ai' ||
+    raw === 'notify' ||
+    raw === 'backup' ||
+    raw === 'scheduler' ||
     raw === 'security' ||
     raw === 'authentik' ||
     raw === 'appearance'
@@ -154,6 +179,9 @@ export function SettingsPage() {
         {activeTab === 'downloader' ? <DownloaderSettingsPanel /> : null}
         {activeTab === 'transfer' ? <TransferSettingsPanel /> : null}
         {activeTab === 'ai' ? <AISettingsPanel /> : null}
+        {activeTab === 'notify' ? <NotificationsPanel /> : null}
+        {activeTab === 'backup' ? <BackupPanel /> : null}
+        {activeTab === 'scheduler' ? <SchedulerPanel /> : null}
         {activeTab === 'security' ? <SecuritySettingsPanel /> : null}
         {activeTab === 'authentik' ? <AuthentikSettingsPanel /> : null}
         {activeTab === 'appearance' ? <AppearanceSettingsPanel /> : null}

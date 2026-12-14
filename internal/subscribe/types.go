@@ -131,3 +131,43 @@ type RSSHistoryItem struct {
 	Status    string `json:"status"`
 	CreatedAt string `json:"createdAt"`
 }
+
+// CalendarEvent represents one movie release or TV/Mikan episode air-date entry on 订阅日历.
+type CalendarEvent struct {
+	ID            string  `json:"id"`
+	Source        string  `json:"source"`    // "movie" | "tv" | "mikan" | "both"
+	MediaType     string  `json:"mediaType"` // "movie" | "tv"
+	Title         string  `json:"title"`
+	SubName       string  `json:"subName"`
+	EpisodeTitle  string  `json:"episodeTitle,omitempty"`
+	Date          string  `json:"date"` // YYYY-MM-DD
+	Year          string  `json:"year,omitempty"`
+	Season        int     `json:"season,omitempty"`
+	EpisodeNumber int     `json:"episodeNumber,omitempty"`
+	PosterURL     string  `json:"posterUrl,omitempty"`
+	Rating        float64 `json:"rating,omitempty"`
+	TMDBID        int     `json:"tmdbId,omitempty"`
+	SubID         int64   `json:"subId,omitempty"`
+	MikanSubID    string  `json:"mikanSubId,omitempty"`
+	Downloaded    bool    `json:"downloaded"`
+	InLibrary     bool    `json:"inLibrary"`
+}
+
+// CalendarMikanItem represents a Mikan subscription entry (used for weekday view & fallback when TMDB is unbound).
+type CalendarMikanItem struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	PosterURL  string `json:"posterUrl,omitempty"`
+	Season     int    `json:"season"`
+	TMDBID     int    `json:"tmdbId"`
+	AirWeekday int    `json:"airWeekday"`
+	Downloaded int    `json:"downloaded"`
+	Total      int    `json:"total"`
+}
+
+// CalendarResponse holds unified subscription calendar events across movies, TV series, and Mikan.
+type CalendarResponse struct {
+	Events      []CalendarEvent     `json:"events"`
+	MikanWeekly []CalendarMikanItem `json:"mikanWeekly"`
+	Warning     string              `json:"warning,omitempty"`
+}

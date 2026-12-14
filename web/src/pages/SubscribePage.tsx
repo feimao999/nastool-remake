@@ -2,6 +2,7 @@ import { FormEvent, useId, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   BookmarkPlus,
+  Calendar,
   CheckCircle2,
   Eye,
   Film,
@@ -32,9 +33,10 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
+import { SubscribeCalendarView } from '@/components/subscribe/SubscribeCalendarView'
 import { cn } from '@/lib/utils'
 
-type SubTab = 'media' | 'rss' | 'history'
+type SubTab = 'media' | 'calendar' | 'rss' | 'history'
 
 export function SubscribePage() {
   const qc = useQueryClient()
@@ -368,6 +370,16 @@ export function SubscribePage() {
         <button
           type="button"
           role="tab"
+          aria-selected={tab === 'calendar'}
+          onClick={() => setTab('calendar')}
+          className="inline-flex items-center gap-1.5"
+        >
+          <Calendar className="h-4 w-4" />
+          订阅日历
+        </button>
+        <button
+          type="button"
+          role="tab"
           aria-selected={tab === 'rss'}
           onClick={() => setTab('rss')}
           className="inline-flex items-center gap-1.5"
@@ -543,7 +555,20 @@ export function SubscribePage() {
         )}
       </div>
 
-      {/* Tab 2: Custom RSS Tasks */}
+      {/* Tab 2: Unified Subscribe Calendar */}
+      <div role="tabpanel" hidden={tab !== 'calendar'}>
+        <SubscribeCalendarView
+          onSelectTVSub={(subId) => {
+            const found = allSubs.find((x) => x.id === subId)
+            if (found) {
+              setActiveMediaSub(found)
+              missDlgRef.current?.showModal()
+            }
+          }}
+        />
+      </div>
+
+      {/* Tab 3: Custom RSS Tasks */}
       <div role="tabpanel" hidden={tab !== 'rss'}>
         {tasks.length === 0 ? (
           <Card>
@@ -658,7 +683,8 @@ export function SubscribePage() {
       <dialog
         ref={subDlgRef}
         aria-labelledby={subTitleId}
-        className="w-[min(94vw,44rem)] rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-0 text-[var(--color-text)] backdrop:bg-black/60"
+        closedby="any"
+        className="app-dialog w-[min(94vw,44rem)]"
       >
         <form
           onSubmit={(e: FormEvent) => {
@@ -863,7 +889,8 @@ export function SubscribePage() {
       <dialog
         ref={missDlgRef}
         aria-labelledby={missTitleId}
-        className="w-[min(95vw,48rem)] rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-0 text-[var(--color-text)] backdrop:bg-black/60"
+        closedby="any"
+        className="app-dialog w-[min(95vw,48rem)]"
       >
         {activeMediaSub ? (
           <div className="space-y-4 p-5">
@@ -927,7 +954,8 @@ export function SubscribePage() {
       <dialog
         ref={rssDlgRef}
         aria-labelledby={rssTitleId}
-        className="w-[min(95vw,46rem)] rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-0 text-[var(--color-text)] backdrop:bg-black/60"
+        closedby="any"
+        className="app-dialog w-[min(95vw,46rem)]"
       >
         <form
           onSubmit={(e) => {

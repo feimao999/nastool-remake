@@ -21,6 +21,7 @@ import {
 import { formatSpeed } from '@/lib/format'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { LogDrawer } from '@/components/layout/LogDrawer'
 import { cn } from '@/lib/utils'
 
 interface AppShellProps {
@@ -31,9 +32,9 @@ interface AppShellProps {
 
 const NAV_ITEMS = [
   { to: '/', label: '首页看板', mobileLabel: '首页', icon: LayoutDashboard, badge: '' },
-  { to: '/downloads', label: '下载任务', mobileLabel: '下载', icon: Download, badge: '' },
   { to: '/subscribe', label: '影视订阅', mobileLabel: '订阅', icon: BookmarkPlus, badge: '' },
-  { to: '/mikan', label: 'Mikan 追番', mobileLabel: '追番', icon: Tv, badge: '' },
+  { to: '/mikan', label: 'Mikan 订阅', mobileLabel: 'Mikan', icon: Tv, badge: '' },
+  { to: '/downloads', label: '下载任务', mobileLabel: '下载', icon: Download, badge: '' },
   { to: '/transfer', label: '媒体整理', mobileLabel: '整理', icon: FolderSync, badge: '' },
   { to: '/settings', label: '系统设置', mobileLabel: '设置', icon: Settings, badge: '' },
 ]
@@ -234,6 +235,7 @@ export function AppShell({ authStatus, siteTitle = 'Nastool Remake', children }:
           )
         })}
       </nav>
+      <LogDrawer />
     </div>
   )
 }

@@ -35,6 +35,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
+import { SubscribeCalendarView } from '@/components/subscribe/SubscribeCalendarView'
 import { cn } from '@/lib/utils'
 
 type MikanTab = 'subs' | 'calendar' | 'history'
@@ -53,6 +54,7 @@ const WEEKDAYS: { id: number; label: string }[] = [
 export function MikanPage() {
   const qc = useQueryClient()
   const [tab, setTab] = useState<MikanTab>('subs')
+  const [calendarMode, setCalendarMode] = useState<'weekly' | 'monthly'>('weekly')
   const [notice, setNotice] = useState('')
   const [errorMsg, setErrorMsg] = useState('')
   const [selectedIds, setSelectedIds] = useState<string[]>([])
@@ -163,7 +165,7 @@ export function MikanPage() {
       void qc.invalidateQueries({ queryKey: ['mikan-subs'] })
       addDlgRef.current?.close()
       setAddPreview(null)
-      flash(res.duplicate ? `《${res.item.name}》已在追番列表中` : `已添加追番：《${res.item.name}》`)
+      flash(res.duplicate ? `《${res.item.name}》已在订阅列表中` : `已添加订阅：《${res.item.name}》`)
     },
     onError: flashErr,
   })
@@ -353,7 +355,7 @@ export function MikanPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">Mikan 追番</h1>
+          <h1 className="text-2xl font-bold tracking-tight">Mikan 订阅</h1>
           <p className="text-sm text-[var(--color-muted)]">
             油猴一键推送 + 快捷/正则过滤 + TMDB 与媒体库三方缺集检测（默认 120 分钟自动巡检）
           </p>
@@ -400,7 +402,7 @@ export function MikanPage() {
             }}
           >
             <Plus className="h-4 w-4" />
-            添加追番
+            添加订阅
           </Button>
         </div>
       </div>
@@ -416,7 +418,7 @@ export function MikanPage() {
         </div>
       ) : null}
 
-      <div className="tablist-scroll" role="tablist" aria-label="Mikan 追番视图">
+      <div className="tablist-scroll" role="tablist" aria-label="Mikan 订阅视图">
         <button
           type="button"
           role="tab"
@@ -425,7 +427,7 @@ export function MikanPage() {
           className="inline-flex items-center gap-1.5"
         >
           <Tv className="h-4 w-4" />
-          追番列表 ({subs.length})
+          订阅列表 ({subs.length})
         </button>
         <button
           type="button"
@@ -435,7 +437,7 @@ export function MikanPage() {
           className="inline-flex items-center gap-1.5"
         >
           <Calendar className="h-4 w-4" />
-          追番日历
+          订阅日历
         </button>
         <button
           type="button"
@@ -479,7 +481,7 @@ export function MikanPage() {
         {subs.length === 0 ? (
           <Card>
             <CardContent className="py-12 text-center text-sm text-[var(--color-muted)]">
-              暂无 Mikan 追番订阅。可点击右上角「添加追番」或安装「油猴脚本」在蜜柑网站一键推送。
+              暂无 Mikan 订阅。可点击右上角「添加订阅」或安装「油猴脚本」在蜜柑网站一键推送。
             </CardContent>
           </Card>
         ) : (
@@ -605,51 +607,74 @@ export function MikanPage() {
       </div>
 
       {/* Tab 2: Calendar */}
-      <div role="tabpanel" hidden={tab !== 'calendar'}>
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
-          {WEEKDAYS.map((day) => {
-            const list = subs.filter((s) => (s.airWeekday ?? -1) === day.id)
-            return (
-              <Card key={day.id}>
-                <CardHeader className="pb-2">
-                  <CardTitle className="flex items-center justify-between text-sm">
-                    <span>{day.label}</span>
-                    <Badge variant="outline">{list.length}</Badge>
-                  </CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-2">
-                  {list.length === 0 ? (
-                    <p className="text-xs text-[var(--color-muted)]">无更新番剧</p>
-                  ) : (
-                    list.map((s) => (
-                      <button
-                        key={s.id}
-                        type="button"
-                        onClick={() => openDetail(s, 'missing')}
-                        className="flex w-full items-center gap-2.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/60 p-2 text-left transition-colors hover:border-[var(--color-accent)]"
-                      >
-                        {s.posterUrl ? (
-                          <img
-                            src={s.posterUrl}
-                            alt={s.name}
-                            className="h-12 w-9 shrink-0 rounded-md object-cover"
-                          />
-                        ) : null}
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate text-xs font-semibold">{s.name}</p>
-                          <p className="text-[11px] text-[var(--color-muted)]">
-                            {s.subgroupName || '未知字幕组'} · {s.downloadedEpisodes?.length ?? 0}/
-                            {s.totalEpisodes || '?'} 集
-                          </p>
-                        </div>
-                      </button>
-                    ))
-                  )}
-                </CardContent>
-              </Card>
-            )
-          })}
+      <div role="tabpanel" hidden={tab !== 'calendar'} className="space-y-4">
+        <div className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant={calendarMode === 'weekly' ? 'default' : 'outline'}
+            onClick={() => setCalendarMode('weekly')}
+          >
+            Mikan 每周排期
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={calendarMode === 'monthly' ? 'default' : 'outline'}
+            onClick={() => setCalendarMode('monthly')}
+          >
+            完整订阅日历（含电视剧 / 电影）
+          </Button>
         </div>
+
+        {calendarMode === 'monthly' ? (
+          <SubscribeCalendarView />
+        ) : (
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
+            {WEEKDAYS.map((day) => {
+              const list = subs.filter((s) => (s.airWeekday ?? -1) === day.id)
+              return (
+                <Card key={day.id}>
+                  <CardHeader className="pb-2">
+                    <CardTitle className="flex items-center justify-between text-sm">
+                      <span>{day.label}</span>
+                      <Badge variant="outline">{list.length}</Badge>
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent className="space-y-2">
+                    {list.length === 0 ? (
+                      <p className="text-xs text-[var(--color-muted)]">无更新番剧</p>
+                    ) : (
+                      list.map((s) => (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => openDetail(s, 'missing')}
+                          className="flex w-full items-center gap-2.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/60 p-2 text-left transition-colors hover:border-[var(--color-accent)] cursor-pointer"
+                        >
+                          {s.posterUrl ? (
+                            <img
+                              src={s.posterUrl}
+                              alt={s.name}
+                              className="h-12 w-9 shrink-0 rounded-md object-cover"
+                            />
+                          ) : null}
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-xs font-semibold">{s.name}</p>
+                            <p className="text-[11px] text-[var(--color-muted)]">
+                              {s.subgroupName || '未知字幕组'} · {s.downloadedEpisodes?.length ?? 0}/
+                              {s.totalEpisodes || '?'} 集
+                            </p>
+                          </div>
+                        </button>
+                      ))
+                    )}
+                  </CardContent>
+                </Card>
+              )
+            })}
+          </div>
+        )}
       </div>
 
       {/* Tab 3: History */}
@@ -706,7 +731,8 @@ export function MikanPage() {
       <dialog
         ref={addDlgRef}
         aria-labelledby={addTitleId}
-        className="w-[min(94vw,42rem)] rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-0 text-[var(--color-text)] backdrop:bg-black/60"
+        closedby="any"
+        className="app-dialog w-[min(94vw,42rem)]"
       >
         <form
           onSubmit={(e: FormEvent) => {
@@ -717,7 +743,7 @@ export function MikanPage() {
         >
           <div className="flex items-center justify-between border-b border-[var(--color-border)] pb-3">
             <h2 id={addTitleId} className="text-lg font-semibold">
-              添加 Mikan 追番订阅
+              添加 Mikan 订阅
             </h2>
             <Button type="button" variant="ghost" size="sm" onClick={() => addDlgRef.current?.close()}>
               <X className="h-4 w-4" />
@@ -863,7 +889,8 @@ export function MikanPage() {
       <dialog
         ref={settingsDlgRef}
         aria-labelledby={settingsTitleId}
-        className="w-[min(94vw,38rem)] rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-0 text-[var(--color-text)] backdrop:bg-black/60"
+        closedby="any"
+        className="app-dialog w-[min(94vw,38rem)]"
       >
         {settingsDraft ? (
           <form
@@ -1007,7 +1034,8 @@ export function MikanPage() {
       <dialog
         ref={scriptDlgRef}
         aria-labelledby={scriptTitleId}
-        className="w-[min(94vw,44rem)] rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-0 text-[var(--color-text)] backdrop:bg-black/60"
+        closedby="any"
+        className="app-dialog w-[min(94vw,44rem)]"
       >
         <div className="space-y-4 p-5">
           <div className="flex items-center justify-between border-b border-[var(--color-border)] pb-3">
@@ -1068,7 +1096,8 @@ export function MikanPage() {
       <dialog
         ref={detailDlgRef}
         aria-labelledby={detailTitleId}
-        className="w-[min(96vw,54rem)] rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-0 text-[var(--color-text)] backdrop:bg-black/60"
+        closedby="any"
+        className="app-dialog w-[min(96vw,54rem)]"
       >
         {activeSub ? (
           <div className="space-y-4 p-5">

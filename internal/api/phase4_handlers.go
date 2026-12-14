@@ -364,6 +364,15 @@ func (s *Server) handleSubscribeSearch(w http.ResponseWriter, r *http.Request, _
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
+func (s *Server) handleSubscribeCalendar(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	cal, err := s.subscribe.GetCalendar(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "calendar_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, cal)
+}
+
 func (s *Server) handleListSubscribeItems(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
 	mt := r.URL.Query().Get("type")
 	items, err := s.subscribe.ListSubscriptions(r.Context(), mt)

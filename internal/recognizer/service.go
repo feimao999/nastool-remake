@@ -117,6 +117,16 @@ func (s *Service) TestAIConnection(ctx context.Context, input AIConfig) (string,
 	return s.ai.TestConnection(ctx, input, proxy)
 }
 
+// ListAIModels lists available models from an unsaved or saved AI provider configuration.
+func (s *Service) ListAIModels(ctx context.Context, input AIConfig) ([]string, error) {
+	existing, _ := s.GetAIConfig(ctx)
+	if strings.TrimSpace(input.APIKey) == secretUnchangedSentinel {
+		input.APIKey = existing.APIKey
+	}
+	_, proxy := s.LoadTMDBAndProxy(ctx)
+	return s.ai.ListModels(ctx, input, proxy)
+}
+
 // GetCategoryConfig loads secondary classification rules, falling back to legacy defaults.
 func (s *Service) GetCategoryConfig(ctx context.Context) (CategoryConfig, error) {
 	cfg := DefaultCategoryConfig()

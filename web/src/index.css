@@ -82,23 +82,25 @@ body {
 }
 
 /* Native top-layer modal dialogs */
-dialog.app-dialog {
-  color: var(--color-text);
-  background: var(--color-elevated);
-  border: 1px solid var(--color-border);
-  border-radius: 1rem;
-  padding: 0;
-  width: min(92vw, 38rem);
-  max-height: min(88dvh, 46rem);
-  margin: auto;
-  box-shadow: 0 24px 48px rgba(0, 0, 0, 0.35);
+@layer components {
+  dialog.app-dialog {
+    color: var(--color-text);
+    background: var(--color-elevated);
+    border: 1px solid var(--color-border);
+    border-radius: 1rem;
+    padding: 0;
+    width: min(92vw, 38rem);
+    max-height: min(88dvh, 46rem);
+    margin: auto;
+    box-shadow: 0 24px 48px rgba(0, 0, 0, 0.35);
+  }
 }
 
-dialog.app-dialog:modal {
+dialog:modal {
   overscroll-behavior: contain;
 }
 
-dialog.app-dialog::backdrop {
+dialog::backdrop {
   background: rgba(2, 6, 23, 0.62);
   backdrop-filter: blur(4px);
   overflow: hidden;

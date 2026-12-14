@@ -38,6 +38,24 @@ type Service struct {
 	downloader *downloader.Service
 	media      *media.Service
 	mu         sync.Mutex
+	schedMu    sync.Mutex
+	notifyFn   func(ctx context.Context, event, title, text string)
+	lastRunAt  time.Time
+	nextRunAt  time.Time
+}
+
+// SetNotifier registers an optional callback for download & completion notifications.
+func (s *Service) SetNotifier(fn func(ctx context.Context, event, title, text string)) {
+	s.schedMu.Lock()
+	s.notifyFn = fn
+	s.schedMu.Unlock()
+}
+
+// SchedulerStats returns timestamps for the last and next Mikan scheduler tick.
+func (s *Service) SchedulerStats() (lastRun, nextRun time.Time) {
+	s.schedMu.Lock()
+	defer s.schedMu.Unlock()
+	return s.lastRunAt, s.nextRunAt
 }
 
 // NewService constructs a Mikan chasing service.
@@ -656,10 +674,24 @@ func (s *Service) CheckOne(ctx context.Context, id string) (int, error) {
 
 	// Refresh TMDB total episodes periodically if not manual, then archive if finished.
 	s.maybeRefreshTotalEpisodes(ctx, &sub)
+	if downloadedNow > 0 {
+		s.notify(ctx, "download", "Mikan 订阅推送下载", fmt.Sprintf("《%s》新推送 %d 集资源到 qBittorrent", sub.Name, downloadedNow))
+	}
 	if s.shouldAutoComplete(sub, defaults) {
-		_ = s.archiveCompleted(ctx, sub)
+		if err := s.archiveCompleted(ctx, sub); err == nil {
+			s.notify(ctx, "subscribe", "Mikan 订阅完结归档", fmt.Sprintf("《%s》已集齐 %d 集并自动归档至历史记录", sub.Name, sub.TotalEpisodes))
+		}
 	}
 	return downloadedNow, nil
+}
+
+func (s *Service) notify(ctx context.Context, event, title, text string) {
+	s.schedMu.Lock()
+	fn := s.notifyFn
+	s.schedMu.Unlock()
+	if fn != nil {
+		go fn(context.Background(), event, title, text)
+	}
 }
 
 // DownloadSingleItem pushes a specific RSS item enclosure immediately and marks it downloaded.
@@ -932,6 +964,9 @@ func (s *Service) DeleteHistory(ctx context.Context, id string) error {
 
 // RunDueChecks inspects all enabled Mikan subscriptions whose interval has elapsed.
 func (s *Service) RunDueChecks(ctx context.Context) int {
+	s.schedMu.Lock()
+	s.lastRunAt = time.Now()
+	s.schedMu.Unlock()
 	subs, err := s.ListSubscriptions(ctx)
 	if err != nil {
 		return 0
@@ -966,6 +1001,9 @@ func (s *Service) RunDueChecks(ctx context.Context) int {
 
 // StartScheduler periodically runs due Mikan subscription checks until ctx is cancelled.
 func (s *Service) StartScheduler(ctx context.Context) {
+	s.schedMu.Lock()
+	s.nextRunAt = time.Now().Add(5 * time.Minute)
+	s.schedMu.Unlock()
 	go func() {
 		ticker := time.NewTicker(5 * time.Minute)
 		defer ticker.Stop()
@@ -974,6 +1012,9 @@ func (s *Service) StartScheduler(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				s.schedMu.Lock()
+				s.nextRunAt = time.Now().Add(5 * time.Minute)
+				s.schedMu.Unlock()
 				s.RunDueChecks(ctx)
 			}
 		}

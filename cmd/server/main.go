@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -12,11 +14,14 @@ import (
 
 	"github.com/feimao999/nastool-remake/internal/api"
 	"github.com/feimao999/nastool-remake/internal/auth"
+	"github.com/feimao999/nastool-remake/internal/backup"
 	"github.com/feimao999/nastool-remake/internal/config"
 	"github.com/feimao999/nastool-remake/internal/db"
 	"github.com/feimao999/nastool-remake/internal/downloader"
+	"github.com/feimao999/nastool-remake/internal/logbus"
 	"github.com/feimao999/nastool-remake/internal/media"
 	"github.com/feimao999/nastool-remake/internal/mikan"
+	"github.com/feimao999/nastool-remake/internal/notify"
 	"github.com/feimao999/nastool-remake/internal/recognizer"
 	"github.com/feimao999/nastool-remake/internal/subscribe"
 	"github.com/feimao999/nastool-remake/internal/transfer"
@@ -26,6 +31,10 @@ import (
 func main() {
 	cfg := config.Load()
 	startedAt := time.Now()
+
+	bus := logbus.New(500)
+	log.SetOutput(io.MultiWriter(os.Stderr, bus.StdLogWriter("system")))
+	slog.SetDefault(slog.New(logbus.NewSlogHandler(bus, slog.NewTextHandler(os.Stderr, nil))))
 
 	database, err := db.Open(cfg.DataDir)
 	if err != nil {
@@ -47,6 +56,20 @@ func main() {
 	xferSvc := transfer.NewService(database, recSvc, mediaSvc)
 	mikanSvc := mikan.NewService(database, recSvc, dlSvc, mediaSvc)
 	subSvc := subscribe.NewService(database, recSvc, dlSvc, mediaSvc)
+	notifySvc := notify.NewService(database)
+	backupSvc := backup.NewService(database, cfg.Version, func() {
+		dlSvc.ResetCooldown()
+	})
+
+	notifyHook := func(ctx context.Context, event, title, text string) {
+		notifySvc.SendEvent(ctx, notify.Message{Event: event, Title: title, Text: text})
+	}
+	dlSvc.SetOfflineHooks(func(reason string) {
+		go notifySvc.NotifyDownloaderOffline(context.Background(), reason)
+	}, notifySvc.NotifyDownloaderRecovered)
+	xferSvc.SetNotifier(notifyHook)
+	mikanSvc.SetNotifier(notifyHook)
+	subSvc.SetNotifier(notifyHook)
 
 	watchCtx, watchCancel := context.WithCancel(context.Background())
 	defer watchCancel()
@@ -64,6 +87,9 @@ func main() {
 		Transfer:   xferSvc,
 		Mikan:      mikanSvc,
 		Subscribe:  subSvc,
+		Notify:     notifySvc,
+		Backup:     backupSvc,
+		LogBus:     bus,
 		StartedAt:  startedAt,
 		WebHandler: webui.Handler(),
 	})

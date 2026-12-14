@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -160,6 +161,153 @@ func (a *AIClient) TestConnection(ctx context.Context, cfg AIConfig, proxyURL st
 		return "", errors.New("AI 返回空响应")
 	}
 	return fmt.Sprintf("连接成功 (%s / %s)：%s", norm.Provider, norm.Model, truncateRunes(trimmed, 48)), nil
+}
+
+// ListModels fetches available chat-capable model IDs from the configured AI provider.
+func (a *AIClient) ListModels(ctx context.Context, cfg AIConfig, proxyURL string) ([]string, error) {
+	norm := NormalizeAIConfig(cfg)
+	if norm.Provider != "local" && norm.APIKey == "" {
+		return nil, errors.New("请先填写 API Key")
+	}
+
+	client := buildHTTPClient(norm.BaseURL, proxyURL, 20*time.Second)
+
+	switch norm.Provider {
+	case "claude":
+		endpoint := buildClaudeBase(norm.BaseURL) + "/models?limit=1000"
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("x-api-key", norm.APIKey)
+		req.Header.Set("anthropic-version", "2023-06-01")
+		raw, err := doAIRequest(client, req)
+		if err != nil {
+			return nil, err
+		}
+		var parsed struct {
+			Data []struct {
+				ID string `json:"id"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			return nil, err
+		}
+		seen := make(map[string]struct{}, len(parsed.Data))
+		out := make([]string, 0, len(parsed.Data))
+		for _, item := range parsed.Data {
+			id := strings.TrimSpace(item.ID)
+			if id == "" {
+				continue
+			}
+			if _, ok := seen[id]; !ok {
+				seen[id] = struct{}{}
+				out = append(out, id)
+			}
+		}
+		sort.Strings(out)
+		return out, nil
+
+	case "gemini":
+		base := buildGeminiBase(norm.BaseURL)
+		seen := make(map[string]struct{})
+		out := make([]string, 0, 32)
+		pageToken := ""
+		for i := 0; i < 5; i++ {
+			q := url.Values{}
+			q.Set("pageSize", "1000")
+			if pageToken != "" {
+				q.Set("pageToken", pageToken)
+			}
+			endpoint := base + "/models?" + q.Encode()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+			if err != nil {
+				return nil, err
+			}
+			req.Header.Set("x-goog-api-key", norm.APIKey)
+			raw, err := doAIRequest(client, req)
+			if err != nil {
+				return nil, err
+			}
+			var parsed struct {
+				Models []struct {
+					Name                       string   `json:"name"`
+					SupportedGenerationMethods []string `json:"supportedGenerationMethods"`
+				} `json:"models"`
+				NextPageToken string `json:"nextPageToken"`
+			}
+			if err := json.Unmarshal(raw, &parsed); err != nil {
+				return nil, err
+			}
+			for _, item := range parsed.Models {
+				hasGen := false
+				for _, m := range item.SupportedGenerationMethods {
+					if m == "generateContent" {
+						hasGen = true
+						break
+					}
+				}
+				if !hasGen {
+					continue
+				}
+				id := strings.TrimPrefix(strings.TrimSpace(item.Name), "models/")
+				if id == "" || isNonChatGeminiModel(id) {
+					continue
+				}
+				if _, ok := seen[id]; !ok {
+					seen[id] = struct{}{}
+					out = append(out, id)
+				}
+			}
+			if strings.TrimSpace(parsed.NextPageToken) == "" {
+				break
+			}
+			pageToken = parsed.NextPageToken
+		}
+		sort.Strings(out)
+		return out, nil
+
+	default: // openai & local
+		endpoint := buildOpenAIModelsEndpoint(norm.BaseURL)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if norm.APIKey != "" {
+			req.Header.Set("Authorization", "Bearer "+norm.APIKey)
+		}
+		raw, err := doAIRequest(client, req)
+		if err != nil {
+			return nil, err
+		}
+		var parsed struct {
+			Data []struct {
+				ID string `json:"id"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			return nil, err
+		}
+		isOfficialOpenAI := norm.Provider == "openai" && strings.Contains(strings.ToLower(norm.BaseURL), "api.openai.com")
+		seen := make(map[string]struct{}, len(parsed.Data))
+		out := make([]string, 0, len(parsed.Data))
+		for _, item := range parsed.Data {
+			id := strings.TrimSpace(item.ID)
+			if id == "" {
+				continue
+			}
+			if isOfficialOpenAI && !isChatOpenAIModel(id) {
+				continue
+			}
+			if _, ok := seen[id]; !ok {
+				seen[id] = struct{}{}
+				out = append(out, id)
+			}
+		}
+		sort.Strings(out)
+		return out, nil
+	}
 }
 
 // ExtractMediaName performs stage-1 AI filename/torrent title parsing.
@@ -569,14 +717,70 @@ func (a *AIClient) markSearchCooldown(cfg AIConfig) {
 	a.searchCooldowns[a.cooldownKey(cfg)] = time.Now()
 }
 
-func buildOpenAIEndpoint(baseURL string) string {
-	b := strings.TrimRight(baseURL, "/")
+func buildOpenAIBase(baseURL string) string {
+	b := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	b = strings.TrimSuffix(b, "/chat/completions")
 	b = strings.TrimSuffix(b, "/models")
 	if !strings.HasSuffix(b, "/v1") && !strings.Contains(b, "/v1/") {
 		b += "/v1"
 	}
-	return b + "/chat/completions"
+	return b
+}
+
+func buildOpenAIEndpoint(baseURL string) string {
+	return buildOpenAIBase(baseURL) + "/chat/completions"
+}
+
+func buildOpenAIModelsEndpoint(baseURL string) string {
+	return buildOpenAIBase(baseURL) + "/models"
+}
+
+func buildClaudeBase(baseURL string) string {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if !strings.HasSuffix(base, "/v1") {
+		base += "/v1"
+	}
+	return base
+}
+
+func buildGeminiBase(baseURL string) string {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if !strings.HasSuffix(base, "/v1beta") && !strings.HasSuffix(base, "/v1") {
+		base += "/v1beta"
+	}
+	return base
+}
+
+func isChatOpenAIModel(id string) bool {
+	lower := strings.ToLower(id)
+	prefixes := []string{"gpt-", "chatgpt-", "o1", "o3", "o4", "gpt"}
+	matched := false
+	for _, p := range prefixes {
+		if strings.HasPrefix(lower, p) {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return false
+	}
+	excluded := []string{"embedding", "whisper", "tts", "dall-e", "davinci", "babbage", "moderation", "realtime", "audio", "transcribe", "image"}
+	for _, kw := range excluded {
+		if strings.Contains(lower, kw) {
+			return false
+		}
+	}
+	return true
+}
+
+func isNonChatGeminiModel(id string) bool {
+	lower := strings.ToLower(id)
+	for _, kw := range []string{"embedding", "aqa", "imagen", "tts", "image-generation", "veo"} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
 }
 
 func doAIRequest(client *http.Client, req *http.Request) ([]byte, error) {

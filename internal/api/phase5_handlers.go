@@ -1,0 +1,366 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/feimao999/nastool-remake/internal/auth"
+	"github.com/feimao999/nastool-remake/internal/notify"
+)
+
+// --- Notification Handlers ---
+
+func (s *Server) handleListNotifyChannels(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	items, err := s.notify.ListChannels(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "notify_list_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleCreateNotifyChannel(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	var body notify.Channel
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	item, err := s.notify.CreateChannel(r.Context(), body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "notify_create_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) handleUpdateNotifyChannel(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	var body notify.Channel
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	item, err := s.notify.UpdateChannel(r.Context(), r.PathValue("id"), body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "notify_update_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) handleDeleteNotifyChannel(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	if err := s.notify.DeleteChannel(r.Context(), r.PathValue("id")); err != nil {
+		writeError(w, http.StatusInternalServerError, "notify_delete_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleTestNotifyChannel(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	if err := s.notify.TestChannel(r.Context(), r.PathValue("id")); err != nil {
+		writeError(w, http.StatusBadRequest, "notify_test_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "测试通知发送成功！"})
+}
+
+func (s *Server) handleTestDraftNotifyChannel(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	var body notify.Channel
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	if err := s.notify.TestDraftChannel(r.Context(), body.ID, body); err != nil {
+		writeError(w, http.StatusBadRequest, "notify_test_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "测试通知发送成功！"})
+}
+
+func (s *Server) handleListNotifyLogs(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	items, err := s.notify.ListLogs(r.Context(), 80)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "notify_logs_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// --- Backup & Restore Handlers ---
+
+func (s *Server) handleBackupInfo(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	info, err := s.backup.GetInfo(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "backup_info_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
+}
+
+func (s *Server) handleBackupDownload(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	inc := r.URL.Query().Get("includeHistory")
+	includeHistory := inc == "1" || strings.EqualFold(inc, "true")
+
+	tmpFile, err := os.CreateTemp("", "nastool-dl-bk-*.zip")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "backup_failed", err.Error())
+		return
+	}
+	tmpPath := tmpFile.Name()
+	_ = tmpFile.Close()
+	defer func() { _ = os.Remove(tmpPath) }()
+
+	if err := s.backup.CreateBackupZip(r.Context(), includeHistory, tmpPath); err != nil {
+		writeError(w, http.StatusInternalServerError, "backup_failed", err.Error())
+		return
+	}
+
+	modeTag := "config"
+	if includeHistory {
+		modeTag = "full"
+	}
+	dlName := fmt.Sprintf("nastool-backup-%s-%s.zip", modeTag, time.Now().Format("20060102-150405"))
+	s.logBus.Info("backup", fmt.Sprintf("已生成备份文件：%s (包含历史=%v)", dlName, includeHistory))
+
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, dlName))
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeFile(w, r, tmpPath)
+}
+
+func (s *Server) handleBackupRestore(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	r.Body = http.MaxBytesReader(w, r.Body, 256<<20)
+	file, _, err := r.FormFile("file")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "missing_file", "请先选择要恢复的 .zip 备份文件")
+		return
+	}
+	defer func() { _ = file.Close() }()
+
+	tmpZip, err := os.CreateTemp("", "nastool-upload-*.zip")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "restore_failed", err.Error())
+		return
+	}
+	tmpPath := tmpZip.Name()
+	defer func() {
+		_ = tmpZip.Close()
+		_ = os.Remove(tmpPath)
+	}()
+
+	written, err := io.Copy(tmpZip, file)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "upload_failed", err.Error())
+		return
+	}
+
+	res, err := s.backup.RestoreFromZip(r.Context(), tmpZip, written)
+	if err != nil {
+		s.logBus.Error("backup", fmt.Sprintf("恢复备份失败：%v", err))
+		writeError(w, http.StatusBadRequest, "restore_failed", err.Error())
+		return
+	}
+	s.logBus.Info("backup", res.Message)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"message":      res.Message,
+		"snapshotFile": res.SnapshotFile,
+	})
+}
+
+func (s *Server) handleDownloadSnapshot(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	p, err := s.backup.SnapshotPath(r.PathValue("name"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, "snapshot_not_found", "快照文件不存在")
+		return
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filepath.Base(p)))
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeFile(w, r, p)
+}
+
+func (s *Server) handleDeleteSnapshot(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	if err := s.backup.DeleteSnapshot(r.PathValue("name")); err != nil {
+		writeError(w, http.StatusBadRequest, "snapshot_delete_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// --- Live Logs (SSE) ---
+
+func (s *Server) handleListLogs(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	level := r.URL.Query().Get("level")
+	source := r.URL.Query().Get("source")
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit <= 0 {
+		limit = 200
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": s.logBus.Recent(level, source, limit),
+	})
+}
+
+func (s *Server) handleClearLogs(w http.ResponseWriter, _ *http.Request, _ *auth.SessionInfo) {
+	s.logBus.Clear()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleStreamLogs(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "streaming_unsupported", "当前连接不支持实时流推送")
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+
+	levelFilter := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("level")))
+	sourceFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("source")))
+
+	// Subscribe before reading recent snapshot so no entry in between is dropped.
+	ch, unsub := s.logBus.Subscribe()
+	defer unsub()
+
+	recent := s.logBus.Recent(levelFilter, sourceFilter, 120)
+	var lastSentID int64
+	for _, entry := range recent {
+		if encoded, err := json.Marshal(entry); err == nil {
+			_, _ = fmt.Fprintf(w, "event: log\ndata: %s\n\n", encoded)
+			lastSentID = entry.ID
+		}
+	}
+	flusher.Flush()
+
+	heartbeat := time.NewTicker(25 * time.Second)
+	defer heartbeat.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case entry, open := <-ch:
+			if !open {
+				return
+			}
+			if entry.ID <= lastSentID {
+				continue
+			}
+			if levelFilter != "" && levelFilter != "ALL" && entry.Level != levelFilter {
+				continue
+			}
+			if sourceFilter != "" && sourceFilter != "all" && strings.ToLower(entry.Source) != sourceFilter {
+				continue
+			}
+			if encoded, err := json.Marshal(entry); err == nil {
+				_, _ = fmt.Fprintf(w, "event: log\ndata: %s\n\n", encoded)
+				flusher.Flush()
+			}
+		case <-heartbeat.C:
+			_, _ = fmt.Fprint(w, ": keepalive\n\n")
+			flusher.Flush()
+		}
+	}
+}
+
+// --- Scheduler Console ---
+
+type schedulerTaskView struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Interval    string `json:"interval"`
+	LastRunAt   string `json:"lastRunAt"`
+	NextRunAt   string `json:"nextRunAt"`
+}
+
+func (s *Server) handleListSchedulerTasks(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	mLast, mNext := s.mikan.SchedulerStats()
+	sLast, sNext := s.subscribe.SchedulerStats()
+
+	formatTime := func(t time.Time) string {
+		if t.IsZero() {
+			return ""
+		}
+		return t.Format(time.RFC3339)
+	}
+
+	syncDirs, _ := s.transfer.ListSyncDirs(r.Context())
+	enabledSync := 0
+	for _, d := range syncDirs {
+		if d.Enabled {
+			enabledSync++
+		}
+	}
+
+	tasks := []schedulerTaskView{
+		{
+			ID:          "mikan_poll",
+			Name:        "Mikan 订阅巡检",
+			Description: "定期检查所有已启用的 Mikan 订阅 RSS 与 TMDB 分集状态（单项默认 120 分钟间隔）",
+			Interval:    "每 5 分钟唤醒检查到期订阅",
+			LastRunAt:   formatTime(mLast),
+			NextRunAt:   formatTime(mNext),
+		},
+		{
+			ID:          "subscribe_poll",
+			Name:        "影视与通用 RSS 巡检",
+			Description: "定期刷新电影/电视剧订阅缺集状态并拉取自定义 RSS 任务（默认 120 分钟间隔）",
+			Interval:    "每 5 分钟唤醒检查到期任务",
+			LastRunAt:   formatTime(sLast),
+			NextRunAt:   formatTime(sNext),
+		},
+		{
+			ID:          "sync_scan",
+			Name:        fmt.Sprintf("媒体目录同步扫描（已启用 %d 条规则）", enabledSync),
+			Description: "实时 fsnotify 监控生效中；可随时手动全量扫描已启用的监控目录",
+			Interval:    "实时监听 + 30 秒兼容轮询",
+			LastRunAt:   "",
+			NextRunAt:   "",
+		},
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"tasks": tasks})
+}
+
+func (s *Server) handleRunSchedulerTask(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	id := r.PathValue("id")
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	defer cancel()
+
+	switch id {
+	case "mikan_poll":
+		checked := s.mikan.RunDueChecks(ctx)
+		msg := fmt.Sprintf("Mikan 巡检完成，本次检查了 %d 个到期订阅", checked)
+		s.logBus.Info("mikan", msg)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": msg})
+	case "subscribe_poll":
+		ran := s.subscribe.RunDueTasks(ctx)
+		msg := fmt.Sprintf("影视与 RSS 巡检完成，本次执行了 %d 个到期 RSS 任务", ran)
+		s.logBus.Info("subscribe", msg)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": msg})
+	case "sync_scan":
+		rep, err := s.transfer.RunSyncDir(ctx, 0)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "sync_scan_failed", err.Error())
+			return
+		}
+		msg := fmt.Sprintf("目录同步扫描完成：共 %d 个文件，成功 %d，跳过 %d，未匹配 %d",
+			rep.TotalFiles, rep.Succeeded, rep.Skipped, rep.Unmatched)
+		s.logBus.Info("transfer", msg)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": msg})
+	default:
+		writeError(w, http.StatusNotFound, "task_not_found", "计划任务不存在")
+	}
+}
