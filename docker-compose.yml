@@ -1,0 +1,20 @@
+services:
+  nastool-remake:
+    image: ghcr.io/feimao999/nastool-remake:latest
+    # 本地自编译时可取消下面这行注释：
+    # build: .
+    container_name: nastool-remake
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - TZ=Asia/Shanghai
+      - PORT=3000
+      - DATA_DIR=/config
+      # 设为 true 时禁用账号密码登录，仅允许已绑定的 Authentik 登录
+      - DISABLE_LOCAL_LOGIN=false
+    volumes:
+      - ./config:/config
+      # 按需挂载你的下载目录和媒体库目录，例如：
+      # - /path/to/downloads:/downloads
+      # - /path/to/media:/media

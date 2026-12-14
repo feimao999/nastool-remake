@@ -1,0 +1,37 @@
+# Binaries & build outputs
+/nastool-remake
+/nastool-remake.exe
+/bin/
+/dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+
+# Frontend build & dependencies
+/web/node_modules/
+/web/dist/
+/internal/webui/dist/*
+!/internal/webui/dist/.gitkeep
+
+# Local runtime config / data / backups
+/data/
+/config/*.yaml
+/config/*.yml
+/config/*.db*
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.zip
+
+# IDE & OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.env
+.env.*
