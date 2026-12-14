@@ -24,18 +24,25 @@ type cachedTMDBDetail struct {
 	at   time.Time
 }
 
+type cachedSeasonDetail struct {
+	detail SeasonDetail
+	at     time.Time
+}
+
 // TMDBClient queries TMDB v3 endpoints with a 6-hour in-memory detail cache and proxy support.
 type TMDBClient struct {
-	baseURL string
-	mu      sync.RWMutex
-	cache   map[string]cachedTMDBDetail
+	baseURL     string
+	mu          sync.RWMutex
+	cache       map[string]cachedTMDBDetail
+	seasonCache map[string]cachedSeasonDetail
 }
 
 // NewTMDBClient creates a TMDB REST client.
 func NewTMDBClient() *TMDBClient {
 	return &TMDBClient{
-		baseURL: defaultTMDBBaseURL,
-		cache:   make(map[string]cachedTMDBDetail),
+		baseURL:     defaultTMDBBaseURL,
+		cache:       make(map[string]cachedTMDBDetail),
+		seasonCache: make(map[string]cachedSeasonDetail),
 	}
 }
 
@@ -372,6 +379,77 @@ func (c *TMDBClient) EnrichSeasonEpisode(ctx context.Context, apiKey, proxyURL s
 			break
 		}
 	}
+}
+
+// GetSeasonDetail fetches full season episode list and total episode count from TMDB (1h cache).
+func (c *TMDBClient) GetSeasonDetail(ctx context.Context, apiKey, proxyURL string, tmdbID, season int) (*SeasonDetail, error) {
+	if tmdbID <= 0 || season < 0 || strings.TrimSpace(apiKey) == "" {
+		return nil, fmt.Errorf("无效的 TMDB ID 或季号")
+	}
+	cacheKey := fmt.Sprintf("%d:%d", tmdbID, season)
+	c.mu.RLock()
+	if item, ok := c.seasonCache[cacheKey]; ok && time.Since(item.at) < time.Hour {
+		copied := item.detail
+		copied.Episodes = append([]SeasonEpisodeInfo(nil), item.detail.Episodes...)
+		c.mu.RUnlock()
+		return &copied, nil
+	}
+	c.mu.RUnlock()
+
+	params := url.Values{}
+	params.Set("api_key", apiKey)
+	params.Set("language", "zh-CN")
+	var seasonResp struct {
+		Name       string `json:"name"`
+		Overview   string `json:"overview"`
+		AirDate    string `json:"air_date"`
+		PosterPath string `json:"poster_path"`
+		Episodes   []struct {
+			EpisodeNumber int     `json:"episode_number"`
+			Name          string  `json:"name"`
+			Overview      string  `json:"overview"`
+			AirDate       string  `json:"air_date"`
+			VoteAverage   float64 `json:"vote_average"`
+			StillPath     string  `json:"still_path"`
+		} `json:"episodes"`
+	}
+	if err := c.getJSON(ctx, proxyURL, fmt.Sprintf("/tv/%d/season/%d", tmdbID, season), params, &seasonResp); err != nil {
+		return nil, err
+	}
+
+	eps := make([]SeasonEpisodeInfo, 0, len(seasonResp.Episodes))
+	for _, ep := range seasonResp.Episodes {
+		if ep.EpisodeNumber <= 0 {
+			continue
+		}
+		eps = append(eps, SeasonEpisodeInfo{
+			EpisodeNumber: ep.EpisodeNumber,
+			Name:          ep.Name,
+			Overview:      ep.Overview,
+			AirDate:       ep.AirDate,
+			StillPath:     ep.StillPath,
+			VoteAverage:   ep.VoteAverage,
+		})
+	}
+	detail := SeasonDetail{
+		TMDBID:        tmdbID,
+		SeasonNumber:  season,
+		Name:          seasonResp.Name,
+		Overview:      seasonResp.Overview,
+		AirDate:       seasonResp.AirDate,
+		PosterPath:    seasonResp.PosterPath,
+		TotalEpisodes: len(eps),
+		Episodes:      eps,
+	}
+
+	c.mu.Lock()
+	if len(c.seasonCache) >= maxTMDBCachedDetails {
+		c.seasonCache = make(map[string]cachedSeasonDetail)
+	}
+	c.seasonCache[cacheKey] = cachedSeasonDetail{detail: detail, at: time.Now()}
+	c.mu.Unlock()
+
+	return &detail, nil
 }
 
 func (c *TMDBClient) fetchEnTitle(ctx context.Context, apiKey, proxyURL string, mtype MediaType, id int) (string, error) {

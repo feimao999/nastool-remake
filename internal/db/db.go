@@ -136,6 +136,148 @@ CREATE TABLE IF NOT EXISTS custom_words (
 );
 `,
 	},
+	{
+		version: 3,
+		name:    "mikan_and_subscriptions",
+		upSQL: `
+CREATE TABLE IF NOT EXISTS mikan_subscriptions (
+	id TEXT PRIMARY KEY,
+	bangumi_id TEXT NOT NULL DEFAULT '',
+	subgroup_id TEXT NOT NULL DEFAULT '',
+	name TEXT NOT NULL,
+	raw_name TEXT NOT NULL DEFAULT '',
+	subgroup_name TEXT NOT NULL DEFAULT '',
+	rss_url TEXT NOT NULL,
+	bangumi_url TEXT NOT NULL DEFAULT '',
+	tmdb_id INTEGER NOT NULL DEFAULT 0,
+	year TEXT NOT NULL DEFAULT '',
+	season INTEGER NOT NULL DEFAULT 1,
+	poster_url TEXT NOT NULL DEFAULT '',
+	backdrop_url TEXT NOT NULL DEFAULT '',
+	overview TEXT NOT NULL DEFAULT '',
+	air_weekday INTEGER NOT NULL DEFAULT -1,
+	total_episodes INTEGER NOT NULL DEFAULT 0,
+	manual_total_episodes INTEGER NOT NULL DEFAULT 0,
+	tmdb_ep_check_count INTEGER NOT NULL DEFAULT 0,
+	next_tmdb_ep_check_ts INTEGER NOT NULL DEFAULT 0,
+	auto_complete INTEGER NOT NULL DEFAULT 1,
+	disable_offset INTEGER NOT NULL DEFAULT 0,
+	offset_value INTEGER NOT NULL DEFAULT 0,
+	enabled INTEGER NOT NULL DEFAULT 1,
+	interval_minutes INTEGER NOT NULL DEFAULT 120,
+	quick_includes_json TEXT NOT NULL DEFAULT '[]',
+	custom_include TEXT NOT NULL DEFAULT '',
+	custom_exclude TEXT NOT NULL DEFAULT '',
+	save_path TEXT NOT NULL DEFAULT '',
+	category TEXT NOT NULL DEFAULT '',
+	tags TEXT NOT NULL DEFAULT '',
+	downloaded_enclosures_json TEXT NOT NULL DEFAULT '[]',
+	downloaded_episodes_json TEXT NOT NULL DEFAULT '[]',
+	episode_versions_json TEXT NOT NULL DEFAULT '{}',
+	failed_enclosures_json TEXT NOT NULL DEFAULT '{}',
+	download_count INTEGER NOT NULL DEFAULT 0,
+	last_check_at TEXT NOT NULL DEFAULT '',
+	last_error TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mikan_sub_enabled ON mikan_subscriptions(enabled);
+CREATE INDEX IF NOT EXISTS idx_mikan_sub_bangumi ON mikan_subscriptions(bangumi_id, subgroup_id);
+
+CREATE TABLE IF NOT EXISTS mikan_history (
+	id TEXT PRIMARY KEY,
+	sub_id TEXT NOT NULL,
+	bangumi_id TEXT NOT NULL DEFAULT '',
+	subgroup_id TEXT NOT NULL DEFAULT '',
+	name TEXT NOT NULL,
+	year TEXT NOT NULL DEFAULT '',
+	season INTEGER NOT NULL DEFAULT 1,
+	tmdb_id INTEGER NOT NULL DEFAULT 0,
+	subgroup_name TEXT NOT NULL DEFAULT '',
+	rss_url TEXT NOT NULL DEFAULT '',
+	bangumi_url TEXT NOT NULL DEFAULT '',
+	poster_url TEXT NOT NULL DEFAULT '',
+	overview TEXT NOT NULL DEFAULT '',
+	total_episodes INTEGER NOT NULL DEFAULT 0,
+	downloaded_count INTEGER NOT NULL DEFAULT 0,
+	quick_includes_json TEXT NOT NULL DEFAULT '[]',
+	custom_include TEXT NOT NULL DEFAULT '',
+	custom_exclude TEXT NOT NULL DEFAULT '',
+	finished_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mikan_history_finished ON mikan_history(finished_at DESC);
+
+CREATE TABLE IF NOT EXISTS media_subscriptions (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	media_type TEXT NOT NULL,
+	name TEXT NOT NULL,
+	year TEXT NOT NULL DEFAULT '',
+	tmdb_id INTEGER NOT NULL DEFAULT 0,
+	season INTEGER NOT NULL DEFAULT 1,
+	poster_url TEXT NOT NULL DEFAULT '',
+	overview TEXT NOT NULL DEFAULT '',
+	keyword TEXT NOT NULL DEFAULT '',
+	include_rule TEXT NOT NULL DEFAULT '',
+	exclude_rule TEXT NOT NULL DEFAULT '',
+	min_size_mb INTEGER NOT NULL DEFAULT 0,
+	max_size_mb INTEGER NOT NULL DEFAULT 0,
+	total_episodes INTEGER NOT NULL DEFAULT 0,
+	lack_episodes_json TEXT NOT NULL DEFAULT '[]',
+	downloaded_episodes_json TEXT NOT NULL DEFAULT '[]',
+	save_path TEXT NOT NULL DEFAULT '',
+	category TEXT NOT NULL DEFAULT '',
+	tags TEXT NOT NULL DEFAULT '',
+	over_edition INTEGER NOT NULL DEFAULT 0,
+	state TEXT NOT NULL DEFAULT 'R',
+	note TEXT NOT NULL DEFAULT '',
+	last_check_at TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_media_sub_type ON media_subscriptions(media_type, state);
+CREATE INDEX IF NOT EXISTS idx_media_sub_tmdb ON media_subscriptions(tmdb_id, season);
+
+CREATE TABLE IF NOT EXISTS rss_tasks (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	name TEXT NOT NULL,
+	rss_url TEXT NOT NULL,
+	format TEXT NOT NULL DEFAULT 'xml',
+	mode TEXT NOT NULL DEFAULT 'D',
+	recognize_enabled INTEGER NOT NULL DEFAULT 1,
+	include_rule TEXT NOT NULL DEFAULT '',
+	exclude_rule TEXT NOT NULL DEFAULT '',
+	min_size_mb INTEGER NOT NULL DEFAULT 0,
+	max_size_mb INTEGER NOT NULL DEFAULT 0,
+	interval_minutes INTEGER NOT NULL DEFAULT 120,
+	save_path TEXT NOT NULL DEFAULT '',
+	category TEXT NOT NULL DEFAULT '',
+	tags TEXT NOT NULL DEFAULT '',
+	use_proxy INTEGER NOT NULL DEFAULT 0,
+	enabled INTEGER NOT NULL DEFAULT 1,
+	last_run_at TEXT NOT NULL DEFAULT '',
+	last_status TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS rss_history (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	task_id INTEGER NOT NULL DEFAULT 0,
+	task_name TEXT NOT NULL DEFAULT '',
+	title TEXT NOT NULL,
+	enclosure TEXT NOT NULL,
+	media_type TEXT NOT NULL DEFAULT '',
+	tmdb_id INTEGER NOT NULL DEFAULT 0,
+	season INTEGER NOT NULL DEFAULT 0,
+	episode INTEGER NOT NULL DEFAULT 0,
+	size_bytes INTEGER NOT NULL DEFAULT 0,
+	status TEXT NOT NULL DEFAULT 'downloaded',
+	created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_rss_history_enc ON rss_history(enclosure);
+CREATE INDEX IF NOT EXISTS idx_rss_history_created ON rss_history(created_at DESC);
+`,
+	},
 }
 
 // Open initializes SQLite in WAL mode at <dataDir>/nastool.db and runs pending migrations.

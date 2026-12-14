@@ -1,7 +1,7 @@
 import { ReactNode } from 'react'
 import { Link, NavLink, useNavigate } from 'react-router-dom'
 import {
-  Compass,
+  BookmarkPlus,
   Download,
   Film,
   FolderSync,
@@ -32,9 +32,9 @@ interface AppShellProps {
 const NAV_ITEMS = [
   { to: '/', label: '首页看板', mobileLabel: '首页', icon: LayoutDashboard, badge: '' },
   { to: '/downloads', label: '下载任务', mobileLabel: '下载', icon: Download, badge: '' },
-  { to: '/discover', label: '探索订阅', mobileLabel: '订阅', icon: Compass, badge: 'P4' },
-  { to: '/mikan', label: 'Mikan 追番', mobileLabel: '追番', icon: Tv, badge: 'P4' },
-  { to: '/transfer', label: '媒体整理', mobileLabel: '整理', icon: FolderSync, badge: 'P3' },
+  { to: '/subscribe', label: '影视订阅', mobileLabel: '订阅', icon: BookmarkPlus, badge: '' },
+  { to: '/mikan', label: 'Mikan 追番', mobileLabel: '追番', icon: Tv, badge: '' },
+  { to: '/transfer', label: '媒体整理', mobileLabel: '整理', icon: FolderSync, badge: '' },
   { to: '/settings', label: '系统设置', mobileLabel: '设置', icon: Settings, badge: '' },
 ]
 
@@ -214,7 +214,7 @@ export function AppShell({ authStatus, siteTitle = 'Nastool Remake', children }:
         aria-label="底部导航"
         className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-[var(--color-border)] bg-[var(--color-surface)]/95 px-1 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-lg md:hidden"
       >
-        {NAV_ITEMS.filter((it) => !it.badge || it.to === '/mikan').map((item) => {
+        {NAV_ITEMS.filter((it) => it.to !== '/transfer').map((item) => {
           const Icon = item.icon
           return (
             <NavLink

@@ -78,6 +78,15 @@ type DashboardData struct {
 	Latest    []MediaCard   `json:"latest"`
 }
 
+// LibraryMediaCheck reports whether a movie or TV season exists in the active media server.
+type LibraryMediaCheck struct {
+	Online   bool   `json:"online"`
+	Found    bool   `json:"found"`
+	ItemID   string `json:"itemId,omitempty"`
+	PlayURL  string `json:"playUrl,omitempty"`
+	Episodes []int  `json:"episodes,omitempty"`
+}
+
 // Client abstracts Emby, Jellyfin, and future media server providers.
 type Client interface {
 	Type() ServerType
@@ -88,4 +97,6 @@ type Client interface {
 	GetLatest(ctx context.Context, limit int) ([]MediaCard, error)
 	FetchImage(ctx context.Context, itemID, kind, tag string) ([]byte, string, error)
 	RefreshLibrary(ctx context.Context) error
+	CheckMovie(ctx context.Context, tmdbID int, title, year string) (LibraryMediaCheck, error)
+	CheckSeriesSeason(ctx context.Context, tmdbID int, title, year string, season int) (LibraryMediaCheck, error)
 }

@@ -11,7 +11,9 @@ import (
 	"github.com/feimao999/nastool-remake/internal/db"
 	"github.com/feimao999/nastool-remake/internal/downloader"
 	"github.com/feimao999/nastool-remake/internal/media"
+	"github.com/feimao999/nastool-remake/internal/mikan"
 	"github.com/feimao999/nastool-remake/internal/recognizer"
+	"github.com/feimao999/nastool-remake/internal/subscribe"
 	"github.com/feimao999/nastool-remake/internal/transfer"
 )
 
@@ -33,20 +35,25 @@ type Dependencies struct {
 	Downloader *downloader.Service
 	Recognizer *recognizer.Service
 	Transfer   *transfer.Service
+	Mikan      *mikan.Service
+	Subscribe  *subscribe.Service
 	StartedAt  time.Time
 	WebHandler http.Handler
 }
 
 // Server serves REST API endpoints and the embedded SPA.
 type Server struct {
-	cfg        config.Config
-	db         *db.DB
-	auth       *auth.Service
-	media      *media.Service
-	downloader *downloader.Service
-	recognizer *recognizer.Service
-	transfer   *transfer.Service
-	startedAt  time.Time
+	cfg          config.Config
+	db           *db.DB
+	auth         *auth.Service
+	media        *media.Service
+	downloader   *downloader.Service
+	recognizer   *recognizer.Service
+	transfer     *transfer.Service
+	mikan        *mikan.Service
+	subscribe    *subscribe.Service
+	tmdbImgCache *media.ImageCache
+	startedAt    time.Time
 }
 
 type authedHandler func(http.ResponseWriter, *http.Request, *auth.SessionInfo)
@@ -69,16 +76,27 @@ func NewRouter(deps Dependencies) http.Handler {
 	if xferSvc == nil {
 		xferSvc = transfer.NewService(deps.DB, recSvc, mediaSvc)
 	}
+	mikanSvc := deps.Mikan
+	if mikanSvc == nil {
+		mikanSvc = mikan.NewService(deps.DB, recSvc, dlSvc, mediaSvc)
+	}
+	subSvc := deps.Subscribe
+	if subSvc == nil {
+		subSvc = subscribe.NewService(deps.DB, recSvc, dlSvc, mediaSvc)
+	}
 
 	s := &Server{
-		cfg:        deps.Config,
-		db:         deps.DB,
-		auth:       deps.Auth,
-		media:      mediaSvc,
-		downloader: dlSvc,
-		recognizer: recSvc,
-		transfer:   xferSvc,
-		startedAt:  deps.StartedAt,
+		cfg:          deps.Config,
+		db:           deps.DB,
+		auth:         deps.Auth,
+		media:        mediaSvc,
+		downloader:   dlSvc,
+		recognizer:   recSvc,
+		transfer:     xferSvc,
+		mikan:        mikanSvc,
+		subscribe:    subSvc,
+		tmdbImgCache: media.NewImageCache(12<<20, 6*time.Hour),
+		startedAt:    deps.StartedAt,
 	}
 
 	mux := http.NewServeMux()
@@ -156,6 +174,51 @@ func NewRouter(deps Dependencies) http.Handler {
 	mux.HandleFunc("PUT /api/sync/dirs/{id}", s.requireAuth(s.handleUpdateSyncDir))
 	mux.HandleFunc("DELETE /api/sync/dirs/{id}", s.requireAuth(s.handleDeleteSyncDir))
 	mux.HandleFunc("POST /api/sync/dirs/{id}/run", s.requireAuth(s.handleRunSyncDir))
+
+	// TMDB poster proxy
+	mux.HandleFunc("GET /api/media/tmdb-image", s.requireAuth(s.handleTMDBImageProxy))
+
+	// Mikan chasing & Tampermonkey webhook
+	mux.HandleFunc("POST /api/mikan/push", s.handleMikanPush)
+	mux.HandleFunc("OPTIONS /api/mikan/push", s.handleMikanPush)
+	mux.HandleFunc("GET /api/mikan/presets", s.requireAuth(s.handleMikanPresets))
+	mux.HandleFunc("GET /api/mikan/settings", s.requireAuth(s.handleGetMikanSettings))
+	mux.HandleFunc("PUT /api/mikan/settings", s.requireAuth(s.handleUpdateMikanSettings))
+	mux.HandleFunc("POST /api/mikan/settings/apikey", s.requireAuth(s.handleRegenerateMikanAPIKey))
+	mux.HandleFunc("GET /api/mikan/userscript", s.requireAuth(s.handleGetMikanUserscript))
+	mux.HandleFunc("GET /api/mikan/subs", s.requireAuth(s.handleListMikanSubs))
+	mux.HandleFunc("POST /api/mikan/subs", s.requireAuth(s.handleCreateMikanSub))
+	mux.HandleFunc("PUT /api/mikan/subs/{id}", s.requireAuth(s.handleUpdateMikanSub))
+	mux.HandleFunc("DELETE /api/mikan/subs/{id}", s.requireAuth(s.handleDeleteMikanSub))
+	mux.HandleFunc("POST /api/mikan/subs/batch", s.requireAuth(s.handleBatchMikanSubs))
+	mux.HandleFunc("POST /api/mikan/subs/{id}/check", s.requireAuth(s.handleCheckMikanSub))
+	mux.HandleFunc("POST /api/mikan/subs/{id}/rescrape", s.requireAuth(s.handleRescrapeMikanSub))
+	mux.HandleFunc("GET /api/mikan/subs/{id}/missing", s.requireAuth(s.handleMikanMissing))
+	mux.HandleFunc("POST /api/mikan/subs/{id}/preview", s.requireAuth(s.handlePreviewMikanSub))
+	mux.HandleFunc("POST /api/mikan/subs/{id}/download", s.requireAuth(s.handleDownloadMikanItem))
+	mux.HandleFunc("POST /api/mikan/subs/{id}/episode", s.requireAuth(s.handleMarkMikanEpisode))
+	mux.HandleFunc("POST /api/mikan/preview", s.requireAuth(s.handlePreviewMikanRaw))
+	mux.HandleFunc("GET /api/mikan/history", s.requireAuth(s.handleListMikanHistory))
+	mux.HandleFunc("DELETE /api/mikan/history/{id}", s.requireAuth(s.handleDeleteMikanHistory))
+
+	// Movie/TV subscriptions & custom RSS tasks
+	mux.HandleFunc("GET /api/subscribe/search", s.requireAuth(s.handleSubscribeSearch))
+	mux.HandleFunc("GET /api/subscribe/items", s.requireAuth(s.handleListSubscribeItems))
+	mux.HandleFunc("POST /api/subscribe/items", s.requireAuth(s.handleCreateSubscribeItem))
+	mux.HandleFunc("PUT /api/subscribe/items/{id}", s.requireAuth(s.handleUpdateSubscribeItem))
+	mux.HandleFunc("DELETE /api/subscribe/items/{id}", s.requireAuth(s.handleDeleteSubscribeItem))
+	mux.HandleFunc("POST /api/subscribe/items/{id}/check", s.requireAuth(s.handleCheckSubscribeItem))
+	mux.HandleFunc("GET /api/subscribe/items/{id}/missing", s.requireAuth(s.handleSubscribeItemMissing))
+
+	mux.HandleFunc("GET /api/rss/tasks", s.requireAuth(s.handleListRSSTasks))
+	mux.HandleFunc("POST /api/rss/tasks", s.requireAuth(s.handleCreateRSSTask))
+	mux.HandleFunc("PUT /api/rss/tasks/{id}", s.requireAuth(s.handleUpdateRSSTask))
+	mux.HandleFunc("DELETE /api/rss/tasks/{id}", s.requireAuth(s.handleDeleteRSSTask))
+	mux.HandleFunc("POST /api/rss/tasks/{id}/run", s.requireAuth(s.handleRunRSSTask))
+	mux.HandleFunc("POST /api/rss/tasks/{id}/preview", s.requireAuth(s.handlePreviewRSSTask))
+	mux.HandleFunc("POST /api/rss/preview", s.requireAuth(s.handlePreviewRSSRaw))
+	mux.HandleFunc("GET /api/rss/history", s.requireAuth(s.handleListRSSHistory))
+	mux.HandleFunc("DELETE /api/rss/history/{id}", s.requireAuth(s.handleDeleteRSSHistory))
 
 	// Reject unknown API paths as JSON 404 instead of falling through to SPA HTML.
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {

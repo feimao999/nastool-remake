@@ -142,6 +142,28 @@ type TMDBInfo struct {
 	EpisodeStillPath    string    `json:"episodeStillPath,omitempty"`
 }
 
+// SeasonEpisodeInfo describes a single TMDB episode inside a season.
+type SeasonEpisodeInfo struct {
+	EpisodeNumber int     `json:"episodeNumber"`
+	Name          string  `json:"name"`
+	Overview      string  `json:"overview,omitempty"`
+	AirDate       string  `json:"airDate,omitempty"`
+	StillPath     string  `json:"stillPath,omitempty"`
+	VoteAverage   float64 `json:"voteAverage,omitempty"`
+}
+
+// SeasonDetail summarizes a TMDB TV season and its episodes.
+type SeasonDetail struct {
+	TMDBID        int                 `json:"tmdbId"`
+	SeasonNumber  int                 `json:"seasonNumber"`
+	Name          string              `json:"name"`
+	Overview      string              `json:"overview,omitempty"`
+	AirDate       string              `json:"airDate,omitempty"`
+	PosterPath    string              `json:"posterPath,omitempty"`
+	TotalEpisodes int                 `json:"totalEpisodes"`
+	Episodes      []SeasonEpisodeInfo `json:"episodes"`
+}
+
 // IsAnimation returns true if TMDB genre 16 (Animation) is present.
 func (t TMDBInfo) IsAnimation() bool {
 	for _, g := range t.GenreIDs {

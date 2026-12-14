@@ -1,0 +1,212 @@
+package mikan
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/feimao999/nastool-remake/internal/db"
+	"github.com/feimao999/nastool-remake/internal/downloader"
+	"github.com/feimao999/nastool-remake/internal/media"
+	"github.com/feimao999/nastool-remake/internal/recognizer"
+)
+
+func TestParserAndFilters(t *testing.T) {
+	bID, gID := ParseMikanIDs("https://mikanani.me/RSS/Bangumi?bangumiId=3456&subgroupid=583")
+	if bID != "3456" || gID != "583" {
+		t.Fatalf("unexpected IDs: %s / %s", bID, gID)
+	}
+	if !IsRecapEpisode("[LoliHouse] 某番剧 - 12.5 总集篇 [1080p]") {
+		t.Fatalf("expected recap detection for 12.5")
+	}
+	if got := ExtractRevisionVersion("[ANi] 葬送的芙莉莲 - 08v2 [1080P][Baha][简日双语]"); got != 2 {
+		t.Fatalf("expected v2 revision, got %d", got)
+	}
+	sea, ep := ExtractEpisode("[ANi] 某番剧 - 25 [1080P][简日双语]", 2)
+	adjS, adjE := ApplyOffset(sea, ep, -24, false)
+	if adjS != 2 || adjE != 1 {
+		t.Fatalf("expected S02E01 after offset -24, got S%02dE%02d", adjS, adjE)
+	}
+	ok, _ := MatchFilter("[ANi] 葬送的芙莉莲 - 08 [1080P][简日双语]", []string{"chs_jpn", "1080p"}, "", "4K")
+	if !ok {
+		t.Fatalf("expected filter pass")
+	}
+	if ok2, _ := MatchFilter("[ANi] 葬送的芙莉莲 - 08 [1080P][繁体]", []string{"chs_jpn"}, "", ""); ok2 {
+		t.Fatalf("expected filter reject for missing chs_jpn")
+	}
+}
+
+func TestMikanPushPollRevisionAndMissingReport(t *testing.T) {
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	// Mock TMDB server
+	tmdbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/tv/209867":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":                209867,
+				"name":              "葬送的芙莉莲",
+				"original_name":     "葬送のフリーレン",
+				"first_air_date":    "2023-09-29",
+				"overview":          "勇者一行打倒魔王之后的故事",
+				"poster_path":       "/frieren.jpg",
+				"original_language": "ja",
+				"origin_country":    []string{"JP"},
+				"genres":            []map[string]any{{"id": 16, "name": "动画"}},
+			})
+		case "/tv/209867/season/1":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name":     "第 1 季",
+				"air_date": "2023-09-29",
+				"episodes": []map[string]any{
+					{"episode_number": 1, "name": "冒险的终点", "air_date": "2023-09-29"},
+					{"episode_number": 2, "name": "没必要是魔法", "air_date": "2023-09-29"},
+					{"episode_number": 3, "name": "杀人魔法", "air_date": "2023-09-29"},
+					{"episode_number": 4, "name": "魂魄安眠之地", "air_date": "2023-10-06"},
+				},
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"results": []any{}})
+		}
+	}))
+	defer tmdbSrv.Close()
+
+	// Mock Emby server: episodes 1 and 2 exist in library
+	embySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/Users":
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"Id": "u1", "Name": "admin", "Policy": map[string]any{"IsAdministrator": true}}})
+		case "/System/Info":
+			_ = json.NewEncoder(w).Encode(map[string]any{"Id": "s1", "ServerName": "Emby", "Version": "4.8"})
+		case "/emby/Users/u1/Items":
+			_ = json.NewEncoder(w).Encode(map[string]any{"Items": []map[string]any{{"Id": "ser-1", "Name": "葬送的芙莉莲", "ProviderIds": map[string]string{"Tmdb": "209867"}}}})
+		case "/emby/Shows/ser-1/Episodes":
+			_ = json.NewEncoder(w).Encode(map[string]any{"Items": []map[string]any{
+				{"IndexNumber": 1, "ParentIndexNumber": 1},
+				{"IndexNumber": 2, "ParentIndexNumber": 1},
+			}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer embySrv.Close()
+
+	// Mock qBittorrent server capturing pushed enclosure URLs
+	var pushedURLs []string
+	qbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/auth/login":
+			_, _ = w.Write([]byte("Ok."))
+		case "/api/v2/app/version":
+			_, _ = w.Write([]byte("v4.6.5"))
+		case "/api/v2/torrents/add":
+			_ = r.ParseForm()
+			pushedURLs = append(pushedURLs, r.FormValue("urls"))
+			_, _ = w.Write([]byte("Ok."))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer qbSrv.Close()
+
+	// Mock Mikan RSS server
+	rssXML := `<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Mikan Project - 葬送的芙莉莲</title>
+    <item>
+      <title>[ANi] 葬送的芙莉莲 - 03 [1080P][简日双语]</title>
+      <enclosure url="https://mikan.test/dl/ep3-v1.torrent" length="524288000" type="application/x-bittorrent" />
+    </item>
+    <item>
+      <title>[ANi] 葬送的芙莉莲 - 03v2 [1080P][简日双语]</title>
+      <enclosure url="https://mikan.test/dl/ep3-v2.torrent" length="524288000" type="application/x-bittorrent" />
+    </item>
+    <item>
+      <title>[ANi] 葬送的芙莉莲 - 03.5 总集篇 [1080P][简日双语]</title>
+      <enclosure url="https://mikan.test/dl/ep3.5.torrent" length="204800000" type="application/x-bittorrent" />
+    </item>
+  </channel>
+</rss>`
+	rssSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		_, _ = w.Write([]byte(rssXML))
+	}))
+	defer rssSrv.Close()
+
+	ctx := context.Background()
+	_ = database.SetConfig(ctx, "system.basic", map[string]any{"tmdbKey": "test-key"})
+
+	recSvc := recognizer.NewService(database)
+	recSvc.SetTMDBBaseURL(tmdbSrv.URL)
+
+	medSvc := media.NewService(database)
+	_, _ = medSvc.SaveConfig(ctx, media.Config{Type: media.ServerTypeEmby, Enable: true, Host: embySrv.URL, APIKey: "emby-key"})
+
+	dlSvc := downloader.NewService(database)
+	_, _ = dlSvc.SaveConfig(ctx, downloader.Config{Enable: true, Host: qbSrv.URL, Username: "admin", Password: "pw"})
+
+	svc := NewService(database, recSvc, dlSvc, medSvc)
+	defaults, err := svc.GetDefaultSettings(ctx)
+	if err != nil || defaults.IntervalMinutes != 120 || defaults.APIKey == "" {
+		t.Fatalf("unexpected defaults: %+v err=%v", defaults, err)
+	}
+	if !svc.VerifyAPIKey(ctx, defaults.APIKey) {
+		t.Fatalf("expected APIKey verification success")
+	}
+
+	sub, dup, err := svc.PushFromUserscript(ctx, UserscriptPayload{
+		RSSURL:       rssSrv.URL + "/RSS/Bangumi?bangumiId=3141&subgroupid=583",
+		Name:         "葬送的芙莉莲",
+		SubgroupName: "ANi",
+	})
+	if err != nil || dup {
+		t.Fatalf("PushFromUserscript failed: dup=%v err=%v", dup, err)
+	}
+
+	// Duplicate push must report duplicate=true
+	_, dup2, err := svc.PushFromUserscript(ctx, UserscriptPayload{
+		RSSURL: rssSrv.URL + "/RSS/Bangumi?bangumiId=3141&subgroupid=583",
+		Name:   "葬送的芙莉莲",
+	})
+	if err != nil || !dup2 {
+		t.Fatalf("expected duplicate=true, got dup=%v err=%v", dup2, err)
+	}
+
+	// Rescrape TMDB
+	sub, err = svc.RescrapeTMDB(ctx, sub.ID, 209867, 1)
+	if err != nil || sub.TotalEpisodes != 4 || sub.AirWeekday != 5 {
+		t.Fatalf("RescrapeTMDB unexpected: %+v err=%v", sub, err)
+	}
+
+	// Poll RSS -> should pick ONLY ep3-v2 (skip v1 because v2 exists in same feed, skip 03.5 recap)
+	n, err := svc.CheckOne(ctx, sub.ID)
+	if err != nil || n != 1 {
+		t.Fatalf("expected 1 pushed download, got %d err=%v", n, err)
+	}
+	if len(pushedURLs) != 1 || !strings.Contains(pushedURLs[0], "ep3-v2.torrent") {
+		t.Fatalf("expected ep3-v2 pushed, got %v", pushedURLs)
+	}
+
+	// Missing report: TMDB has 1..4 aired, Emby has 1..2, Mikan downloaded 3 -> Missing=[4], LibraryMissing=[3,4]
+	rep, err := svc.CheckMissing(ctx, sub.ID)
+	if err != nil {
+		t.Fatalf("CheckMissing failed: %v", err)
+	}
+	if rep.TotalEpisodes != 4 || rep.LibraryCount != 2 || rep.DownloadedCount != 1 {
+		t.Fatalf("unexpected report counts: %+v", rep)
+	}
+	if len(rep.MissingEpisodes) != 1 || rep.MissingEpisodes[0] != 4 {
+		t.Fatalf("expected MissingEpisodes=[4], got %v", rep.MissingEpisodes)
+	}
+	if len(rep.LibraryMissingEpisodes) != 2 || rep.LibraryMissingEpisodes[0] != 3 || rep.LibraryMissingEpisodes[1] != 4 {
+		t.Fatalf("expected LibraryMissingEpisodes=[3 4], got %v", rep.LibraryMissingEpisodes)
+	}
+}

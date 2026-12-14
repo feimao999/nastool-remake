@@ -295,3 +295,31 @@ func (s *Service) RefreshLibrary(ctx context.Context) error {
 	}
 	return cli.RefreshLibrary(ctx)
 }
+
+// CheckMovie reports whether a movie exists in the active media server.
+// If the media server is unconfigured or offline, it returns Online=false cleanly.
+func (s *Service) CheckMovie(ctx context.Context, tmdbID int, title, year string) LibraryMediaCheck {
+	cli, _, err := s.activeClient(ctx)
+	if err != nil {
+		return LibraryMediaCheck{Online: false}
+	}
+	res, err := cli.CheckMovie(ctx, tmdbID, title, year)
+	if err != nil {
+		return LibraryMediaCheck{Online: false}
+	}
+	return res
+}
+
+// CheckSeriesSeason lists existing episode numbers for a TV/anime season on the active media server.
+// If the media server is unconfigured or offline, it returns Online=false cleanly.
+func (s *Service) CheckSeriesSeason(ctx context.Context, tmdbID int, title, year string, season int) LibraryMediaCheck {
+	cli, _, err := s.activeClient(ctx)
+	if err != nil {
+		return LibraryMediaCheck{Online: false}
+	}
+	res, err := cli.CheckSeriesSeason(ctx, tmdbID, title, year, season)
+	if err != nil {
+		return LibraryMediaCheck{Online: false}
+	}
+	return res
+}

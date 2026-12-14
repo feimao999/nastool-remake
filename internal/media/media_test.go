@@ -68,6 +68,27 @@ func TestEmbyDashboardAndImageCacheProxy(t *testing.T) {
 			_ = json.NewEncoder(w).Encode([]map[string]any{
 				{"Id": "mov-7", "Name": "沙丘2", "Type": "Movie", "ImageTags": map[string]string{"Primary": "mtag1"}},
 			})
+		case "/emby/Users/user-1/Items":
+			if r.URL.Query().Get("IncludeItemTypes") == "Movie" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"Items": []map[string]any{
+						{"Id": "mov-7", "Name": "沙丘2", "ProductionYear": 2024, "ProviderIds": map[string]string{"Tmdb": "693134"}},
+					},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Items": []map[string]any{
+					{"Id": "series-1", "Name": "葬送的芙莉莲", "ProductionYear": 2023, "ProviderIds": map[string]string{"Tmdb": "209867"}},
+				},
+			})
+		case "/emby/Shows/series-1/Episodes":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Items": []map[string]any{
+					{"IndexNumber": 1, "ParentIndexNumber": 1},
+					{"IndexNumber": 2, "IndexNumberEnd": 3, "ParentIndexNumber": 1},
+				},
+			})
 		case "/Items/mov-7/Images/Primary":
 			imgHits.Add(1)
 			w.Header().Set("Content-Type", "image/jpeg")
@@ -118,6 +139,15 @@ func TestEmbyDashboardAndImageCacheProxy(t *testing.T) {
 	}
 	if imgHits.Load() != 1 {
 		t.Fatalf("expected 1 upstream image fetch due to RAM cache, got %d", imgHits.Load())
+	}
+
+	movCheck := svc.CheckMovie(ctx, 693134, "沙丘2", "2024")
+	if !movCheck.Online || !movCheck.Found || movCheck.ItemID != "mov-7" {
+		t.Fatalf("expected movie found, got %+v", movCheck)
+	}
+	epCheck := svc.CheckSeriesSeason(ctx, 209867, "葬送的芙莉莲", "2023", 1)
+	if !epCheck.Online || !epCheck.Found || len(epCheck.Episodes) != 3 || epCheck.Episodes[2] != 3 {
+		t.Fatalf("expected episodes [1 2 3], got %+v", epCheck)
 	}
 }
 

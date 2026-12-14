@@ -16,7 +16,9 @@ import (
 	"github.com/feimao999/nastool-remake/internal/db"
 	"github.com/feimao999/nastool-remake/internal/downloader"
 	"github.com/feimao999/nastool-remake/internal/media"
+	"github.com/feimao999/nastool-remake/internal/mikan"
 	"github.com/feimao999/nastool-remake/internal/recognizer"
+	"github.com/feimao999/nastool-remake/internal/subscribe"
 	"github.com/feimao999/nastool-remake/internal/transfer"
 	"github.com/feimao999/nastool-remake/internal/webui"
 )
@@ -43,10 +45,14 @@ func main() {
 	dlSvc := downloader.NewService(database)
 	recSvc := recognizer.NewService(database)
 	xferSvc := transfer.NewService(database, recSvc, mediaSvc)
+	mikanSvc := mikan.NewService(database, recSvc, dlSvc, mediaSvc)
+	subSvc := subscribe.NewService(database, recSvc, dlSvc, mediaSvc)
 
 	watchCtx, watchCancel := context.WithCancel(context.Background())
 	defer watchCancel()
 	xferSvc.StartWatcher(watchCtx)
+	mikanSvc.StartScheduler(watchCtx)
+	subSvc.StartScheduler(watchCtx)
 
 	router := api.NewRouter(api.Dependencies{
 		Config:     cfg,
@@ -56,6 +62,8 @@ func main() {
 		Downloader: dlSvc,
 		Recognizer: recSvc,
 		Transfer:   xferSvc,
+		Mikan:      mikanSvc,
+		Subscribe:  subSvc,
 		StartedAt:  startedAt,
 		WebHandler: webui.Handler(),
 	})

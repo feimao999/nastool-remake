@@ -242,6 +242,83 @@ func TestPhase3RecognizeTransferAndSyncAPI(t *testing.T) {
 	}
 }
 
+func TestPhase4MikanAndSubscribeAPI(t *testing.T) {
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	authSvc := auth.NewService(database, false)
+	res, err := authSvc.SetupAdmin(t.Context(), "owner", "password123", "", "")
+	if err != nil {
+		t.Fatalf("SetupAdmin: %v", err)
+	}
+	router := NewRouter(Dependencies{
+		Config:    config.Config{Version: "test", DataDir: t.TempDir(), Port: "3000"},
+		DB:        database,
+		Auth:      authSvc,
+		StartedAt: time.Now(),
+	})
+	cookie := &http.Cookie{Name: auth.SessionCookieName, Value: res.Token}
+
+	doJSON := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Mikan settings + userscript endpoint
+	rec := doJSON(http.MethodGet, "/api/mikan/settings", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"intervalMinutes":120`) {
+		t.Fatalf("get mikan settings failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var mSettings struct {
+		APIKey string `json:"apiKey"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &mSettings)
+	if mSettings.APIKey == "" {
+		t.Fatalf("expected generated mikan apiKey")
+	}
+
+	rec = doJSON(http.MethodGet, "/api/mikan/userscript", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), mSettings.APIKey) {
+		t.Fatalf("get userscript failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Mikan userscript push rejected without valid apikey, succeeds with valid apikey
+	badPush := httptest.NewRequest(http.MethodPost, "/api/mikan/push?apikey=wrong", bytes.NewBufferString(`{"rssUrl":"http://127.0.0.1:9/RSS/Bangumi?bangumiId=101"}`))
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, badPush)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for wrong mikan key, got %d", rec.Code)
+	}
+
+	goodPush := httptest.NewRequest(http.MethodPost, "/api/mikan/push?apikey="+mSettings.APIKey, bytes.NewBufferString(`{"rssUrl":"http://127.0.0.1:9/RSS/Bangumi?bangumiId=101","name":"测试番剧"}`))
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, goodPush)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"duplicate":false`) {
+		t.Fatalf("expected mikan push ok, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Subscribe create/list + RSS task create/list
+	rec = doJSON(http.MethodPost, "/api/subscribe/items", `{"mediaType":"movie","name":"流浪地球2","year":"2023"}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"流浪地球2"`) {
+		t.Fatalf("create subscribe item failed: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(http.MethodGet, "/api/subscribe/items?type=movie", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"流浪地球2"`) {
+		t.Fatalf("list subscribe items failed: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(http.MethodPost, "/api/rss/tasks", `{"name":"PT测试RSS","rssUrl":"http://127.0.0.1:9/rss","enabled":true}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"intervalMinutes":120`) {
+		t.Fatalf("create rss task failed: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 func mustJSONString(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)

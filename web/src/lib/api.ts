@@ -360,6 +360,256 @@ export interface BatchTransferReport {
   }[]
 }
 
+// --- Phase 4: Mikan & Subscribe Types ---
+
+export interface MikanQuickPreset {
+  key: string
+  label: string
+  pattern: string
+}
+
+export interface MikanDefaultSettings {
+  mikanDomain: string
+  apiKey: string
+  intervalMinutes: number
+  autoComplete: boolean
+  useProxy: boolean
+  defaultQuickIncludes: string[]
+  defaultCustomInclude: string
+  defaultCustomExclude: string
+}
+
+export interface MikanSubscription {
+  id: string
+  bangumiId: string
+  subgroupId: string
+  name: string
+  rawName: string
+  subgroupName: string
+  rssUrl: string
+  bangumiUrl: string
+  tmdbId: number
+  year: string
+  season: number
+  posterUrl: string
+  backdropUrl: string
+  overview: string
+  airWeekday: number
+  totalEpisodes: number
+  manualTotalEpisodes: boolean
+  tmdbEpCheckCount: number
+  nextTmdbEpCheckTs: number
+  autoComplete: boolean
+  disableOffset: boolean
+  offsetValue: number
+  enabled: boolean
+  intervalMinutes: number
+  quickIncludes: string[]
+  customInclude: string
+  customExclude: string
+  savePath: string
+  category: string
+  tags: string
+  downloadedEnclosures: string[]
+  downloadedEpisodes: string[]
+  episodeVersions: Record<string, number>
+  failedEnclosures: Record<string, number>
+  downloadCount: number
+  lastCheckAt: string
+  lastError: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface MikanRSSPreviewItem {
+  title: string
+  enclosure: string
+  link: string
+  pubDate: string
+  sizeBytes: number
+  rawEpisodeKey: string
+  episodeKey: string
+  season: number
+  episode: number
+  revision: number
+  isRecap: boolean
+  filterMatch: boolean
+  filterReason: string
+  downloaded: boolean
+  failedCount: number
+}
+
+export interface MikanEpisodeStatus {
+  episodeNumber: number
+  key: string
+  name: string
+  airDate?: string
+  aired: boolean
+  downloaded: boolean
+  inLibrary: boolean
+  missing: boolean
+}
+
+export interface MikanMissingReport {
+  subId: string
+  tmdbId: number
+  season: number
+  totalEpisodes: number
+  airedEpisodes: number
+  downloadedCount: number
+  libraryCount: number
+  missingEpisodes: number[]
+  libraryMissingEpisodes: number[]
+  mediaOnline: boolean
+  libraryPlayUrl?: string
+  warning?: string
+  episodes: MikanEpisodeStatus[]
+}
+
+export interface MikanHistoryItem {
+  id: string
+  subId: string
+  bangumiId: string
+  subgroupId: string
+  name: string
+  year: string
+  season: number
+  tmdbId: number
+  subgroupName: string
+  rssUrl: string
+  bangumiUrl: string
+  posterUrl: string
+  overview: string
+  totalEpisodes: number
+  downloadedCount: number
+  quickIncludes: string[]
+  customInclude: string
+  customExclude: string
+  finishedAt: string
+}
+
+export interface MediaSubscription {
+  id: number
+  mediaType: 'movie' | 'tv'
+  name: string
+  year: string
+  tmdbId: number
+  season: number
+  posterUrl: string
+  overview: string
+  keyword: string
+  includeRule: string
+  excludeRule: string
+  minSizeMb: number
+  maxSizeMb: number
+  totalEpisodes: number
+  lackEpisodes: number[]
+  downloadedEpisodes: number[]
+  savePath: string
+  category: string
+  tags: string
+  overEdition: boolean
+  state: 'active' | 'paused' | 'completed'
+  note: string
+  lastCheckAt: string
+  createdAt: string
+  updatedAt: string
+  mediaOnline: boolean
+  inLibrary: boolean
+  libraryPlayUrl?: string
+  libraryEpisodes?: number[]
+}
+
+export interface SubscribeSearchCandidate {
+  id: number
+  mediaType: 'movie' | 'tv'
+  title: string
+  originalTitle: string
+  year: string
+  overview: string
+  posterUrl?: string
+  inLibrary: boolean
+  subscribed: boolean
+  libraryPlayUrl?: string
+}
+
+export interface SubscribeMissingReport {
+  subId: number
+  tmdbId: number
+  season: number
+  totalEpisodes: number
+  airedEpisodes: number
+  downloadedCount: number
+  libraryCount: number
+  missingEpisodes: number[]
+  libraryMissingEpisodes: number[]
+  mediaOnline: boolean
+  warning?: string
+  episodes: {
+    episodeNumber: number
+    name: string
+    airDate?: string
+    aired: boolean
+    downloaded: boolean
+    inLibrary: boolean
+    missing: boolean
+  }[]
+}
+
+export interface RSSTask {
+  id: number
+  name: string
+  rssUrl: string
+  format: 'xml' | 'json'
+  mode: 'D' | 'R'
+  recognizeEnabled: boolean
+  includeRule: string
+  excludeRule: string
+  minSizeMb: number
+  maxSizeMb: number
+  intervalMinutes: number
+  savePath: string
+  category: string
+  tags: string
+  useProxy: boolean
+  enabled: boolean
+  lastRunAt: string
+  lastStatus: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface RSSPreviewItem {
+  title: string
+  enclosure: string
+  link: string
+  sizeBytes: number
+  mediaType?: string
+  tmdbId?: number
+  matchedTitle?: string
+  season?: number
+  episode?: number
+  filterMatch: boolean
+  filterReason: string
+  processed: boolean
+  inLibrary: boolean
+}
+
+export interface RSSHistoryItem {
+  id: number
+  taskId: number
+  taskName: string
+  title: string
+  enclosure: string
+  mediaType: string
+  tmdbId: number
+  season: number
+  episode: number
+  sizeBytes: number
+  status: string
+  createdAt: string
+}
+
 export class ApiError extends Error {
   status: number
   code: string

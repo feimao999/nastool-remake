@@ -1,0 +1,1126 @@
+package subscribe
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/feimao999/nastool-remake/internal/db"
+	"github.com/feimao999/nastool-remake/internal/downloader"
+	"github.com/feimao999/nastool-remake/internal/media"
+	"github.com/feimao999/nastool-remake/internal/recognizer"
+	"github.com/feimao999/nastool-remake/internal/rss"
+)
+
+const defaultIntervalMins = 120
+
+// Service manages movie/TV subscriptions, TMDB matching for manual subscribe, and custom RSS polling.
+type Service struct {
+	db         *db.DB
+	recognizer *recognizer.Service
+	downloader *downloader.Service
+	media      *media.Service
+	mu         sync.Mutex
+}
+
+// NewService creates a subscribe Service.
+func NewService(database *db.DB, rec *recognizer.Service, dl *downloader.Service, med *media.Service) *Service {
+	return &Service{
+		db:         database,
+		recognizer: rec,
+		downloader: dl,
+		media:      med,
+	}
+}
+
+// SearchToSubscribe queries TMDB candidates and annotates whether each item already exists in Emby/Jellyfin or subscriptions.
+func (s *Service) SearchToSubscribe(ctx context.Context, query, mediaType string) ([]SearchCandidate, error) {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return []SearchCandidate{}, nil
+	}
+	if s.recognizer == nil {
+		return nil, errors.New("识别服务未初始化")
+	}
+	tmdbKey, proxyURL := s.recognizer.LoadTMDBAndProxy(ctx)
+	if strings.TrimSpace(tmdbKey) == "" {
+		return nil, errors.New("请先在系统设置中配置 TMDB API Key")
+	}
+
+	var cands []recognizer.TMDBCandidate
+	var err error
+	switch strings.ToLower(strings.TrimSpace(mediaType)) {
+	case "movie":
+		cands, err = s.recognizer.TMDB().SearchMovies(ctx, tmdbKey, proxyURL, query, "")
+	case "tv":
+		cands, err = s.recognizer.TMDB().SearchTV(ctx, tmdbKey, proxyURL, query, "")
+	default:
+		cands, err = s.recognizer.TMDB().SearchMulti(ctx, tmdbKey, proxyURL, query)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	subs, _ := s.ListSubscriptions(ctx, "")
+	subByTMDB := make(map[string]bool)
+	for _, sub := range subs {
+		if sub.TMDBID > 0 && sub.State != "completed" {
+			subByTMDB[fmt.Sprintf("%s:%d", sub.MediaType, sub.TMDBID)] = true
+		}
+	}
+
+	limit := len(cands)
+	if limit > 12 {
+		limit = 12
+	}
+	out := make([]SearchCandidate, limit)
+	var wg sync.WaitGroup
+	for i := 0; i < limit; i++ {
+		c := cands[i]
+		mt := "tv"
+		if c.Type == recognizer.MediaTypeMovie {
+			mt = "movie"
+		}
+		sc := SearchCandidate{
+			ID:            c.ID,
+			MediaType:     mt,
+			Title:         c.Title,
+			OriginalTitle: c.OriginalTitle,
+			Year:          c.Year,
+			Overview:      c.Overview,
+			Subscribed:    subByTMDB[fmt.Sprintf("%s:%d", mt, c.ID)],
+		}
+		out[i] = sc
+		wg.Add(1)
+		go func(idx int, cand recognizer.TMDBCandidate, mType string) {
+			defer wg.Done()
+			if detail, derr := s.recognizer.TMDB().GetDetail(ctx, tmdbKey, proxyURL, cand.Type, cand.ID); derr == nil && detail != nil {
+				if detail.PosterPath != "" {
+					out[idx].PosterURL = "/api/media/tmdb-image?path=" + url.QueryEscape(detail.PosterPath)
+				}
+				if out[idx].Overview == "" {
+					out[idx].Overview = detail.Overview
+				}
+			}
+			if s.media != nil {
+				if mType == "movie" {
+					chk := s.media.CheckMovie(ctx, cand.ID, cand.Title, cand.Year)
+					out[idx].InLibrary = chk.Found
+					out[idx].LibraryPlayURL = chk.PlayURL
+				} else {
+					chk := s.media.CheckSeriesSeason(ctx, cand.ID, cand.Title, cand.Year, 1)
+					out[idx].InLibrary = chk.Found
+					out[idx].LibraryPlayURL = chk.PlayURL
+				}
+			}
+		}(i, c, mt)
+	}
+	wg.Wait()
+	return out, nil
+}
+
+// ListSubscriptions returns movie and/or TV subscriptions ordered newest first.
+func (s *Service) ListSubscriptions(ctx context.Context, mediaType string) ([]MediaSubscription, error) {
+	query := `
+		SELECT id, media_type, name, year, tmdb_id, season, poster_url, overview, keyword,
+		       include_rule, exclude_rule, min_size_mb, max_size_mb, total_episodes,
+		       lack_episodes_json, downloaded_episodes_json, save_path, category, tags,
+		       over_edition, state, note, last_check_at, created_at, updated_at
+		FROM media_subscriptions`
+	var args []any
+	if mt := strings.TrimSpace(mediaType); mt == "movie" || mt == "tv" {
+		query += ` WHERE media_type = ?`
+		args = append(args, mt)
+	}
+	query += ` ORDER BY id DESC`
+
+	rows, err := s.db.SQL().QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := []MediaSubscription{}
+	for rows.Next() {
+		sub, err := scanMediaSub(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sub)
+	}
+	return out, rows.Err()
+}
+
+// GetSubscription loads one subscription by ID.
+func (s *Service) GetSubscription(ctx context.Context, id int64) (MediaSubscription, error) {
+	row := s.db.SQL().QueryRowContext(ctx, `
+		SELECT id, media_type, name, year, tmdb_id, season, poster_url, overview, keyword,
+		       include_rule, exclude_rule, min_size_mb, max_size_mb, total_episodes,
+		       lack_episodes_json, downloaded_episodes_json, save_path, category, tags,
+		       over_edition, state, note, last_check_at, created_at, updated_at
+		FROM media_subscriptions WHERE id = ?`, id)
+	return scanMediaSub(row)
+}
+
+// CreateSubscription creates a Movie or TV subscription with optional TMDB metadata resolution and duplicate guard.
+func (s *Service) CreateSubscription(ctx context.Context, input MediaSubscription) (MediaSubscription, error) {
+	mt := strings.ToLower(strings.TrimSpace(input.MediaType))
+	if mt != "movie" {
+		mt = "tv"
+	}
+	input.MediaType = mt
+	input.Name = strings.TrimSpace(input.Name)
+	if input.Name == "" && input.TMDBID <= 0 {
+		return MediaSubscription{}, errors.New("请填写影视名称或选择 TMDB 条目")
+	}
+	if mt == "tv" && input.Season <= 0 {
+		input.Season = 1
+	}
+	if mt == "movie" {
+		input.Season = 0
+	}
+
+	// Enrich from TMDB if recognizer is configured.
+	if s.recognizer != nil {
+		tmdbKey, proxyURL := s.recognizer.LoadTMDBAndProxy(ctx)
+		if tmdbKey != "" {
+			rmt := recognizer.MediaTypeTV
+			if mt == "movie" {
+				rmt = recognizer.MediaTypeMovie
+			}
+			var info *recognizer.TMDBInfo
+			if input.TMDBID > 0 {
+				info, _ = s.recognizer.TMDB().GetDetail(ctx, tmdbKey, proxyURL, rmt, input.TMDBID)
+			} else if input.Name != "" {
+				q := strings.TrimSpace(input.Name + " " + input.Year)
+				res := s.recognizer.Recognize(ctx, q, 0, rmt)
+				info = res.TMDB
+			}
+			if info != nil {
+				input.TMDBID = info.ID
+				if info.Title != "" {
+					input.Name = info.Title
+				}
+				if info.Year != "" {
+					input.Year = info.Year
+				}
+				if info.Overview != "" && input.Overview == "" {
+					input.Overview = info.Overview
+				}
+				if info.PosterPath != "" && input.PosterURL == "" {
+					input.PosterURL = "/api/media/tmdb-image?path=" + url.QueryEscape(info.PosterPath)
+				}
+				if mt == "tv" && input.TotalEpisodes <= 0 {
+					if detail, derr := s.recognizer.TMDB().GetSeasonDetail(ctx, tmdbKey, proxyURL, info.ID, input.Season); derr == nil && detail != nil {
+						input.TotalEpisodes = detail.TotalEpisodes
+						if detail.PosterPath != "" {
+							input.PosterURL = "/api/media/tmdb-image?path=" + url.QueryEscape(detail.PosterPath)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// Duplicate check against active/paused subscriptions.
+	existing, _ := s.ListSubscriptions(ctx, mt)
+	for _, ex := range existing {
+		if ex.State == "completed" {
+			continue
+		}
+		if input.TMDBID > 0 && ex.TMDBID == input.TMDBID && ex.Season == input.Season {
+			return MediaSubscription{}, fmt.Errorf("《%s》已在订阅列表中", ex.Name)
+		}
+		if input.TMDBID == 0 && strings.EqualFold(ex.Name, input.Name) && ex.Season == input.Season && ex.Year == input.Year {
+			return MediaSubscription{}, fmt.Errorf("《%s》已在订阅列表中", ex.Name)
+		}
+	}
+
+	if input.State == "" {
+		input.State = "active"
+	}
+	if input.LackEpisodes == nil {
+		input.LackEpisodes = []int{}
+	}
+	if input.DownloadedEpisodes == nil {
+		input.DownloadedEpisodes = []int{}
+	}
+	if mt == "tv" && input.TotalEpisodes > 0 && len(input.LackEpisodes) == 0 {
+		for ep := 1; ep <= input.TotalEpisodes; ep++ {
+			input.LackEpisodes = append(input.LackEpisodes, ep)
+		}
+	}
+
+	now := time.Now().Format(time.RFC3339)
+	input.CreatedAt = now
+	input.UpdatedAt = now
+
+	lackJSON, _ := json.Marshal(input.LackEpisodes)
+	dlJSON, _ := json.Marshal(input.DownloadedEpisodes)
+	res, err := s.db.SQL().ExecContext(ctx, `
+		INSERT INTO media_subscriptions (
+			media_type, name, year, tmdb_id, season, poster_url, overview, keyword,
+			include_rule, exclude_rule, min_size_mb, max_size_mb, total_episodes,
+			lack_episodes_json, downloaded_episodes_json, save_path, category, tags,
+			over_edition, state, note, last_check_at, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)`,
+		input.MediaType, input.Name, input.Year, input.TMDBID, input.Season, input.PosterURL, input.Overview,
+		strings.TrimSpace(input.Keyword), strings.TrimSpace(input.IncludeRule), strings.TrimSpace(input.ExcludeRule),
+		input.MinSizeMB, input.MaxSizeMB, input.TotalEpisodes, string(lackJSON), string(dlJSON),
+		strings.TrimSpace(input.SavePath), strings.TrimSpace(input.Category), strings.TrimSpace(input.Tags),
+		boolToInt(input.OverEdition), input.State, strings.TrimSpace(input.Note), input.CreatedAt, input.UpdatedAt,
+	)
+	if err != nil {
+		return MediaSubscription{}, err
+	}
+	id, _ := res.LastInsertId()
+	input.ID = id
+	// Immediately compute library existence & lack episodes once.
+	_, _ = s.CheckOneSubscription(ctx, id)
+	return s.GetSubscription(ctx, id)
+}
+
+// UpdateSubscription modifies subscription rules, state, season, or total episodes.
+func (s *Service) UpdateSubscription(ctx context.Context, id int64, patch MediaSubscription) (MediaSubscription, error) {
+	cur, err := s.GetSubscription(ctx, id)
+	if err != nil {
+		return MediaSubscription{}, err
+	}
+	if strings.TrimSpace(patch.Name) != "" {
+		cur.Name = strings.TrimSpace(patch.Name)
+	}
+	if patch.Season > 0 && cur.MediaType == "tv" {
+		cur.Season = patch.Season
+	}
+	if patch.TotalEpisodes >= 0 {
+		cur.TotalEpisodes = patch.TotalEpisodes
+	}
+	cur.Keyword = strings.TrimSpace(patch.Keyword)
+	cur.IncludeRule = strings.TrimSpace(patch.IncludeRule)
+	cur.ExcludeRule = strings.TrimSpace(patch.ExcludeRule)
+	cur.MinSizeMB = patch.MinSizeMB
+	cur.MaxSizeMB = patch.MaxSizeMB
+	cur.SavePath = strings.TrimSpace(patch.SavePath)
+	cur.Category = strings.TrimSpace(patch.Category)
+	cur.Tags = strings.TrimSpace(patch.Tags)
+	cur.OverEdition = patch.OverEdition
+	cur.Note = strings.TrimSpace(patch.Note)
+	if patch.State == "active" || patch.State == "paused" || patch.State == "completed" {
+		cur.State = patch.State
+	}
+	cur.UpdatedAt = time.Now().Format(time.RFC3339)
+	if err := s.saveMediaSub(ctx, cur); err != nil {
+		return MediaSubscription{}, err
+	}
+	return cur, nil
+}
+
+// DeleteSubscription removes a media subscription by ID.
+func (s *Service) DeleteSubscription(ctx context.Context, id int64) error {
+	_, err := s.db.SQL().ExecContext(ctx, `DELETE FROM media_subscriptions WHERE id = ?`, id)
+	return err
+}
+
+// CheckOneSubscription refreshes TMDB total episodes & Emby/Jellyfin library state for a subscription.
+func (s *Service) CheckOneSubscription(ctx context.Context, id int64) (MediaSubscription, error) {
+	sub, err := s.GetSubscription(ctx, id)
+	if err != nil {
+		return MediaSubscription{}, err
+	}
+
+	if sub.MediaType == "movie" {
+		if s.media != nil {
+			chk := s.media.CheckMovie(ctx, sub.TMDBID, sub.Name, sub.Year)
+			sub.MediaOnline = chk.Online
+			sub.InLibrary = chk.Found
+			sub.LibraryPlayURL = chk.PlayURL
+			if chk.Online && chk.Found && !sub.OverEdition && sub.State == "active" {
+				sub.State = "completed"
+			}
+		}
+		sub.LastCheckAt = time.Now().Format(time.RFC3339)
+		sub.UpdatedAt = sub.LastCheckAt
+		if err := s.saveMediaSub(ctx, sub); err != nil {
+			return MediaSubscription{}, err
+		}
+		return sub, nil
+	}
+
+	// TV subscription: refresh TMDB season detail + Emby episodes.
+	var airedEps []int
+	today := time.Now().Format("2006-01-02")
+	if sub.TMDBID > 0 && s.recognizer != nil {
+		tmdbKey, proxyURL := s.recognizer.LoadTMDBAndProxy(ctx)
+		if tmdbKey != "" {
+			if detail, derr := s.recognizer.TMDB().GetSeasonDetail(ctx, tmdbKey, proxyURL, sub.TMDBID, maxInt(sub.Season, 1)); derr == nil && detail != nil {
+				if detail.TotalEpisodes > 0 {
+					sub.TotalEpisodes = detail.TotalEpisodes
+				}
+				for _, ep := range detail.Episodes {
+					if ep.AirDate == "" || ep.AirDate <= today {
+						airedEps = append(airedEps, ep.EpisodeNumber)
+					}
+				}
+			}
+		}
+	}
+
+	libSet := make(map[int]bool)
+	if s.media != nil {
+		chk := s.media.CheckSeriesSeason(ctx, sub.TMDBID, sub.Name, sub.Year, maxInt(sub.Season, 1))
+		sub.MediaOnline = chk.Online
+		sub.InLibrary = chk.Found
+		sub.LibraryPlayURL = chk.PlayURL
+		sub.LibraryEpisodes = chk.Episodes
+		for _, ep := range chk.Episodes {
+			libSet[ep] = true
+		}
+	}
+
+	dlSet := make(map[int]bool)
+	for _, ep := range sub.DownloadedEpisodes {
+		dlSet[ep] = true
+	}
+
+	var candidates []int
+	if len(airedEps) > 0 {
+		candidates = airedEps
+	} else {
+		for ep := 1; ep <= sub.TotalEpisodes; ep++ {
+			candidates = append(candidates, ep)
+		}
+	}
+
+	lack := []int{}
+	for _, ep := range candidates {
+		if !libSet[ep] && !dlSet[ep] {
+			lack = append(lack, ep)
+		}
+	}
+	sub.LackEpisodes = lack
+	if sub.MediaOnline && sub.TotalEpisodes > 0 && len(airedEps) >= sub.TotalEpisodes && len(libSet) >= sub.TotalEpisodes && !sub.OverEdition && sub.State == "active" {
+		sub.State = "completed"
+	}
+	sub.LastCheckAt = time.Now().Format(time.RFC3339)
+	sub.UpdatedAt = sub.LastCheckAt
+	if err := s.saveMediaSub(ctx, sub); err != nil {
+		return MediaSubscription{}, err
+	}
+	return sub, nil
+}
+
+// GetMissingReport returns detailed episode-by-episode comparison for a TV subscription.
+func (s *Service) GetMissingReport(ctx context.Context, id int64) (MissingReport, error) {
+	sub, err := s.GetSubscription(ctx, id)
+	if err != nil {
+		return MissingReport{}, err
+	}
+	season := maxInt(sub.Season, 1)
+	report := MissingReport{
+		SubID:                  sub.ID,
+		TMDBID:                 sub.TMDBID,
+		Season:                 season,
+		TotalEpisodes:          sub.TotalEpisodes,
+		MissingEpisodes:        []int{},
+		LibraryMissingEpisodes: []int{},
+		Episodes:               []MissingEpisodeItem{},
+	}
+
+	var tmdbEps []recognizer.SeasonEpisodeInfo
+	if sub.TMDBID > 0 && s.recognizer != nil {
+		tmdbKey, proxyURL := s.recognizer.LoadTMDBAndProxy(ctx)
+		if tmdbKey != "" {
+			if detail, derr := s.recognizer.TMDB().GetSeasonDetail(ctx, tmdbKey, proxyURL, sub.TMDBID, season); derr == nil && detail != nil {
+				tmdbEps = detail.Episodes
+				if detail.TotalEpisodes > 0 {
+					report.TotalEpisodes = detail.TotalEpisodes
+				}
+			} else if derr != nil {
+				report.Warning = fmt.Sprintf("TMDB 剧集信息获取失败：%v", derr)
+			}
+		} else {
+			report.Warning = "尚未配置 TMDB API Key"
+		}
+	}
+
+	libSet := make(map[int]bool)
+	if s.media != nil {
+		chk := s.media.CheckSeriesSeason(ctx, sub.TMDBID, sub.Name, sub.Year, season)
+		report.MediaOnline = chk.Online
+		for _, ep := range chk.Episodes {
+			libSet[ep] = true
+		}
+	}
+	dlSet := make(map[int]bool)
+	for _, ep := range sub.DownloadedEpisodes {
+		dlSet[ep] = true
+	}
+
+	today := time.Now().Format("2006-01-02")
+	if len(tmdbEps) > 0 {
+		for _, tep := range tmdbEps {
+			aired := tep.AirDate == "" || tep.AirDate <= today
+			inLib := libSet[tep.EpisodeNumber]
+			dl := dlSet[tep.EpisodeNumber]
+			missing := aired && !inLib && !dl
+			if aired {
+				report.AiredEpisodes++
+				if !inLib {
+					report.LibraryMissingEpisodes = append(report.LibraryMissingEpisodes, tep.EpisodeNumber)
+				}
+			}
+			if dl {
+				report.DownloadedCount++
+			}
+			if inLib {
+				report.LibraryCount++
+			}
+			if missing {
+				report.MissingEpisodes = append(report.MissingEpisodes, tep.EpisodeNumber)
+			}
+			report.Episodes = append(report.Episodes, MissingEpisodeItem{
+				EpisodeNumber: tep.EpisodeNumber,
+				Name:          tep.Name,
+				AirDate:       tep.AirDate,
+				Aired:         aired,
+				Downloaded:    dl,
+				InLibrary:     inLib,
+				Missing:       missing,
+			})
+		}
+		return report, nil
+	}
+
+	maxSlot := report.TotalEpisodes
+	for ep := range libSet {
+		if ep > maxSlot {
+			maxSlot = ep
+		}
+	}
+	for ep := range dlSet {
+		if ep > maxSlot {
+			maxSlot = ep
+		}
+	}
+	if maxSlot > 200 {
+		maxSlot = 200
+	}
+	report.TotalEpisodes = maxSlot
+	report.AiredEpisodes = maxSlot
+	for ep := 1; ep <= maxSlot; ep++ {
+		inLib := libSet[ep]
+		dl := dlSet[ep]
+		missing := !inLib && !dl
+		if dl {
+			report.DownloadedCount++
+		}
+		if inLib {
+			report.LibraryCount++
+		}
+		if !inLib {
+			report.LibraryMissingEpisodes = append(report.LibraryMissingEpisodes, ep)
+		}
+		if missing {
+			report.MissingEpisodes = append(report.MissingEpisodes, ep)
+		}
+		report.Episodes = append(report.Episodes, MissingEpisodeItem{
+			EpisodeNumber: ep,
+			Name:          fmt.Sprintf("第 %d 集", ep),
+			Aired:         true,
+			Downloaded:    dl,
+			InLibrary:     inLib,
+			Missing:       missing,
+		})
+	}
+	return report, nil
+}
+
+// --- Custom RSS Tasks ---
+
+// ListRSSTasks lists all custom RSS tasks.
+func (s *Service) ListRSSTasks(ctx context.Context) ([]RSSTask, error) {
+	rows, err := s.db.SQL().QueryContext(ctx, `
+		SELECT id, name, rss_url, format, mode, recognize_enabled, include_rule, exclude_rule,
+		       min_size_mb, max_size_mb, interval_minutes, save_path, category, tags,
+		       use_proxy, enabled, last_run_at, last_status, created_at, updated_at
+		FROM rss_tasks ORDER BY id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := []RSSTask{}
+	for rows.Next() {
+		t, err := scanRSSTask(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// GetRSSTask loads a single custom RSS task by ID.
+func (s *Service) GetRSSTask(ctx context.Context, id int64) (RSSTask, error) {
+	row := s.db.SQL().QueryRowContext(ctx, `
+		SELECT id, name, rss_url, format, mode, recognize_enabled, include_rule, exclude_rule,
+		       min_size_mb, max_size_mb, interval_minutes, save_path, category, tags,
+		       use_proxy, enabled, last_run_at, last_status, created_at, updated_at
+		FROM rss_tasks WHERE id = ?`, id)
+	return scanRSSTask(row)
+}
+
+// SaveRSSTask creates or updates a custom RSS task (default interval = 120 min).
+func (s *Service) SaveRSSTask(ctx context.Context, input RSSTask) (RSSTask, error) {
+	input.Name = strings.TrimSpace(input.Name)
+	input.RSSURL = strings.TrimSpace(input.RSSURL)
+	if input.Name == "" || input.RSSURL == "" {
+		return RSSTask{}, errors.New("请填写任务名称与 RSS 地址")
+	}
+	if input.Format != "json" {
+		input.Format = "xml"
+	}
+	if input.Mode != "R" {
+		input.Mode = "D"
+	}
+	if input.IntervalMinutes <= 0 {
+		input.IntervalMinutes = defaultIntervalMins
+	}
+	now := time.Now().Format(time.RFC3339)
+
+	if input.ID > 0 {
+		_, err := s.db.SQL().ExecContext(ctx, `
+			UPDATE rss_tasks SET
+				name=?, rss_url=?, format=?, mode=?, recognize_enabled=?, include_rule=?, exclude_rule=?,
+				min_size_mb=?, max_size_mb=?, interval_minutes=?, save_path=?, category=?, tags=?,
+				use_proxy=?, enabled=?, updated_at=?
+			WHERE id = ?`,
+			input.Name, input.RSSURL, input.Format, input.Mode, boolToInt(input.RecognizeEnabled),
+			strings.TrimSpace(input.IncludeRule), strings.TrimSpace(input.ExcludeRule),
+			input.MinSizeMB, input.MaxSizeMB, input.IntervalMinutes,
+			strings.TrimSpace(input.SavePath), strings.TrimSpace(input.Category), strings.TrimSpace(input.Tags),
+			boolToInt(input.UseProxy), boolToInt(input.Enabled), now, input.ID,
+		)
+		if err != nil {
+			return RSSTask{}, err
+		}
+		return s.GetRSSTask(ctx, input.ID)
+	}
+
+	res, err := s.db.SQL().ExecContext(ctx, `
+		INSERT INTO rss_tasks (
+			name, rss_url, format, mode, recognize_enabled, include_rule, exclude_rule,
+			min_size_mb, max_size_mb, interval_minutes, save_path, category, tags,
+			use_proxy, enabled, last_run_at, last_status, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?)`,
+		input.Name, input.RSSURL, input.Format, input.Mode, boolToInt(input.RecognizeEnabled),
+		strings.TrimSpace(input.IncludeRule), strings.TrimSpace(input.ExcludeRule),
+		input.MinSizeMB, input.MaxSizeMB, input.IntervalMinutes,
+		strings.TrimSpace(input.SavePath), strings.TrimSpace(input.Category), strings.TrimSpace(input.Tags),
+		boolToInt(input.UseProxy), boolToInt(input.Enabled), now, now,
+	)
+	if err != nil {
+		return RSSTask{}, err
+	}
+	id, _ := res.LastInsertId()
+	return s.GetRSSTask(ctx, id)
+}
+
+// DeleteRSSTask deletes a custom RSS task by ID.
+func (s *Service) DeleteRSSTask(ctx context.Context, id int64) error {
+	_, err := s.db.SQL().ExecContext(ctx, `DELETE FROM rss_tasks WHERE id = ?`, id)
+	return err
+}
+
+// PreviewRSSTask fetches a custom RSS task feed and previews rule/library matching without downloading.
+func (s *Service) PreviewRSSTask(ctx context.Context, task RSSTask) ([]RSSPreviewItem, error) {
+	items, err := s.fetchTaskItems(ctx, task)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]RSSPreviewItem, 0, len(items))
+	for _, it := range items {
+		prev := RSSPreviewItem{
+			Title:     it.Title,
+			Enclosure: it.Enclosure,
+			Link:      it.Link,
+			SizeBytes: it.SizeBytes,
+			Processed: s.isEnclosureProcessed(ctx, it.Enclosure),
+		}
+		ok, reason := rss.MatchRule(it.Title, it.SizeBytes, task.IncludeRule, task.ExcludeRule, task.MinSizeMB, task.MaxSizeMB)
+		prev.FilterMatch = ok
+		prev.FilterReason = reason
+
+		if task.RecognizeEnabled && s.recognizer != nil {
+			res := s.recognizer.Recognize(ctx, it.Title, 0, "")
+			if res.TMDB != nil {
+				prev.TMDBID = res.TMDB.ID
+				prev.MatchedTitle = res.TMDB.Title
+				if res.TMDB.Type == recognizer.MediaTypeMovie {
+					prev.MediaType = "movie"
+				} else {
+					prev.MediaType = "tv"
+				}
+			} else if res.Parsed.Title != "" {
+				prev.MatchedTitle = res.Parsed.Title
+				prev.MediaType = string(res.Parsed.Type)
+			}
+			prev.Season = res.Parsed.SeasonNumber()
+			if len(res.Parsed.Episodes) > 0 {
+				prev.Episode = res.Parsed.Episodes[0]
+			}
+		}
+		out = append(out, prev)
+	}
+	return out, nil
+}
+
+// RunRSSTask executes one custom RSS task: recognizes items, avoids already-in-library media, and pushes to downloader.
+func (s *Service) RunRSSTask(ctx context.Context, id int64) (pushed int, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	task, err := s.GetRSSTask(ctx, id)
+	if err != nil {
+		return 0, err
+	}
+	items, err := s.fetchTaskItems(ctx, task)
+	if err != nil {
+		s.updateTaskStatus(ctx, task.ID, "抓取失败："+err.Error())
+		return 0, err
+	}
+
+	activeSubs, _ := s.ListSubscriptions(ctx, "")
+	for _, it := range items {
+		if strings.TrimSpace(it.Enclosure) == "" || s.isEnclosureProcessed(ctx, it.Enclosure) {
+			continue
+		}
+		ok, _ := rss.MatchRule(it.Title, it.SizeBytes, task.IncludeRule, task.ExcludeRule, task.MinSizeMB, task.MaxSizeMB)
+		if !ok {
+			continue
+		}
+
+		var mtype string
+		var tmdbID, season, episode int
+		var matchedSub *MediaSubscription
+
+		if task.RecognizeEnabled && s.recognizer != nil {
+			res := s.recognizer.Recognize(ctx, it.Title, 0, "")
+			if res.TMDB != nil {
+				tmdbID = res.TMDB.ID
+				if res.TMDB.Type == recognizer.MediaTypeMovie {
+					mtype = "movie"
+				} else {
+					mtype = "tv"
+				}
+			} else {
+				mtype = string(res.Parsed.Type)
+			}
+			season = res.Parsed.SeasonNumber()
+			if len(res.Parsed.Episodes) > 0 {
+				episode = res.Parsed.Episodes[0]
+			}
+			matchedSub = matchActiveSubscription(activeSubs, tmdbID, res.Parsed.Title, mtype, season)
+
+			// If Mode=="R" (subscribe-match), skip items not matching any active subscription.
+			if task.Mode == "R" && matchedSub == nil {
+				continue
+			}
+
+			dispTitle := res.Parsed.Title
+			dispYear := res.Parsed.Year
+			if res.TMDB != nil {
+				dispTitle = firstNonEmpty(res.TMDB.Title, dispTitle)
+				dispYear = firstNonEmpty(res.TMDB.Year, dispYear)
+			}
+			// Skip items already in Emby/Jellyfin unless subscription enables OverEdition.
+			allowOver := matchedSub != nil && matchedSub.OverEdition
+			if s.media != nil && !allowOver {
+				if mtype == "movie" && s.media.CheckMovie(ctx, tmdbID, dispTitle, dispYear).Found {
+					continue
+				}
+				if mtype != "movie" && episode > 0 {
+					chk := s.media.CheckSeriesSeason(ctx, tmdbID, dispTitle, dispYear, season)
+					if chk.Found && containsInt(chk.Episodes, episode) {
+						continue
+					}
+				}
+			}
+		} else if task.Mode == "R" {
+			continue
+		}
+
+		if s.downloader == nil {
+			continue
+		}
+		savePath, category, tags := task.SavePath, task.Category, task.Tags
+		if matchedSub != nil {
+			if matchedSub.SavePath != "" {
+				savePath = matchedSub.SavePath
+			}
+			if matchedSub.Category != "" {
+				category = matchedSub.Category
+			}
+			if matchedSub.Tags != "" {
+				tags = matchedSub.Tags
+			}
+		}
+
+		if dlErr := s.downloader.AddWithDefaults(ctx, downloader.AddTorrentRequest{
+			URLs:     it.Enclosure,
+			SavePath: savePath,
+			Category: category,
+			Tags:     tags,
+		}); dlErr != nil {
+			s.updateTaskStatus(ctx, task.ID, fmt.Sprintf("推送部分失败：%v", dlErr))
+			var cdErr *downloader.CooldownError
+			if errors.As(dlErr, &cdErr) {
+				return pushed, dlErr
+			}
+			continue
+		}
+
+		pushed++
+		s.recordRSSHistory(ctx, task, it.Title, it.Enclosure, mtype, tmdbID, season, episode, it.SizeBytes)
+		if matchedSub != nil && matchedSub.MediaType == "tv" && episode > 0 && !containsInt(matchedSub.DownloadedEpisodes, episode) {
+			matchedSub.DownloadedEpisodes = append(matchedSub.DownloadedEpisodes, episode)
+			sort.Ints(matchedSub.DownloadedEpisodes)
+			matchedSub.LackEpisodes = removeInt(matchedSub.LackEpisodes, episode)
+			matchedSub.UpdatedAt = time.Now().Format(time.RFC3339)
+			_ = s.saveMediaSub(ctx, *matchedSub)
+		}
+		slog.Info("custom rss pushed torrent", "task", task.Name, "title", it.Title)
+	}
+
+	s.updateTaskStatus(ctx, task.ID, fmt.Sprintf("检查完成（共 %d 条，新推送 %d 条）", len(items), pushed))
+	return pushed, nil
+}
+
+// ListRSSHistory returns recent custom RSS push history records.
+func (s *Service) ListRSSHistory(ctx context.Context, limit int) ([]RSSHistoryItem, error) {
+	if limit <= 0 || limit > 300 {
+		limit = 100
+	}
+	rows, err := s.db.SQL().QueryContext(ctx, `
+		SELECT id, task_id, task_name, title, enclosure, media_type, tmdb_id, season, episode, size_bytes, status, created_at
+		FROM rss_history ORDER BY id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := []RSSHistoryItem{}
+	for rows.Next() {
+		var h RSSHistoryItem
+		if err := rows.Scan(&h.ID, &h.TaskID, &h.TaskName, &h.Title, &h.Enclosure, &h.MediaType, &h.TMDBID, &h.Season, &h.Episode, &h.SizeBytes, &h.Status, &h.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+// DeleteRSSHistory deletes one RSS history entry by ID.
+func (s *Service) DeleteRSSHistory(ctx context.Context, id int64) error {
+	_, err := s.db.SQL().ExecContext(ctx, `DELETE FROM rss_history WHERE id = ?`, id)
+	return err
+}
+
+// RunDueTasks runs custom RSS tasks whose interval has elapsed and refreshes active subscriptions.
+func (s *Service) RunDueTasks(ctx context.Context) int {
+	tasks, err := s.ListRSSTasks(ctx)
+	if err != nil {
+		return 0
+	}
+	now := time.Now()
+	ran := 0
+	for _, t := range tasks {
+		if ctx.Err() != nil {
+			break
+		}
+		if !t.Enabled {
+			continue
+		}
+		interval := t.IntervalMinutes
+		if interval <= 0 {
+			interval = defaultIntervalMins
+		}
+		if t.LastRunAt != "" {
+			if parsed, perr := time.Parse(time.RFC3339, t.LastRunAt); perr == nil {
+				if now.Sub(parsed) < time.Duration(interval)*time.Minute {
+					continue
+				}
+			}
+		}
+		ran++
+		_, _ = s.RunRSSTask(ctx, t.ID)
+	}
+	subs, err := s.ListSubscriptions(ctx, "")
+	if err == nil {
+		for _, sub := range subs {
+			if ctx.Err() != nil || sub.State != "active" {
+				continue
+			}
+			if sub.LastCheckAt != "" {
+				if parsed, perr := time.Parse(time.RFC3339, sub.LastCheckAt); perr == nil {
+					if now.Sub(parsed) < defaultIntervalMins*time.Minute {
+						continue
+					}
+				}
+			}
+			_, _ = s.CheckOneSubscription(ctx, sub.ID)
+		}
+	}
+	return ran
+}
+
+// StartScheduler runs periodic checks for custom RSS tasks and media subscriptions.
+func (s *Service) StartScheduler(ctx context.Context) {
+	go func() {
+		ticker := time.NewTicker(5 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				s.RunDueTasks(ctx)
+			}
+		}
+	}()
+}
+
+func (s *Service) fetchTaskItems(ctx context.Context, task RSSTask) ([]rss.Item, error) {
+	var proxyURL string
+	if task.UseProxy && s.recognizer != nil {
+		_, proxyURL = s.recognizer.LoadTMDBAndProxy(ctx)
+	}
+	if task.Format != "json" {
+		feed, err := rss.FetchXML(ctx, task.RSSURL, proxyURL)
+		if err != nil {
+			return nil, err
+		}
+		return feed.Items, nil
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSpace(task.RSSURL), nil)
+	if err != nil {
+		return nil, err
+	}
+	cli := rss.BuildHTTPClient(proxyURL, 20*time.Second, false)
+	resp, err := cli.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("JSON RSS 返回 HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return nil, err
+	}
+	var rawList []struct {
+		Title     string `json:"title"`
+		Name      string `json:"name"`
+		Enclosure string `json:"enclosure"`
+		URL       string `json:"url"`
+		Link      string `json:"link"`
+		Size      int64  `json:"size"`
+	}
+	if err := json.Unmarshal(body, &rawList); err != nil {
+		var wrapper struct {
+			Items []struct {
+				Title     string `json:"title"`
+				Name      string `json:"name"`
+				Enclosure string `json:"enclosure"`
+				URL       string `json:"url"`
+				Link      string `json:"link"`
+				Size      int64  `json:"size"`
+			} `json:"items"`
+		}
+		if err2 := json.Unmarshal(body, &wrapper); err2 != nil {
+			return nil, fmt.Errorf("解析 JSON RSS 失败：%w", err)
+		}
+		rawList = wrapper.Items
+	}
+	out := make([]rss.Item, 0, len(rawList))
+	for _, r := range rawList {
+		title := firstNonEmpty(r.Title, r.Name)
+		enc := firstNonEmpty(r.Enclosure, r.URL, r.Link)
+		if title == "" || enc == "" {
+			continue
+		}
+		out = append(out, rss.Item{
+			Title:     title,
+			Enclosure: enc,
+			Link:      r.Link,
+			SizeBytes: r.Size,
+		})
+	}
+	return out, nil
+}
+
+func (s *Service) isEnclosureProcessed(ctx context.Context, enc string) bool {
+	var count int
+	err := s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(1) FROM rss_history WHERE enclosure = ?`, enc).Scan(&count)
+	return err == nil && count > 0
+}
+
+func (s *Service) recordRSSHistory(ctx context.Context, task RSSTask, title, enc, mtype string, tmdbID, season, episode int, sizeBytes int64) {
+	_, _ = s.db.SQL().ExecContext(ctx, `
+		INSERT INTO rss_history (task_id, task_name, title, enclosure, media_type, tmdb_id, season, episode, size_bytes, status, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'downloaded', ?)`,
+		task.ID, task.Name, title, enc, mtype, tmdbID, season, episode, sizeBytes, time.Now().Format(time.RFC3339),
+	)
+}
+
+func (s *Service) updateTaskStatus(ctx context.Context, id int64, status string) {
+	now := time.Now().Format(time.RFC3339)
+	_, _ = s.db.SQL().ExecContext(ctx, `UPDATE rss_tasks SET last_run_at = ?, last_status = ?, updated_at = ? WHERE id = ?`, now, status, now, id)
+}
+
+func (s *Service) saveMediaSub(ctx context.Context, sub MediaSubscription) error {
+	if sub.LackEpisodes == nil {
+		sub.LackEpisodes = []int{}
+	}
+	if sub.DownloadedEpisodes == nil {
+		sub.DownloadedEpisodes = []int{}
+	}
+	lackJSON, _ := json.Marshal(sub.LackEpisodes)
+	dlJSON, _ := json.Marshal(sub.DownloadedEpisodes)
+	_, err := s.db.SQL().ExecContext(ctx, `
+		UPDATE media_subscriptions SET
+			name=?, year=?, tmdb_id=?, season=?, poster_url=?, overview=?, keyword=?,
+			include_rule=?, exclude_rule=?, min_size_mb=?, max_size_mb=?, total_episodes=?,
+			lack_episodes_json=?, downloaded_episodes_json=?, save_path=?, category=?, tags=?,
+			over_edition=?, state=?, note=?, last_check_at=?, updated_at=?
+		WHERE id = ?`,
+		sub.Name, sub.Year, sub.TMDBID, sub.Season, sub.PosterURL, sub.Overview, sub.Keyword,
+		sub.IncludeRule, sub.ExcludeRule, sub.MinSizeMB, sub.MaxSizeMB, sub.TotalEpisodes,
+		string(lackJSON), string(dlJSON), sub.SavePath, sub.Category, sub.Tags,
+		boolToInt(sub.OverEdition), sub.State, sub.Note, sub.LastCheckAt, sub.UpdatedAt, sub.ID,
+	)
+	return err
+}
+
+func matchActiveSubscription(subs []MediaSubscription, tmdbID int, parsedTitle, mediaType string, season int) *MediaSubscription {
+	for i := range subs {
+		sub := &subs[i]
+		if sub.State != "active" {
+			continue
+		}
+		if tmdbID > 0 && sub.TMDBID == tmdbID {
+			if sub.MediaType == "movie" || sub.Season == season || season == 0 {
+				return sub
+			}
+		}
+		if parsedTitle != "" && strings.EqualFold(sub.Name, parsedTitle) {
+			if sub.MediaType == mediaType && (sub.MediaType == "movie" || sub.Season == season || season == 0) {
+				return sub
+			}
+		}
+	}
+	return nil
+}
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanMediaSub(r rowScanner) (MediaSubscription, error) {
+	var sub MediaSubscription
+	var lackJSON, dlJSON string
+	var over int
+	if err := r.Scan(
+		&sub.ID, &sub.MediaType, &sub.Name, &sub.Year, &sub.TMDBID, &sub.Season,
+		&sub.PosterURL, &sub.Overview, &sub.Keyword, &sub.IncludeRule, &sub.ExcludeRule,
+		&sub.MinSizeMB, &sub.MaxSizeMB, &sub.TotalEpisodes, &lackJSON, &dlJSON,
+		&sub.SavePath, &sub.Category, &sub.Tags, &over, &sub.State, &sub.Note,
+		&sub.LastCheckAt, &sub.CreatedAt, &sub.UpdatedAt,
+	); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return MediaSubscription{}, errors.New("未找到该订阅条目")
+		}
+		return MediaSubscription{}, err
+	}
+	sub.OverEdition = over == 1
+	_ = json.Unmarshal([]byte(lackJSON), &sub.LackEpisodes)
+	_ = json.Unmarshal([]byte(dlJSON), &sub.DownloadedEpisodes)
+	if sub.LackEpisodes == nil {
+		sub.LackEpisodes = []int{}
+	}
+	if sub.DownloadedEpisodes == nil {
+		sub.DownloadedEpisodes = []int{}
+	}
+	return sub, nil
+}
+
+func scanRSSTask(r rowScanner) (RSSTask, error) {
+	var t RSSTask
+	var rec, proxy, enabled int
+	if err := r.Scan(
+		&t.ID, &t.Name, &t.RSSURL, &t.Format, &t.Mode, &rec, &t.IncludeRule, &t.ExcludeRule,
+		&t.MinSizeMB, &t.MaxSizeMB, &t.IntervalMinutes, &t.SavePath, &t.Category, &t.Tags,
+		&proxy, &enabled, &t.LastRunAt, &t.LastStatus, &t.CreatedAt, &t.UpdatedAt,
+	); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return RSSTask{}, errors.New("未找到该 RSS 任务")
+		}
+		return RSSTask{}, err
+	}
+	t.RecognizeEnabled = rec == 1
+	t.UseProxy = proxy == 1
+	t.Enabled = enabled == 1
+	return t, nil
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func boolToInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func containsInt(items []int, target int) bool {
+	for _, x := range items {
+		if x == target {
+			return true
+		}
+	}
+	return false
+}
+
+func removeInt(items []int, target int) []int {
+	out := make([]int, 0, len(items))
+	for _, x := range items {
+		if x != target {
+			out = append(out, x)
+		}
+	}
+	return out
+}

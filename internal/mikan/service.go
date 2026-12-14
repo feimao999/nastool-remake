@@ -1,0 +1,1345 @@
+package mikan
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/feimao999/nastool-remake/internal/db"
+	"github.com/feimao999/nastool-remake/internal/downloader"
+	"github.com/feimao999/nastool-remake/internal/media"
+	"github.com/feimao999/nastool-remake/internal/recognizer"
+	"github.com/feimao999/nastool-remake/internal/rss"
+)
+
+const (
+	configKeyDefaults   = "mikan.defaults"
+	defaultIntervalMins = 120
+	maxDownloadRetries  = 3
+	maxTMDBEpChecks     = 3
+)
+
+// Service manages Mikan subscriptions, RSS polling, TMDB matching, and missing-episode reports.
+type Service struct {
+	db         *db.DB
+	recognizer *recognizer.Service
+	downloader *downloader.Service
+	media      *media.Service
+	mu         sync.Mutex
+}
+
+// NewService constructs a Mikan chasing service.
+func NewService(database *db.DB, rec *recognizer.Service, dl *downloader.Service, med *media.Service) *Service {
+	return &Service{
+		db:         database,
+		recognizer: rec,
+		downloader: dl,
+		media:      med,
+	}
+}
+
+// GetDefaultSettings loads persisted Mikan defaults, initializing APIKey if empty.
+func (s *Service) GetDefaultSettings(ctx context.Context) (DefaultSettings, error) {
+	cfg := DefaultSettings{
+		MikanDomain:          "https://mikanani.me",
+		IntervalMinutes:      defaultIntervalMins,
+		AutoComplete:         true,
+		DefaultQuickIncludes: []string{},
+	}
+	found, err := s.db.GetConfig(ctx, configKeyDefaults, &cfg)
+	if err != nil {
+		return cfg, err
+	}
+	if cfg.IntervalMinutes <= 0 {
+		cfg.IntervalMinutes = defaultIntervalMins
+	}
+	if strings.TrimSpace(cfg.MikanDomain) == "" {
+		cfg.MikanDomain = "https://mikanani.me"
+	}
+	if cfg.DefaultQuickIncludes == nil {
+		cfg.DefaultQuickIncludes = []string{}
+	}
+	if !found || strings.TrimSpace(cfg.APIKey) == "" {
+		cfg.APIKey = randomHex(12)
+		_ = s.db.SetConfig(ctx, configKeyDefaults, cfg)
+	}
+	return cfg, nil
+}
+
+// SaveDefaultSettings persists global Mikan settings while preserving existing APIKey if blank.
+func (s *Service) SaveDefaultSettings(ctx context.Context, input DefaultSettings) (DefaultSettings, error) {
+	cur, err := s.GetDefaultSettings(ctx)
+	if err != nil {
+		return DefaultSettings{}, err
+	}
+	next := input
+	if strings.TrimSpace(next.MikanDomain) == "" {
+		next.MikanDomain = "https://mikanani.me"
+	}
+	if next.IntervalMinutes <= 0 {
+		next.IntervalMinutes = defaultIntervalMins
+	}
+	if strings.TrimSpace(next.APIKey) == "" {
+		next.APIKey = cur.APIKey
+	}
+	if next.DefaultQuickIncludes == nil {
+		next.DefaultQuickIncludes = []string{}
+	}
+	if err := s.db.SetConfig(ctx, configKeyDefaults, next); err != nil {
+		return DefaultSettings{}, err
+	}
+	return next, nil
+}
+
+// RegenerateAPIKey replaces the Mikan push API key and persists it.
+func (s *Service) RegenerateAPIKey(ctx context.Context) (DefaultSettings, error) {
+	cur, err := s.GetDefaultSettings(ctx)
+	if err != nil {
+		return DefaultSettings{}, err
+	}
+	cur.APIKey = randomHex(12)
+	if err := s.db.SetConfig(ctx, configKeyDefaults, cur); err != nil {
+		return DefaultSettings{}, err
+	}
+	return cur, nil
+}
+
+// VerifyAPIKey validates an incoming Tampermonkey API key in constant time.
+func (s *Service) VerifyAPIKey(ctx context.Context, provided string) bool {
+	provided = strings.TrimSpace(provided)
+	if provided == "" {
+		return false
+	}
+	cfg, err := s.GetDefaultSettings(ctx)
+	if err != nil || cfg.APIKey == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(provided), []byte(cfg.APIKey)) == 1
+}
+
+// ListSubscriptions lists all Mikan subscriptions ordered newest first.
+func (s *Service) ListSubscriptions(ctx context.Context) ([]Subscription, error) {
+	rows, err := s.db.SQL().QueryContext(ctx, `
+		SELECT id, bangumi_id, subgroup_id, name, raw_name, subgroup_name, rss_url, bangumi_url,
+		       tmdb_id, year, season, poster_url, backdrop_url, overview, air_weekday,
+		       total_episodes, manual_total_episodes, tmdb_ep_check_count, next_tmdb_ep_check_ts,
+		       auto_complete, disable_offset, offset_value, enabled, interval_minutes,
+		       quick_includes_json, custom_include, custom_exclude, save_path, category, tags,
+		       downloaded_enclosures_json, downloaded_episodes_json, episode_versions_json, failed_enclosures_json,
+		       download_count, last_check_at, last_error, created_at, updated_at
+		FROM mikan_subscriptions
+		ORDER BY created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := []Subscription{}
+	for rows.Next() {
+		sub, err := scanSubscription(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sub)
+	}
+	return out, rows.Err()
+}
+
+// GetSubscription loads a single Mikan subscription by ID.
+func (s *Service) GetSubscription(ctx context.Context, id string) (Subscription, error) {
+	row := s.db.SQL().QueryRowContext(ctx, `
+		SELECT id, bangumi_id, subgroup_id, name, raw_name, subgroup_name, rss_url, bangumi_url,
+		       tmdb_id, year, season, poster_url, backdrop_url, overview, air_weekday,
+		       total_episodes, manual_total_episodes, tmdb_ep_check_count, next_tmdb_ep_check_ts,
+		       auto_complete, disable_offset, offset_value, enabled, interval_minutes,
+		       quick_includes_json, custom_include, custom_exclude, save_path, category, tags,
+		       downloaded_enclosures_json, downloaded_episodes_json, episode_versions_json, failed_enclosures_json,
+		       download_count, last_check_at, last_error, created_at, updated_at
+		FROM mikan_subscriptions
+		WHERE id = ?`, strings.TrimSpace(id))
+	return scanSubscription(row)
+}
+
+// CreateOrPush creates a new Mikan subscription (or detects duplicates from RSS/bangumi+subgroup).
+func (s *Service) CreateOrPush(ctx context.Context, input Subscription) (sub Subscription, duplicate bool, err error) {
+	defaults, err := s.GetDefaultSettings(ctx)
+	if err != nil {
+		return Subscription{}, false, err
+	}
+
+	rssURL := strings.TrimSpace(input.RSSURL)
+	if rssURL == "" {
+		return Subscription{}, false, errors.New("请提供有效的 Mikan RSS 地址")
+	}
+
+	bID, gID := ParseMikanIDs(rssURL)
+	if strings.TrimSpace(input.BangumiID) == "" {
+		input.BangumiID = bID
+	}
+	if strings.TrimSpace(input.SubgroupID) == "" {
+		input.SubgroupID = gID
+	}
+
+	existingList, err := s.ListSubscriptions(ctx)
+	if err == nil {
+		for _, ex := range existingList {
+			if strings.EqualFold(ex.RSSURL, rssURL) ||
+				(input.BangumiID != "" && ex.BangumiID == input.BangumiID && ex.SubgroupID == input.SubgroupID) {
+				return ex, true, nil
+			}
+		}
+	}
+
+	now := time.Now().Format(time.RFC3339)
+	sub = input
+	if strings.TrimSpace(sub.ID) == "" {
+		sub.ID = "mk_" + randomHex(6)
+	}
+	if strings.TrimSpace(sub.RawName) == "" {
+		sub.RawName = strings.TrimSpace(sub.Name)
+	}
+	if strings.TrimSpace(sub.Name) == "" {
+		sub.Name = "未命名番剧"
+	}
+	if sub.Season <= 0 {
+		sub.Season = 1
+	}
+	if sub.IntervalMinutes <= 0 {
+		sub.IntervalMinutes = defaults.IntervalMinutes
+	}
+	if !input.AutoComplete && input.ID == "" {
+		sub.AutoComplete = defaults.AutoComplete
+	}
+	if len(sub.QuickIncludes) == 0 && len(defaults.DefaultQuickIncludes) > 0 {
+		sub.QuickIncludes = append([]string(nil), defaults.DefaultQuickIncludes...)
+	}
+	if sub.CustomInclude == "" {
+		sub.CustomInclude = defaults.DefaultCustomInclude
+	}
+	if sub.CustomExclude == "" {
+		sub.CustomExclude = defaults.DefaultCustomExclude
+	}
+	if sub.AirWeekday < 0 || sub.AirWeekday > 6 {
+		sub.AirWeekday = -1
+	}
+	normalizeCollections(&sub)
+	sub.Enabled = true
+	sub.CreatedAt = now
+	sub.UpdatedAt = now
+
+	// Best-effort sample RSS hint + TMDB enrichment without failing creation if remote is unreachable.
+	s.enrichInitialMetadata(ctx, &sub, defaults)
+
+	if err := s.insertSubscription(ctx, sub); err != nil {
+		return Subscription{}, false, err
+	}
+	return sub, false, nil
+}
+
+// PushFromUserscript converts a Tampermonkey payload into CreateOrPush.
+func (s *Service) PushFromUserscript(ctx context.Context, payload UserscriptPayload) (Subscription, bool, error) {
+	return s.CreateOrPush(ctx, Subscription{
+		RSSURL:       payload.RSSURL,
+		BangumiID:    payload.BangumiID,
+		SubgroupID:   payload.SubgroupID,
+		Name:         payload.Name,
+		SubgroupName: payload.SubgroupName,
+		PosterURL:    payload.PosterURL,
+		BangumiURL:   payload.BangumiURL,
+		AutoComplete: true,
+		Enabled:      true,
+	})
+}
+
+// UpdateSubscription persists editable settings on a Mikan subscription.
+func (s *Service) UpdateSubscription(ctx context.Context, id string, patch Subscription) (Subscription, error) {
+	cur, err := s.GetSubscription(ctx, id)
+	if err != nil {
+		return Subscription{}, err
+	}
+	if strings.TrimSpace(patch.Name) != "" {
+		cur.Name = strings.TrimSpace(patch.Name)
+	}
+	if strings.TrimSpace(patch.RSSURL) != "" {
+		cur.RSSURL = strings.TrimSpace(patch.RSSURL)
+		bID, gID := ParseMikanIDs(cur.RSSURL)
+		if bID != "" {
+			cur.BangumiID = bID
+		}
+		if gID != "" {
+			cur.SubgroupID = gID
+		}
+	}
+	if patch.Season > 0 {
+		cur.Season = patch.Season
+	}
+	if patch.TMDBID >= 0 && patch.TMDBID != cur.TMDBID && patch.TMDBID > 0 {
+		cur.TMDBID = patch.TMDBID
+	}
+	if patch.TotalEpisodes >= 0 {
+		if patch.TotalEpisodes != cur.TotalEpisodes {
+			cur.TotalEpisodes = patch.TotalEpisodes
+			cur.ManualTotalEpisodes = patch.ManualTotalEpisodes || patch.TotalEpisodes > 0
+		}
+	}
+	if patch.AirWeekday >= -1 && patch.AirWeekday <= 6 {
+		cur.AirWeekday = patch.AirWeekday
+	}
+	cur.Enabled = patch.Enabled
+	cur.AutoComplete = patch.AutoComplete
+	cur.DisableOffset = patch.DisableOffset
+	cur.OffsetValue = patch.OffsetValue
+	if patch.IntervalMinutes > 0 {
+		cur.IntervalMinutes = patch.IntervalMinutes
+	}
+	if patch.QuickIncludes != nil {
+		cur.QuickIncludes = patch.QuickIncludes
+	}
+	cur.CustomInclude = strings.TrimSpace(patch.CustomInclude)
+	cur.CustomExclude = strings.TrimSpace(patch.CustomExclude)
+	cur.SavePath = strings.TrimSpace(patch.SavePath)
+	cur.Category = strings.TrimSpace(patch.Category)
+	cur.Tags = strings.TrimSpace(patch.Tags)
+	if patch.SubgroupName != "" {
+		cur.SubgroupName = strings.TrimSpace(patch.SubgroupName)
+	}
+	cur.UpdatedAt = time.Now().Format(time.RFC3339)
+
+	if err := s.saveSubscription(ctx, cur); err != nil {
+		return Subscription{}, err
+	}
+	return cur, nil
+}
+
+// DeleteSubscription removes a Mikan subscription by ID.
+func (s *Service) DeleteSubscription(ctx context.Context, id string) error {
+	_, err := s.db.SQL().ExecContext(ctx, `DELETE FROM mikan_subscriptions WHERE id = ?`, strings.TrimSpace(id))
+	return err
+}
+
+// BatchAction runs enable/disable/delete/check on a batch of subscription IDs.
+func (s *Service) BatchAction(ctx context.Context, ids []string, action string) (int, error) {
+	affected := 0
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		switch action {
+		case "enable":
+			if _, err := s.db.SQL().ExecContext(ctx, `UPDATE mikan_subscriptions SET enabled = 1, updated_at = ? WHERE id = ?`, time.Now().Format(time.RFC3339), id); err == nil {
+				affected++
+			}
+		case "disable":
+			if _, err := s.db.SQL().ExecContext(ctx, `UPDATE mikan_subscriptions SET enabled = 0, updated_at = ? WHERE id = ?`, time.Now().Format(time.RFC3339), id); err == nil {
+				affected++
+			}
+		case "delete":
+			if err := s.DeleteSubscription(ctx, id); err == nil {
+				affected++
+			}
+		case "check":
+			if _, err := s.CheckOne(ctx, id); err == nil {
+				affected++
+			}
+		default:
+			return affected, fmt.Errorf("不支持的批量操作：%s", action)
+		}
+	}
+	return affected, nil
+}
+
+// RescrapeTMDB refreshes a subscription's TMDB metadata, episode count, poster, and air weekday.
+func (s *Service) RescrapeTMDB(ctx context.Context, id string, tmdbID, season int) (Subscription, error) {
+	sub, err := s.GetSubscription(ctx, id)
+	if err != nil {
+		return Subscription{}, err
+	}
+	if s.recognizer == nil {
+		return Subscription{}, errors.New("识别服务未初始化")
+	}
+	tmdbKey, proxyURL := s.recognizer.LoadTMDBAndProxy(ctx)
+	if strings.TrimSpace(tmdbKey) == "" {
+		return Subscription{}, errors.New("请先在系统设置中配置 TMDB API Key")
+	}
+	if season <= 0 {
+		season = sub.Season
+		if season <= 0 {
+			season = 1
+		}
+	}
+
+	var info *recognizer.TMDBInfo
+	if tmdbID > 0 {
+		info, err = s.recognizer.TMDB().GetDetail(ctx, tmdbKey, proxyURL, recognizer.MediaTypeTV, tmdbID)
+		if err != nil {
+			return Subscription{}, err
+		}
+	} else {
+		query := firstNonEmpty(sub.Name, sub.RawName)
+		res := s.recognizer.Recognize(ctx, query, 0, recognizer.MediaTypeTV)
+		if res.TMDB == nil {
+			return Subscription{}, fmt.Errorf("未在 TMDB 找到匹配番剧：%s", query)
+		}
+		info = res.TMDB
+	}
+
+	sub.TMDBID = info.ID
+	if info.Title != "" {
+		sub.Name = info.Title
+	}
+	if info.Year != "" {
+		sub.Year = info.Year
+	}
+	sub.Season = season
+	if info.Overview != "" {
+		sub.Overview = info.Overview
+	}
+	if info.PosterPath != "" {
+		sub.PosterURL = tmdbPosterProxyURL(info.PosterPath)
+	}
+	if info.BackdropPath != "" {
+		sub.BackdropURL = tmdbPosterProxyURL(info.BackdropPath)
+	}
+
+	if detail, derr := s.recognizer.TMDB().GetSeasonDetail(ctx, tmdbKey, proxyURL, info.ID, season); derr == nil && detail != nil {
+		if detail.PosterPath != "" {
+			sub.PosterURL = tmdbPosterProxyURL(detail.PosterPath)
+		}
+		if !sub.ManualTotalEpisodes && detail.TotalEpisodes > 0 {
+			sub.TotalEpisodes = detail.TotalEpisodes
+		}
+		if wd := parseWeekday(detail.AirDate); wd >= 0 {
+			sub.AirWeekday = wd
+		} else if wd := parseWeekday(info.ReleaseDate); wd >= 0 {
+			sub.AirWeekday = wd
+		}
+	} else if wd := parseWeekday(info.ReleaseDate); wd >= 0 {
+		sub.AirWeekday = wd
+	}
+
+	sub.TMDBEpCheckCount++
+	sub.NextTMDBEpCheckTS = time.Now().Add(6 * time.Hour).Unix()
+	sub.UpdatedAt = time.Now().Format(time.RFC3339)
+
+	if err := s.saveSubscription(ctx, sub); err != nil {
+		return Subscription{}, err
+	}
+	return sub, nil
+}
+
+// FetchRSSPreview fetches Mikan RSS items and evaluates matching/downloaded/offset status without pushing downloads.
+func (s *Service) FetchRSSPreview(ctx context.Context, subID string, override *Subscription) ([]RSSPreviewItem, error) {
+	var sub Subscription
+	var err error
+	if strings.TrimSpace(subID) != "" {
+		sub, err = s.GetSubscription(ctx, subID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if override != nil {
+		if override.RSSURL != "" {
+			sub.RSSURL = override.RSSURL
+		}
+		if override.QuickIncludes != nil {
+			sub.QuickIncludes = override.QuickIncludes
+		}
+		if override.CustomInclude != "" || sub.ID == "" {
+			sub.CustomInclude = override.CustomInclude
+		}
+		if override.CustomExclude != "" || sub.ID == "" {
+			sub.CustomExclude = override.CustomExclude
+		}
+		if override.Season > 0 {
+			sub.Season = override.Season
+		}
+		sub.OffsetValue = override.OffsetValue
+		sub.DisableOffset = override.DisableOffset
+	}
+	if sub.Season <= 0 {
+		sub.Season = 1
+	}
+
+	defaults, _ := s.GetDefaultSettings(ctx)
+	proxyURL := s.effectiveProxy(ctx, defaults)
+	targetURL := ResolveRSSURL(sub.RSSURL, defaults.MikanDomain)
+	feed, err := rss.FetchXML(ctx, targetURL, proxyURL)
+	if err != nil {
+		return nil, err
+	}
+
+	dlEnc := toSet(sub.DownloadedEnclosures)
+	dlEps := toSet(sub.DownloadedEpisodes)
+
+	out := make([]RSSPreviewItem, 0, len(feed.Items))
+	for _, it := range feed.Items {
+		recap := IsRecapEpisode(it.Title)
+		sea, ep := ExtractEpisode(it.Title, sub.Season)
+		rawKey := FormatEpisodeKey(sea, ep)
+		adjSea, adjEp := ApplyOffset(sea, ep, sub.OffsetValue, sub.DisableOffset)
+		epKey := FormatEpisodeKey(adjSea, adjEp)
+
+		matchOK, reason := MatchFilter(it.Title, sub.QuickIncludes, sub.CustomInclude, sub.CustomExclude)
+		if recap && matchOK {
+			matchOK = false
+			reason = "总集篇 / 半集自动跳过"
+		}
+		rev := ExtractRevisionVersion(it.Title)
+		downloaded := false
+		if _, ok := dlEnc[it.Enclosure]; ok {
+			downloaded = true
+		} else if epKey != "" {
+			if _, ok := dlEps[epKey]; ok {
+				prevVer := sub.EpisodeVersions[epKey]
+				if prevVer == 0 || prevVer >= rev {
+					downloaded = true
+				}
+			}
+		}
+		out = append(out, RSSPreviewItem{
+			Title:         it.Title,
+			Enclosure:     it.Enclosure,
+			Link:          it.Link,
+			PubDate:       it.PubDate,
+			SizeBytes:     it.SizeBytes,
+			RawEpisodeKey: rawKey,
+			EpisodeKey:    epKey,
+			Season:        adjSea,
+			Episode:       adjEp,
+			Revision:      rev,
+			IsRecap:       recap,
+			FilterMatch:   matchOK,
+			FilterReason:  reason,
+			Downloaded:    downloaded,
+			FailedCount:   sub.FailedEnclosures[it.Enclosure],
+		})
+	}
+	return out, nil
+}
+
+// CheckOne polls one subscription RSS feed, pushes qualifying episodes/revisions, and checks completion archival.
+func (s *Service) CheckOne(ctx context.Context, id string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	sub, err := s.GetSubscription(ctx, id)
+	if err != nil {
+		return 0, err
+	}
+	defaults, _ := s.GetDefaultSettings(ctx)
+	proxyURL := s.effectiveProxy(ctx, defaults)
+	targetURL := ResolveRSSURL(sub.RSSURL, defaults.MikanDomain)
+
+	feed, err := rss.FetchXML(ctx, targetURL, proxyURL)
+	if err != nil {
+		sub.LastCheckAt = time.Now().Format(time.RFC3339)
+		sub.LastError = err.Error()
+		_ = s.saveSubscription(ctx, sub)
+		return 0, err
+	}
+
+	// Best revision pass per episode key so an older v1 isn't picked when v2 is already present.
+	bestRevByEp := make(map[string]int)
+	type candidate struct {
+		item   rss.Item
+		epKey  string
+		rev    int
+	}
+	var candidates []candidate
+	for _, it := range feed.Items {
+		if IsRecapEpisode(it.Title) || strings.TrimSpace(it.Enclosure) == "" {
+			continue
+		}
+		ok, _ := MatchFilter(it.Title, sub.QuickIncludes, sub.CustomInclude, sub.CustomExclude)
+		if !ok {
+			continue
+		}
+		sea, ep := ExtractEpisode(it.Title, sub.Season)
+		adjSea, adjEp := ApplyOffset(sea, ep, sub.OffsetValue, sub.DisableOffset)
+		epKey := FormatEpisodeKey(adjSea, adjEp)
+		rev := ExtractRevisionVersion(it.Title)
+		if epKey != "" && rev > bestRevByEp[epKey] {
+			bestRevByEp[epKey] = rev
+		}
+		candidates = append(candidates, candidate{item: it, epKey: epKey, rev: rev})
+	}
+
+	dlEnc := toSet(sub.DownloadedEnclosures)
+	dlEps := toSet(sub.DownloadedEpisodes)
+	batchEps := make(map[string]struct{})
+	downloadedNow := 0
+
+	for _, c := range candidates {
+		if _, ok := dlEnc[c.item.Enclosure]; ok {
+			continue
+		}
+		if sub.FailedEnclosures[c.item.Enclosure] >= maxDownloadRetries {
+			continue
+		}
+		if c.epKey != "" {
+			if _, ok := batchEps[c.epKey]; ok {
+				continue
+			}
+			if prev := sub.EpisodeVersions[c.epKey]; prev >= c.rev && prev > 0 {
+				continue
+			}
+			if _, already := dlEps[c.epKey]; already && sub.EpisodeVersions[c.epKey] == 0 && c.rev <= 1 {
+				continue
+			}
+			if c.rev < bestRevByEp[c.epKey] {
+				continue
+			}
+		}
+
+		if s.downloader == nil {
+			continue
+		}
+		pushErr := s.downloader.AddWithDefaults(ctx, downloader.AddTorrentRequest{
+			URLs:     c.item.Enclosure,
+			SavePath: sub.SavePath,
+			Category: sub.Category,
+			Tags:     sub.Tags,
+		})
+		if pushErr != nil {
+			var cdErr *downloader.CooldownError
+			if errors.As(pushErr, &cdErr) {
+				// Downloader is offline/cooling down: do NOT consume retry budget; retry next cycle.
+				sub.LastCheckAt = time.Now().Format(time.RFC3339)
+				sub.LastError = pushErr.Error()
+				_ = s.saveSubscription(ctx, sub)
+				return downloadedNow, pushErr
+			}
+			sub.FailedEnclosures[c.item.Enclosure]++
+			sub.LastError = pushErr.Error()
+			continue
+		}
+
+		sub.DownloadedEnclosures = appendUniqueCap(sub.DownloadedEnclosures, c.item.Enclosure, 500)
+		dlEnc[c.item.Enclosure] = struct{}{}
+		delete(sub.FailedEnclosures, c.item.Enclosure)
+		if c.epKey != "" {
+			if _, exists := dlEps[c.epKey]; !exists {
+				sub.DownloadedEpisodes = append(sub.DownloadedEpisodes, c.epKey)
+				dlEps[c.epKey] = struct{}{}
+			}
+			if c.rev > sub.EpisodeVersions[c.epKey] {
+				sub.EpisodeVersions[c.epKey] = c.rev
+			}
+			batchEps[c.epKey] = struct{}{}
+		}
+		downloadedNow++
+		sub.DownloadCount++
+		slog.Info("mikan torrent pushed", "sub", sub.Name, "title", c.item.Title, "ep", c.epKey, "rev", c.rev)
+	}
+
+	sort.Strings(sub.DownloadedEpisodes)
+	sub.LastCheckAt = time.Now().Format(time.RFC3339)
+	sub.LastError = ""
+	sub.UpdatedAt = sub.LastCheckAt
+
+	if err := s.saveSubscription(ctx, sub); err != nil {
+		return downloadedNow, err
+	}
+
+	// Refresh TMDB total episodes periodically if not manual, then archive if finished.
+	s.maybeRefreshTotalEpisodes(ctx, &sub)
+	if s.shouldAutoComplete(sub, defaults) {
+		_ = s.archiveCompleted(ctx, sub)
+	}
+	return downloadedNow, nil
+}
+
+// DownloadSingleItem pushes a specific RSS item enclosure immediately and marks it downloaded.
+func (s *Service) DownloadSingleItem(ctx context.Context, id, enclosure, title string) error {
+	sub, err := s.GetSubscription(ctx, id)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(enclosure) == "" {
+		return errors.New("缺少种子链接")
+	}
+	if s.downloader == nil {
+		return errors.New("下载服务未初始化")
+	}
+	if err := s.downloader.AddWithDefaults(ctx, downloader.AddTorrentRequest{
+		URLs:     enclosure,
+		SavePath: sub.SavePath,
+		Category: sub.Category,
+		Tags:     sub.Tags,
+	}); err != nil {
+		return err
+	}
+
+	sea, ep := ExtractEpisode(title, sub.Season)
+	adjSea, adjEp := ApplyOffset(sea, ep, sub.OffsetValue, sub.DisableOffset)
+	epKey := FormatEpisodeKey(adjSea, adjEp)
+	rev := ExtractRevisionVersion(title)
+
+	sub.DownloadedEnclosures = appendUniqueCap(sub.DownloadedEnclosures, enclosure, 500)
+	delete(sub.FailedEnclosures, enclosure)
+	if epKey != "" {
+		if !containsStr(sub.DownloadedEpisodes, epKey) {
+			sub.DownloadedEpisodes = append(sub.DownloadedEpisodes, epKey)
+			sort.Strings(sub.DownloadedEpisodes)
+		}
+		if rev > sub.EpisodeVersions[epKey] {
+			sub.EpisodeVersions[epKey] = rev
+		}
+	}
+	sub.DownloadCount++
+	sub.UpdatedAt = time.Now().Format(time.RFC3339)
+	return s.saveSubscription(ctx, sub)
+}
+
+// MarkEpisodeState manually updates episode downloaded state or resets failed retries.
+func (s *Service) MarkEpisodeState(ctx context.Context, id, action, episodeKey, enclosure string) (Subscription, error) {
+	sub, err := s.GetSubscription(ctx, id)
+	if err != nil {
+		return Subscription{}, err
+	}
+	switch action {
+	case "mark_downloaded":
+		if episodeKey != "" && !containsStr(sub.DownloadedEpisodes, episodeKey) {
+			sub.DownloadedEpisodes = append(sub.DownloadedEpisodes, episodeKey)
+			sort.Strings(sub.DownloadedEpisodes)
+		}
+		if episodeKey != "" && sub.EpisodeVersions[episodeKey] < 1 {
+			sub.EpisodeVersions[episodeKey] = 1
+		}
+		if enclosure != "" {
+			sub.DownloadedEnclosures = appendUniqueCap(sub.DownloadedEnclosures, enclosure, 500)
+			delete(sub.FailedEnclosures, enclosure)
+		}
+	case "unmark_downloaded":
+		if episodeKey != "" {
+			sub.DownloadedEpisodes = removeStr(sub.DownloadedEpisodes, episodeKey)
+			delete(sub.EpisodeVersions, episodeKey)
+		}
+		if enclosure != "" {
+			sub.DownloadedEnclosures = removeStr(sub.DownloadedEnclosures, enclosure)
+		}
+	case "reset_failed":
+		if enclosure != "" {
+			delete(sub.FailedEnclosures, enclosure)
+		} else {
+			sub.FailedEnclosures = make(map[string]int)
+		}
+	default:
+		return Subscription{}, fmt.Errorf("不支持的操作：%s", action)
+	}
+	sub.UpdatedAt = time.Now().Format(time.RFC3339)
+	if err := s.saveSubscription(ctx, sub); err != nil {
+		return Subscription{}, err
+	}
+	return sub, nil
+}
+
+// CheckMissing compares TMDB season episodes vs Mikan downloaded episodes vs Emby/Jellyfin library episodes.
+func (s *Service) CheckMissing(ctx context.Context, id string) (MissingReport, error) {
+	sub, err := s.GetSubscription(ctx, id)
+	if err != nil {
+		return MissingReport{}, err
+	}
+	season := sub.Season
+	if season <= 0 {
+		season = 1
+	}
+
+	report := MissingReport{
+		SubID:                  sub.ID,
+		TMDBID:                 sub.TMDBID,
+		Season:                 season,
+		TotalEpisodes:          sub.TotalEpisodes,
+		MissingEpisodes:        []int{},
+		LibraryMissingEpisodes: []int{},
+		Episodes:               []EpisodeStatus{},
+	}
+
+	var tmdbEps []recognizer.SeasonEpisodeInfo
+	if sub.TMDBID > 0 && s.recognizer != nil {
+		tmdbKey, proxyURL := s.recognizer.LoadTMDBAndProxy(ctx)
+		if tmdbKey != "" {
+			if detail, derr := s.recognizer.TMDB().GetSeasonDetail(ctx, tmdbKey, proxyURL, sub.TMDBID, season); derr == nil && detail != nil {
+				tmdbEps = detail.Episodes
+				if detail.TotalEpisodes > 0 {
+					report.TotalEpisodes = detail.TotalEpisodes
+				}
+			} else if derr != nil {
+				report.Warning = fmt.Sprintf("拉取 TMDB 剧集列表失败：%v", derr)
+			}
+		} else {
+			report.Warning = "尚未配置 TMDB API Key，无法自动拉取分集日历"
+		}
+	} else if sub.TMDBID <= 0 {
+		report.Warning = "该番剧尚未绑定 TMDB ID，请点击「重新识别 TMDB」以启用逐集缺失检测"
+	}
+
+	libSet := make(map[int]bool)
+	if s.media != nil {
+		libCheck := s.media.CheckSeriesSeason(ctx, sub.TMDBID, sub.Name, sub.Year, season)
+		report.MediaOnline = libCheck.Online
+		report.LibraryPlayURL = libCheck.PlayURL
+		for _, ep := range libCheck.Episodes {
+			libSet[ep] = true
+		}
+	}
+
+	dlSet := make(map[int]bool)
+	for _, key := range sub.DownloadedEpisodes {
+		if sea, ep := parseCanonicalEpKey(key); ep > 0 && (sea == season || sea == 0) {
+			dlSet[ep] = true
+		}
+	}
+
+	today := time.Now().Format("2006-01-02")
+	if len(tmdbEps) > 0 {
+		for _, tep := range tmdbEps {
+			epNum := tep.EpisodeNumber
+			aired := tep.AirDate == "" || tep.AirDate <= today
+			inLib := libSet[epNum]
+			downloaded := dlSet[epNum]
+			missing := aired && !inLib && !downloaded
+			if aired {
+				report.AiredEpisodes++
+				if !inLib {
+					report.LibraryMissingEpisodes = append(report.LibraryMissingEpisodes, epNum)
+				}
+			}
+			if downloaded {
+				report.DownloadedCount++
+			}
+			if inLib {
+				report.LibraryCount++
+			}
+			if missing {
+				report.MissingEpisodes = append(report.MissingEpisodes, epNum)
+			}
+			report.Episodes = append(report.Episodes, EpisodeStatus{
+				EpisodeNumber: epNum,
+				Key:           FormatEpisodeKey(season, epNum),
+				Name:          tep.Name,
+				AirDate:       tep.AirDate,
+				Aired:         aired,
+				Downloaded:    downloaded,
+				InLibrary:     inLib,
+				Missing:       missing,
+			})
+		}
+		return report, nil
+	}
+
+	// Fallback when TMDB episodes aren't available: build synthetic slots up to max(TotalEpisodes, maxEpSeen).
+	maxSlot := report.TotalEpisodes
+	for ep := range dlSet {
+		if ep > maxSlot {
+			maxSlot = ep
+		}
+	}
+	for ep := range libSet {
+		if ep > maxSlot {
+			maxSlot = ep
+		}
+	}
+	if maxSlot > 200 {
+		maxSlot = 200
+	}
+	report.TotalEpisodes = maxSlot
+	report.AiredEpisodes = maxSlot
+	for epNum := 1; epNum <= maxSlot; epNum++ {
+		inLib := libSet[epNum]
+		downloaded := dlSet[epNum]
+		missing := !inLib && !downloaded
+		if downloaded {
+			report.DownloadedCount++
+		}
+		if inLib {
+			report.LibraryCount++
+		}
+		if !inLib {
+			report.LibraryMissingEpisodes = append(report.LibraryMissingEpisodes, epNum)
+		}
+		if missing {
+			report.MissingEpisodes = append(report.MissingEpisodes, epNum)
+		}
+		report.Episodes = append(report.Episodes, EpisodeStatus{
+			EpisodeNumber: epNum,
+			Key:           FormatEpisodeKey(season, epNum),
+			Name:          fmt.Sprintf("第 %d 集", epNum),
+			Aired:         true,
+			Downloaded:    downloaded,
+			InLibrary:     inLib,
+			Missing:       missing,
+		})
+	}
+	return report, nil
+}
+
+// ListHistory returns archived completed Mikan subscriptions.
+func (s *Service) ListHistory(ctx context.Context, limit int) ([]HistoryItem, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	rows, err := s.db.SQL().QueryContext(ctx, `
+		SELECT id, sub_id, bangumi_id, subgroup_id, name, year, season, tmdb_id,
+		       subgroup_name, rss_url, bangumi_url, poster_url, overview,
+		       total_episodes, downloaded_count, quick_includes_json, custom_include, custom_exclude, finished_at
+		FROM mikan_history
+		ORDER BY finished_at DESC
+		LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := []HistoryItem{}
+	for rows.Next() {
+		var it HistoryItem
+		var qiJSON string
+		if err := rows.Scan(
+			&it.ID, &it.SubID, &it.BangumiID, &it.SubgroupID, &it.Name, &it.Year, &it.Season, &it.TMDBID,
+			&it.SubgroupName, &it.RSSURL, &it.BangumiURL, &it.PosterURL, &it.Overview,
+			&it.TotalEpisodes, &it.DownloadedCount, &qiJSON, &it.CustomInclude, &it.CustomExclude, &it.FinishedAt,
+		); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(qiJSON), &it.QuickIncludes)
+		if it.QuickIncludes == nil {
+			it.QuickIncludes = []string{}
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+// DeleteHistory removes one Mikan history item by ID.
+func (s *Service) DeleteHistory(ctx context.Context, id string) error {
+	_, err := s.db.SQL().ExecContext(ctx, `DELETE FROM mikan_history WHERE id = ?`, strings.TrimSpace(id))
+	return err
+}
+
+// RunDueChecks inspects all enabled Mikan subscriptions whose interval has elapsed.
+func (s *Service) RunDueChecks(ctx context.Context) int {
+	subs, err := s.ListSubscriptions(ctx)
+	if err != nil {
+		return 0
+	}
+	now := time.Now()
+	checked := 0
+	for _, sub := range subs {
+		if ctx.Err() != nil {
+			break
+		}
+		if !sub.Enabled {
+			continue
+		}
+		interval := sub.IntervalMinutes
+		if interval <= 0 {
+			interval = defaultIntervalMins
+		}
+		if sub.LastCheckAt != "" {
+			if t, perr := time.Parse(time.RFC3339, sub.LastCheckAt); perr == nil {
+				if now.Sub(t) < time.Duration(interval)*time.Minute {
+					continue
+				}
+			}
+		}
+		checked++
+		if _, err := s.CheckOne(ctx, sub.ID); err != nil {
+			slog.Warn("mikan scheduled check error", "sub", sub.Name, "err", err)
+		}
+	}
+	return checked
+}
+
+// StartScheduler periodically runs due Mikan subscription checks until ctx is cancelled.
+func (s *Service) StartScheduler(ctx context.Context) {
+	go func() {
+		ticker := time.NewTicker(5 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				s.RunDueChecks(ctx)
+			}
+		}
+	}()
+}
+
+func (s *Service) enrichInitialMetadata(ctx context.Context, sub *Subscription, defaults DefaultSettings) {
+	proxyURL := s.effectiveProxy(ctx, defaults)
+	targetURL := ResolveRSSURL(sub.RSSURL, defaults.MikanDomain)
+	if feed, err := rss.FetchXML(ctx, targetURL, proxyURL); err == nil {
+		if sub.SubgroupName == "" && len(feed.Items) > 0 {
+			sub.SubgroupName = ExtractSubgroupHint(feed.Items[0].Title)
+		}
+		if (sub.Name == "" || sub.Name == "未命名番剧") && feed.Title != "" {
+			cleaned := strings.TrimSpace(strings.TrimPrefix(feed.Title, "Mikan Project -"))
+			if cleaned != "" {
+				sub.Name = cleaned
+				sub.RawName = cleaned
+			}
+		}
+	}
+	if s.recognizer == nil {
+		return
+	}
+	tmdbKey, tmdbProxy := s.recognizer.LoadTMDBAndProxy(ctx)
+	if tmdbKey == "" {
+		return
+	}
+	query := firstNonEmpty(sub.Name, sub.RawName)
+	res := s.recognizer.Recognize(ctx, query, 0, recognizer.MediaTypeTV)
+	if res.TMDB == nil {
+		return
+	}
+	info := res.TMDB
+	sub.TMDBID = info.ID
+	if info.Title != "" {
+		sub.Name = info.Title
+	}
+	if info.Year != "" {
+		sub.Year = info.Year
+	}
+	if res.Parsed.HasSeason() && res.Parsed.SeasonNumber() > 0 {
+		sub.Season = res.Parsed.SeasonNumber()
+	}
+	if info.Overview != "" {
+		sub.Overview = info.Overview
+	}
+	if info.PosterPath != "" {
+		sub.PosterURL = tmdbPosterProxyURL(info.PosterPath)
+	}
+	if info.BackdropPath != "" {
+		sub.BackdropURL = tmdbPosterProxyURL(info.BackdropPath)
+	}
+	if detail, derr := s.recognizer.TMDB().GetSeasonDetail(ctx, tmdbKey, tmdbProxy, info.ID, sub.Season); derr == nil && detail != nil {
+		if detail.TotalEpisodes > 0 {
+			sub.TotalEpisodes = detail.TotalEpisodes
+		}
+		if detail.PosterPath != "" {
+			sub.PosterURL = tmdbPosterProxyURL(detail.PosterPath)
+		}
+		if wd := parseWeekday(detail.AirDate); wd >= 0 {
+			sub.AirWeekday = wd
+		}
+	}
+	if sub.AirWeekday < 0 {
+		if wd := parseWeekday(info.ReleaseDate); wd >= 0 {
+			sub.AirWeekday = wd
+		}
+	}
+	sub.TMDBEpCheckCount = 1
+	sub.NextTMDBEpCheckTS = time.Now().Add(6 * time.Hour).Unix()
+}
+
+func (s *Service) maybeRefreshTotalEpisodes(ctx context.Context, sub *Subscription) {
+	if sub.ManualTotalEpisodes || sub.TMDBID <= 0 || s.recognizer == nil {
+		return
+	}
+	nowTS := time.Now().Unix()
+	if sub.TotalEpisodes >= 3 && sub.NextTMDBEpCheckTS > nowTS {
+		return
+	}
+	if sub.TMDBEpCheckCount >= maxTMDBEpChecks && sub.TotalEpisodes > 0 {
+		return
+	}
+	tmdbKey, proxyURL := s.recognizer.LoadTMDBAndProxy(ctx)
+	if tmdbKey == "" {
+		return
+	}
+	detail, err := s.recognizer.TMDB().GetSeasonDetail(ctx, tmdbKey, proxyURL, sub.TMDBID, maxInt(sub.Season, 1))
+	if err != nil || detail == nil {
+		return
+	}
+	if detail.TotalEpisodes > 0 {
+		sub.TotalEpisodes = detail.TotalEpisodes
+	}
+	sub.TMDBEpCheckCount++
+	sub.NextTMDBEpCheckTS = time.Now().Add(6 * time.Hour).Unix()
+	_ = s.saveSubscription(ctx, *sub)
+}
+
+func (s *Service) shouldAutoComplete(sub Subscription, defaults DefaultSettings) bool {
+	if !sub.Enabled || !sub.AutoComplete || !defaults.AutoComplete {
+		return false
+	}
+	if sub.TotalEpisodes <= 0 || len(sub.DownloadedEpisodes) < sub.TotalEpisodes {
+		return false
+	}
+	// Guard against week-1 TMDB placeholders with only 1-2 episodes until checked 3 times.
+	if !sub.ManualTotalEpisodes && sub.TotalEpisodes < 3 && sub.TMDBEpCheckCount < maxTMDBEpChecks {
+		return false
+	}
+	return true
+}
+
+func (s *Service) archiveCompleted(ctx context.Context, sub Subscription) error {
+	histID := "mh_" + randomHex(6)
+	qiJSON, _ := json.Marshal(sub.QuickIncludes)
+	now := time.Now().Format(time.RFC3339)
+
+	tx, err := s.db.SQL().BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO mikan_history (
+			id, sub_id, bangumi_id, subgroup_id, name, year, season, tmdb_id,
+			subgroup_name, rss_url, bangumi_url, poster_url, overview,
+			total_episodes, downloaded_count, quick_includes_json, custom_include, custom_exclude, finished_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		histID, sub.ID, sub.BangumiID, sub.SubgroupID, sub.Name, sub.Year, sub.Season, sub.TMDBID,
+		sub.SubgroupName, sub.RSSURL, sub.BangumiURL, sub.PosterURL, sub.Overview,
+		sub.TotalEpisodes, len(sub.DownloadedEpisodes), string(qiJSON), sub.CustomInclude, sub.CustomExclude, now,
+	); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM mikan_subscriptions WHERE id = ?`, sub.ID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Service) effectiveProxy(ctx context.Context, defaults DefaultSettings) string {
+	if !defaults.UseProxy || s.recognizer == nil {
+		return ""
+	}
+	_, proxyURL := s.recognizer.LoadTMDBAndProxy(ctx)
+	return proxyURL
+}
+
+func (s *Service) insertSubscription(ctx context.Context, sub Subscription) error {
+	normalizeCollections(&sub)
+	qiJSON, _ := json.Marshal(sub.QuickIncludes)
+	dlEncJSON, _ := json.Marshal(sub.DownloadedEnclosures)
+	dlEpJSON, _ := json.Marshal(sub.DownloadedEpisodes)
+	epVerJSON, _ := json.Marshal(sub.EpisodeVersions)
+	failJSON, _ := json.Marshal(sub.FailedEnclosures)
+
+	_, err := s.db.SQL().ExecContext(ctx, `
+		INSERT INTO mikan_subscriptions (
+			id, bangumi_id, subgroup_id, name, raw_name, subgroup_name, rss_url, bangumi_url,
+			tmdb_id, year, season, poster_url, backdrop_url, overview, air_weekday,
+			total_episodes, manual_total_episodes, tmdb_ep_check_count, next_tmdb_ep_check_ts,
+			auto_complete, disable_offset, offset_value, enabled, interval_minutes,
+			quick_includes_json, custom_include, custom_exclude, save_path, category, tags,
+			downloaded_enclosures_json, downloaded_episodes_json, episode_versions_json, failed_enclosures_json,
+			download_count, last_check_at, last_error, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		sub.ID, sub.BangumiID, sub.SubgroupID, sub.Name, sub.RawName, sub.SubgroupName, sub.RSSURL, sub.BangumiURL,
+		sub.TMDBID, sub.Year, sub.Season, sub.PosterURL, sub.BackdropURL, sub.Overview, sub.AirWeekday,
+		sub.TotalEpisodes, boolToInt(sub.ManualTotalEpisodes), sub.TMDBEpCheckCount, sub.NextTMDBEpCheckTS,
+		boolToInt(sub.AutoComplete), boolToInt(sub.DisableOffset), sub.OffsetValue, boolToInt(sub.Enabled), sub.IntervalMinutes,
+		string(qiJSON), sub.CustomInclude, sub.CustomExclude, sub.SavePath, sub.Category, sub.Tags,
+		string(dlEncJSON), string(dlEpJSON), string(epVerJSON), string(failJSON),
+		sub.DownloadCount, sub.LastCheckAt, sub.LastError, sub.CreatedAt, sub.UpdatedAt,
+	)
+	return err
+}
+
+func (s *Service) saveSubscription(ctx context.Context, sub Subscription) error {
+	normalizeCollections(&sub)
+	qiJSON, _ := json.Marshal(sub.QuickIncludes)
+	dlEncJSON, _ := json.Marshal(sub.DownloadedEnclosures)
+	dlEpJSON, _ := json.Marshal(sub.DownloadedEpisodes)
+	epVerJSON, _ := json.Marshal(sub.EpisodeVersions)
+	failJSON, _ := json.Marshal(sub.FailedEnclosures)
+
+	_, err := s.db.SQL().ExecContext(ctx, `
+		UPDATE mikan_subscriptions SET
+			bangumi_id=?, subgroup_id=?, name=?, raw_name=?, subgroup_name=?, rss_url=?, bangumi_url=?,
+			tmdb_id=?, year=?, season=?, poster_url=?, backdrop_url=?, overview=?, air_weekday=?,
+			total_episodes=?, manual_total_episodes=?, tmdb_ep_check_count=?, next_tmdb_ep_check_ts=?,
+			auto_complete=?, disable_offset=?, offset_value=?, enabled=?, interval_minutes=?,
+			quick_includes_json=?, custom_include=?, custom_exclude=?, save_path=?, category=?, tags=?,
+			downloaded_enclosures_json=?, downloaded_episodes_json=?, episode_versions_json=?, failed_enclosures_json=?,
+			download_count=?, last_check_at=?, last_error=?, updated_at=?
+		WHERE id = ?`,
+		sub.BangumiID, sub.SubgroupID, sub.Name, sub.RawName, sub.SubgroupName, sub.RSSURL, sub.BangumiURL,
+		sub.TMDBID, sub.Year, sub.Season, sub.PosterURL, sub.BackdropURL, sub.Overview, sub.AirWeekday,
+		sub.TotalEpisodes, boolToInt(sub.ManualTotalEpisodes), sub.TMDBEpCheckCount, sub.NextTMDBEpCheckTS,
+		boolToInt(sub.AutoComplete), boolToInt(sub.DisableOffset), sub.OffsetValue, boolToInt(sub.Enabled), sub.IntervalMinutes,
+		string(qiJSON), sub.CustomInclude, sub.CustomExclude, sub.SavePath, sub.Category, sub.Tags,
+		string(dlEncJSON), string(dlEpJSON), string(epVerJSON), string(failJSON),
+		sub.DownloadCount, sub.LastCheckAt, sub.LastError, sub.UpdatedAt, sub.ID,
+	)
+	return err
+}
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanSubscription(r rowScanner) (Subscription, error) {
+	var sub Subscription
+	var manualTotal, autoComplete, disableOffset, enabled int
+	var qiJSON, dlEncJSON, dlEpJSON, epVerJSON, failJSON string
+	err := r.Scan(
+		&sub.ID, &sub.BangumiID, &sub.SubgroupID, &sub.Name, &sub.RawName, &sub.SubgroupName, &sub.RSSURL, &sub.BangumiURL,
+		&sub.TMDBID, &sub.Year, &sub.Season, &sub.PosterURL, &sub.BackdropURL, &sub.Overview, &sub.AirWeekday,
+		&sub.TotalEpisodes, &manualTotal, &sub.TMDBEpCheckCount, &sub.NextTMDBEpCheckTS,
+		&autoComplete, &disableOffset, &sub.OffsetValue, &enabled, &sub.IntervalMinutes,
+		&qiJSON, &sub.CustomInclude, &sub.CustomExclude, &sub.SavePath, &sub.Category, &sub.Tags,
+		&dlEncJSON, &dlEpJSON, &epVerJSON, &failJSON,
+		&sub.DownloadCount, &sub.LastCheckAt, &sub.LastError, &sub.CreatedAt, &sub.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Subscription{}, errors.New("未找到该 Mikan 订阅")
+		}
+		return Subscription{}, err
+	}
+	sub.ManualTotalEpisodes = manualTotal == 1
+	sub.AutoComplete = autoComplete == 1
+	sub.DisableOffset = disableOffset == 1
+	sub.Enabled = enabled == 1
+	_ = json.Unmarshal([]byte(qiJSON), &sub.QuickIncludes)
+	_ = json.Unmarshal([]byte(dlEncJSON), &sub.DownloadedEnclosures)
+	_ = json.Unmarshal([]byte(dlEpJSON), &sub.DownloadedEpisodes)
+	_ = json.Unmarshal([]byte(epVerJSON), &sub.EpisodeVersions)
+	_ = json.Unmarshal([]byte(failJSON), &sub.FailedEnclosures)
+	normalizeCollections(&sub)
+	return sub, nil
+}
+
+func normalizeCollections(sub *Subscription) {
+	if sub.QuickIncludes == nil {
+		sub.QuickIncludes = []string{}
+	}
+	if sub.DownloadedEnclosures == nil {
+		sub.DownloadedEnclosures = []string{}
+	}
+	if sub.DownloadedEpisodes == nil {
+		sub.DownloadedEpisodes = []string{}
+	}
+	if sub.EpisodeVersions == nil {
+		sub.EpisodeVersions = make(map[string]int)
+	}
+	if sub.FailedEnclosures == nil {
+		sub.FailedEnclosures = make(map[string]int)
+	}
+}
+
+func tmdbPosterProxyURL(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return ""
+	}
+	if strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") || strings.HasPrefix(path, "/api/") {
+		return path
+	}
+	return "/api/media/tmdb-image?path=" + url.QueryEscape(path)
+}
+
+func parseWeekday(dateStr string) int {
+	dateStr = strings.TrimSpace(dateStr)
+	if len(dateStr) < 10 {
+		return -1
+	}
+	t, err := time.Parse("2006-01-02", dateStr[:10])
+	if err != nil {
+		return -1
+	}
+	return int(t.Weekday())
+}
+
+func parseCanonicalEpKey(key string) (int, int) {
+	key = strings.ToUpper(strings.TrimSpace(key))
+	if !strings.HasPrefix(key, "S") {
+		return 0, 0
+	}
+	idx := strings.Index(key, "E")
+	if idx <= 1 {
+		return 0, 0
+	}
+	sea, _ := strconv.Atoi(key[1:idx])
+	epStr := key[idx+1:]
+	if dash := strings.Index(epStr, "-"); dash > 0 {
+		epStr = epStr[:dash]
+	}
+	ep, _ := strconv.Atoi(epStr)
+	return sea, ep
+}
+
+func randomHex(nBytes int) string {
+	b := make([]byte, nBytes)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func toSet(items []string) map[string]struct{} {
+	m := make(map[string]struct{}, len(items))
+	for _, s := range items {
+		m[s] = struct{}{}
+	}
+	return m
+}
+
+func appendUniqueCap(slice []string, val string, capLen int) []string {
+	if !containsStr(slice, val) {
+		slice = append(slice, val)
+	}
+	if len(slice) > capLen {
+		slice = slice[len(slice)-capLen:]
+	}
+	return slice
+}
+
+func containsStr(slice []string, target string) bool {
+	for _, s := range slice {
+		if s == target {
+			return true
+		}
+	}
+	return false
+}
+
+func removeStr(slice []string, target string) []string {
+	out := make([]string, 0, len(slice))
+	for _, s := range slice {
+		if s != target {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func boolToInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}

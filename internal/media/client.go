@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -337,6 +339,163 @@ func (c *embyJellyfinClient) RefreshLibrary(ctx context.Context) error {
 		return fmt.Errorf("刷新媒体库失败：HTTP %d", resp.StatusCode)
 	}
 	return nil
+}
+
+type librarySearchItem struct {
+	ID             string            `json:"Id"`
+	Name           string            `json:"Name"`
+	OriginalTitle  string            `json:"OriginalTitle"`
+	ProductionYear int               `json:"ProductionYear"`
+	ProviderIDs    map[string]string `json:"ProviderIds"`
+}
+
+func (c *embyJellyfinClient) findLibraryItem(ctx context.Context, uid, itemType string, tmdbID int, title, year string) (librarySearchItem, bool, error) {
+	matchTMDB := func(it librarySearchItem) bool {
+		if tmdbID <= 0 {
+			return false
+		}
+		target := strconv.Itoa(tmdbID)
+		for k, v := range it.ProviderIDs {
+			if strings.EqualFold(k, "Tmdb") && strings.TrimSpace(v) == target {
+				return true
+			}
+		}
+		return false
+	}
+
+	if tmdbID > 0 {
+		q := url.Values{}
+		q.Set("IncludeItemTypes", itemType)
+		q.Set("Recursive", "true")
+		q.Set("Fields", "ProviderIds,ProductionYear")
+		q.Set("AnyProviderIdEquals", fmt.Sprintf("tmdb.%d", tmdbID))
+		var resp struct {
+			Items []librarySearchItem `json:"Items"`
+		}
+		if err := c.getJSON(ctx, fmt.Sprintf("%sUsers/%s/Items", c.prefix(), url.PathEscape(uid)), q, &resp); err == nil {
+			for _, it := range resp.Items {
+				if matchTMDB(it) {
+					return it, true, nil
+				}
+			}
+		}
+	}
+
+	cleanTitle := strings.TrimSpace(title)
+	if cleanTitle == "" {
+		return librarySearchItem{}, false, nil
+	}
+
+	q := url.Values{}
+	q.Set("IncludeItemTypes", itemType)
+	q.Set("Recursive", "true")
+	q.Set("Fields", "ProviderIds,ProductionYear")
+	q.Set("SearchTerm", cleanTitle)
+	q.Set("Limit", "25")
+	var resp struct {
+		Items []librarySearchItem `json:"Items"`
+	}
+	if err := c.getJSON(ctx, fmt.Sprintf("%sUsers/%s/Items", c.prefix(), url.PathEscape(uid)), q, &resp); err != nil {
+		return librarySearchItem{}, false, err
+	}
+	for _, it := range resp.Items {
+		if matchTMDB(it) {
+			return it, true, nil
+		}
+	}
+	wantYear, _ := strconv.Atoi(strings.TrimSpace(year))
+	for _, it := range resp.Items {
+		if strings.EqualFold(strings.TrimSpace(it.Name), cleanTitle) || strings.EqualFold(strings.TrimSpace(it.OriginalTitle), cleanTitle) {
+			if wantYear > 0 && it.ProductionYear > 0 && absInt(wantYear-it.ProductionYear) > 1 {
+				continue
+			}
+			return it, true, nil
+		}
+	}
+	return librarySearchItem{}, false, nil
+}
+
+func (c *embyJellyfinClient) CheckMovie(ctx context.Context, tmdbID int, title, year string) (LibraryMediaCheck, error) {
+	uid, err := c.resolveUserID(ctx)
+	if err != nil {
+		return LibraryMediaCheck{}, err
+	}
+	item, found, err := c.findLibraryItem(ctx, uid, "Movie", tmdbID, title, year)
+	if err != nil {
+		return LibraryMediaCheck{}, err
+	}
+	out := LibraryMediaCheck{Online: true, Found: found}
+	if found {
+		sid := c.resolveServerID(ctx)
+		out.ItemID = item.ID
+		out.PlayURL = c.playURL(item.ID, sid)
+	}
+	return out, nil
+}
+
+func (c *embyJellyfinClient) CheckSeriesSeason(ctx context.Context, tmdbID int, title, year string, season int) (LibraryMediaCheck, error) {
+	uid, err := c.resolveUserID(ctx)
+	if err != nil {
+		return LibraryMediaCheck{}, err
+	}
+	if season <= 0 {
+		season = 1
+	}
+	item, found, err := c.findLibraryItem(ctx, uid, "Series", tmdbID, title, year)
+	if err != nil {
+		return LibraryMediaCheck{}, err
+	}
+	out := LibraryMediaCheck{Online: true, Found: found, Episodes: []int{}}
+	if !found {
+		return out, nil
+	}
+	sid := c.resolveServerID(ctx)
+	out.ItemID = item.ID
+	out.PlayURL = c.playURL(item.ID, sid)
+
+	q := url.Values{}
+	q.Set("UserId", uid)
+	q.Set("Season", strconv.Itoa(season))
+	var epResp struct {
+		Items []struct {
+			IndexNumber       int `json:"IndexNumber"`
+			IndexNumberEnd    int `json:"IndexNumberEnd"`
+			ParentIndexNumber int `json:"ParentIndexNumber"`
+		} `json:"Items"`
+	}
+	if err := c.getJSON(ctx, fmt.Sprintf("%sShows/%s/Episodes", c.prefix(), url.PathEscape(item.ID)), q, &epResp); err != nil {
+		return out, err
+	}
+	seen := make(map[int]struct{})
+	for _, ep := range epResp.Items {
+		if ep.ParentIndexNumber > 0 && ep.ParentIndexNumber != season {
+			continue
+		}
+		if ep.IndexNumber <= 0 {
+			continue
+		}
+		endEp := ep.IndexNumberEnd
+		if endEp < ep.IndexNumber {
+			endEp = ep.IndexNumber
+		}
+		for n := ep.IndexNumber; n <= endEp && n <= ep.IndexNumber+50; n++ {
+			seen[n] = struct{}{}
+		}
+	}
+	eps := make([]int, 0, len(seen))
+	for n := range seen {
+		eps = append(eps, n)
+	}
+	sort.Ints(eps)
+	out.Episodes = eps
+	return out, nil
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
 
 func (c *embyJellyfinClient) resolveUserID(ctx context.Context) (string, error) {

@@ -1,0 +1,146 @@
+package subscribe
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/feimao999/nastool-remake/internal/db"
+	"github.com/feimao999/nastool-remake/internal/downloader"
+	"github.com/feimao999/nastool-remake/internal/media"
+	"github.com/feimao999/nastool-remake/internal/recognizer"
+)
+
+func TestSubscriptionsAndCustomRSSTask(t *testing.T) {
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	tmdbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/search/tv":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"results": []map[string]any{
+					{"id": 999, "name": "庆余年", "first_air_date": "2024-05-16", "original_language": "zh"},
+				},
+			})
+		case "/tv/999":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": 999, "name": "庆余年", "first_air_date": "2024-05-16", "poster_path": "/qyn.jpg",
+				"original_language": "zh", "origin_country": []string{"CN"},
+			})
+		case "/tv/999/season/2":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name": "第 2 季",
+				"episodes": []map[string]any{
+					{"episode_number": 1, "name": "E1", "air_date": "2024-05-16"},
+					{"episode_number": 2, "name": "E2", "air_date": "2024-05-16"},
+					{"episode_number": 3, "name": "E3", "air_date": "2024-05-17"},
+				},
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"results": []any{}})
+		}
+	}))
+	defer tmdbSrv.Close()
+
+	// Emby already has episode 1
+	embySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/Users":
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"Id": "u1", "Name": "admin", "Policy": map[string]any{"IsAdministrator": true}}})
+		case "/System/Info":
+			_ = json.NewEncoder(w).Encode(map[string]any{"Id": "s1", "ServerName": "Emby", "Version": "4.8"})
+		case "/emby/Users/u1/Items":
+			_ = json.NewEncoder(w).Encode(map[string]any{"Items": []map[string]any{{"Id": "ser-qyn", "Name": "庆余年", "ProviderIds": map[string]string{"Tmdb": "999"}}}})
+		case "/emby/Shows/ser-qyn/Episodes":
+			_ = json.NewEncoder(w).Encode(map[string]any{"Items": []map[string]any{{"IndexNumber": 1, "ParentIndexNumber": 2}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer embySrv.Close()
+
+	var pushed []string
+	qbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/auth/login":
+			_, _ = w.Write([]byte("Ok."))
+		case "/api/v2/app/version":
+			_, _ = w.Write([]byte("v4.6.5"))
+		case "/api/v2/torrents/add":
+			_ = r.ParseForm()
+			pushed = append(pushed, r.FormValue("urls"))
+			_, _ = w.Write([]byte("Ok."))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer qbSrv.Close()
+
+	rssSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0"><channel><title>Custom</title>
+  <item><title>庆余年 S02E01 2160p</title><enclosure url="https://rss.test/qyn-s02e01.torrent" length="2147483648" /></item>
+  <item><title>庆余年 S02E02 2160p</title><enclosure url="https://rss.test/qyn-s02e02.torrent" length="2147483648" /></item>
+  <item><title>无关剧集 S01E01 1080p</title><enclosure url="https://rss.test/other.torrent" length="1073741824" /></item>
+</channel></rss>`))
+	}))
+	defer rssSrv.Close()
+
+	ctx := context.Background()
+	_ = database.SetConfig(ctx, "system.basic", map[string]any{"tmdbKey": "test-key"})
+
+	recSvc := recognizer.NewService(database)
+	recSvc.SetTMDBBaseURL(tmdbSrv.URL)
+	medSvc := media.NewService(database)
+	_, _ = medSvc.SaveConfig(ctx, media.Config{Type: media.ServerTypeEmby, Enable: true, Host: embySrv.URL, APIKey: "emby-key"})
+	dlSvc := downloader.NewService(database)
+	_, _ = dlSvc.SaveConfig(ctx, downloader.Config{Enable: true, Host: qbSrv.URL, Username: "admin", Password: "pw"})
+
+	svc := NewService(database, recSvc, dlSvc, medSvc)
+
+	sub, err := svc.CreateSubscription(ctx, MediaSubscription{
+		MediaType: "tv",
+		TMDBID:    999,
+		Season:    2,
+	})
+	if err != nil {
+		t.Fatalf("CreateSubscription failed: %v", err)
+	}
+	if sub.TotalEpisodes != 3 || len(sub.LackEpisodes) != 2 || sub.LackEpisodes[0] != 2 {
+		t.Fatalf("expected Total=3 Lack=[2 3] (since E01 in Emby), got %+v", sub)
+	}
+
+	task, err := svc.SaveRSSTask(ctx, RSSTask{
+		Name:             "自建剧集RSS",
+		RSSURL:           rssSrv.URL,
+		Mode:             "R", // Match active subscriptions only
+		RecognizeEnabled: true,
+		IncludeRule:      "2160p",
+		Enabled:          true,
+	})
+	if err != nil || task.IntervalMinutes != 120 {
+		t.Fatalf("SaveRSSTask failed: task=%+v err=%v", task, err)
+	}
+
+	n, err := svc.RunRSSTask(ctx, task.ID)
+	if err != nil || n != 1 {
+		t.Fatalf("expected 1 pushed item (E02 only, E01 in Emby & other not subscribed), got %d err=%v", n, err)
+	}
+	if len(pushed) != 1 || !strings.Contains(pushed[0], "qyn-s02e02.torrent") {
+		t.Fatalf("unexpected pushed URLs: %v", pushed)
+	}
+
+	// Verify subscription lack episodes updated to [3]
+	updated, err := svc.GetSubscription(ctx, sub.ID)
+	if err != nil || len(updated.LackEpisodes) != 1 || updated.LackEpisodes[0] != 3 {
+		t.Fatalf("expected LackEpisodes=[3] after RSS download, got %+v", updated)
+	}
+}

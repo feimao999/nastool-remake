@@ -1,0 +1,201 @@
+package mikan
+
+import (
+	"fmt"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/feimao999/nastool-remake/internal/recognizer"
+)
+
+var (
+	reRecapTitle = regexp.MustCompile(`(?i)(?:\b\d{1,3}\.5\b|总集篇|総集編|\brecap\b)`)
+	reRevision   = regexp.MustCompile(`(?i)(?:[\[【]\s*\d{1,4}\s*v([2-9])(?:\s*(?:END|FIN))?\s*[\]】]|\s-\s*\d{1,4}\s*v([2-9])(?:\s|[\[【(._]|$)|\bS\d{1,2}E\d{1,4}v([2-9])\b|\bEP?\d{1,4}v([2-9])\b)`)
+	reSeasonEp   = regexp.MustCompile(`(?i)\bS(\d{1,2})E(\d{1,3})(?:v\d+)?\b`)
+	reBracketEp  = regexp.MustCompile(`(?i)(?:[\[【]\s*(\d{1,3})(?:v\d+|[\s_]*(?:END|FIN))?\s*[\]】]|\s-\s*(\d{1,3})(?:v\d+|[\s_]*(?:END|FIN))?(?:\s|[\[【(.]|$)|第\s*(\d{1,3})(?:v\d+)?\s*[话話集]|\bEP?(\d{1,3})(?:v\d+)?\b)`)
+	reLeadGroup  = regexp.MustCompile(`^[\[【]([^\]】]{1,35})[\]】]`)
+)
+
+// ParseMikanIDs extracts bangumiId and subgroupid query parameters from a Mikan RSS or Bangumi URL.
+func ParseMikanIDs(rawURL string) (bangumiID, subgroupID string) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return "", ""
+	}
+	q := u.Query()
+	for k, vals := range q {
+		if len(vals) == 0 {
+			continue
+		}
+		lk := strings.ToLower(k)
+		if lk == "bangumiid" {
+			bangumiID = strings.TrimSpace(vals[0])
+		} else if lk == "subgroupid" {
+			subgroupID = strings.TrimSpace(vals[0])
+		}
+	}
+	if bangumiID == "" {
+		// Also support https://mikanani.me/Home/Bangumi/3456
+		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+		if len(parts) >= 3 && strings.EqualFold(parts[1], "Bangumi") {
+			if _, err := strconv.Atoi(parts[2]); err == nil {
+				bangumiID = parts[2]
+			}
+		}
+	}
+	return bangumiID, subgroupID
+}
+
+// ResolveRSSURL rewrites a Mikan URL host to customDomain when configured.
+func ResolveRSSURL(rssURL, customDomain string) string {
+	rssURL = strings.TrimSpace(rssURL)
+	customDomain = strings.TrimSpace(customDomain)
+	if rssURL == "" || customDomain == "" {
+		return rssURL
+	}
+	if !strings.Contains(customDomain, "://") {
+		customDomain = "https://" + customDomain
+	}
+	customParsed, err := url.Parse(customDomain)
+	if err != nil || customParsed.Host == "" {
+		return rssURL
+	}
+	origParsed, err := url.Parse(rssURL)
+	if err != nil || origParsed.Host == "" {
+		return rssURL
+	}
+	if strings.Contains(strings.ToLower(origParsed.Host), "mikan") {
+		origParsed.Scheme = customParsed.Scheme
+		origParsed.Host = customParsed.Host
+		return origParsed.String()
+	}
+	return rssURL
+}
+
+// IsRecapEpisode detects recap / .5 episodes that should be skipped automatically.
+func IsRecapEpisode(title string) bool {
+	return reRecapTitle.MatchString(title)
+}
+
+// ExtractRevisionVersion extracts v2/v3/... revision numbers from release titles (default 1).
+func ExtractRevisionVersion(title string) int {
+	maxVer := 1
+	for _, m := range reRevision.FindAllStringSubmatch(title, -1) {
+		for _, g := range m[1:] {
+			if n, err := strconv.Atoi(g); err == nil && n > maxVer {
+				maxVer = n
+			}
+		}
+	}
+	return maxVer
+}
+
+// FormatEpisodeKey formats season and episode into canonical SxxExx form.
+func FormatEpisodeKey(season, episode int) string {
+	if season < 0 {
+		season = 1
+	}
+	if episode <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("S%02dE%02d", season, episode)
+}
+
+// ExtractEpisode extracts canonical season & episode numbers from an anime release title.
+func ExtractEpisode(title string, defaultSeason int) (season int, episode int) {
+	if defaultSeason <= 0 {
+		defaultSeason = 1
+	}
+	if strings.TrimSpace(title) == "" || IsRecapEpisode(title) {
+		return defaultSeason, 0
+	}
+	if m := reSeasonEp.FindStringSubmatch(title); len(m) == 3 {
+		sea, _ := strconv.Atoi(m[1])
+		ep, _ := strconv.Atoi(m[2])
+		if ep > 0 {
+			return sea, ep
+		}
+	}
+	if m := reBracketEp.FindStringSubmatch(title); len(m) > 1 {
+		for _, g := range m[1:] {
+			if g != "" {
+				if ep, err := strconv.Atoi(g); err == nil && ep > 0 {
+					return defaultSeason, ep
+				}
+			}
+		}
+	}
+	parsed := recognizer.ParseFilename(title, nil)
+	if len(parsed.Episodes) > 0 && parsed.Episodes[0] > 0 {
+		sea := defaultSeason
+		if parsed.HasSeason() && parsed.SeasonNumber() > 0 {
+			sea = parsed.SeasonNumber()
+		}
+		return sea, parsed.Episodes[0]
+	}
+	return defaultSeason, 0
+}
+
+// ApplyOffset adjusts a parsed episode number using sub offset when enabled.
+func ApplyOffset(season, episode, offset int, disableOffset bool) (int, int) {
+	if episode <= 0 || disableOffset || offset == 0 {
+		return season, episode
+	}
+	adj := episode + offset
+	if adj <= 0 {
+		adj = 1
+	}
+	return season, adj
+}
+
+// ExtractSubgroupHint extracts leading `[Subgroup]` release group tag from a sample title.
+func ExtractSubgroupHint(title string) string {
+	if m := reLeadGroup.FindStringSubmatch(strings.TrimSpace(title)); len(m) == 2 {
+		return strings.TrimSpace(m[1])
+	}
+	return ""
+}
+
+// MatchFilter evaluates Mikan quick presets, custom include, and custom exclude rules against a release title.
+func MatchFilter(title string, quickIncludes []string, customInclude, customExclude string) (bool, string) {
+	presetMap := make(map[string]QuickPreset, len(DefaultQuickPresets))
+	for _, p := range DefaultQuickPresets {
+		presetMap[p.Key] = p
+	}
+	for _, key := range quickIncludes {
+		preset, ok := presetMap[key]
+		if !ok {
+			continue
+		}
+		if re, err := regexp.Compile("(?i)" + preset.Pattern); err == nil {
+			if !re.MatchString(title) {
+				return false, fmt.Sprintf("不含「%s」", preset.Label)
+			}
+		}
+	}
+	if inc := strings.TrimSpace(customInclude); inc != "" {
+		matched := false
+		if re, err := regexp.Compile("(?i)" + inc); err == nil {
+			matched = re.MatchString(title)
+		} else {
+			matched = strings.Contains(strings.ToLower(title), strings.ToLower(inc))
+		}
+		if !matched {
+			return false, fmt.Sprintf("未命中包含词：%s", inc)
+		}
+	}
+	if exc := strings.TrimSpace(customExclude); exc != "" {
+		hit := false
+		if re, err := regexp.Compile("(?i)" + exc); err == nil {
+			hit = re.MatchString(title)
+		} else {
+			hit = strings.Contains(strings.ToLower(title), strings.ToLower(exc))
+		}
+		if hit {
+			return false, fmt.Sprintf("命中排除词：%s", exc)
+		}
+	}
+	return true, "匹配通过"
+}

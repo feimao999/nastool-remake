@@ -26,3 +26,15 @@ export function formatETA(seconds: number): string {
   const days = Math.floor(hours / 24)
   return `${days}天${hours % 24}小时`
 }
+
+export function formatRelativeTime(isoOrDate: string): string {
+  if (!isoOrDate) return '-'
+  const ts = Date.parse(isoOrDate)
+  if (!Number.isFinite(ts)) return isoOrDate
+  const diffSec = Math.floor((Date.now() - ts) / 1000)
+  if (diffSec < 60) return '刚刚'
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`
+  if (diffSec < 86400 * 30) return `${Math.floor(diffSec / 86400)} 天前`
+  return new Date(ts).toLocaleDateString('zh-CN')
+}

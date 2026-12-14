@@ -5,8 +5,9 @@ import { AuthStatusResponse, SystemSettingsResponse, apiRequest } from '@/lib/ap
 import { DashboardPage } from '@/pages/DashboardPage'
 import { DownloadsPage } from '@/pages/DownloadsPage'
 import { LoginPage } from '@/pages/LoginPage'
-import { PlaceholderPage } from '@/pages/PlaceholderPage'
+import { MikanPage } from '@/pages/MikanPage'
 import { SettingsPage } from '@/pages/SettingsPage'
+import { SubscribePage } from '@/pages/SubscribePage'
 import { TransferPage } from '@/pages/TransferPage'
 
 export default function App() {
@@ -64,36 +65,9 @@ export default function App() {
       <Routes>
         <Route path="/" element={<DashboardPage authStatus={status} />} />
         <Route path="/downloads" element={<DownloadsPage />} />
-        <Route
-          path="/discover"
-          element={
-            <PlaceholderPage
-              title="探索与订阅"
-              phase="Phase 4"
-              description="这里将提供类似 Overseerr 的 TMDB / 豆瓣海报墙浏览与电影/剧集/通用 RSS 订阅。"
-              highlights={[
-                '直接展示当前媒体库是否已入库与已收录集数',
-                '支持电影订阅、电视剧订阅与通用自定义 RSS 订阅',
-                '保留扩展接口，未来可平滑接入更多索引器',
-              ]}
-            />
-          }
-        />
-        <Route
-          path="/mikan"
-          element={
-            <PlaceholderPage
-              title="Mikan 动漫追番"
-              phase="Phase 4"
-              description="保留并增强你在老项目最常用的 Mikan 追番体验，支持油猴脚本与缺集检测。"
-              highlights={[
-                '兼容油猴脚本一键推送（使用设置页中的 API Key）',
-                'RSS 规则过滤、TMDB 绑定、季集偏移与追番日历',
-                '新增缺失集数检测：对比 TMDB 总集数 vs 已下载 vs 媒体库实有集数',
-              ]}
-            />
-          }
-        />
+        <Route path="/subscribe" element={<SubscribePage />} />
+        <Route path="/discover" element={<Navigate to="/subscribe" replace />} />
+        <Route path="/mikan" element={<MikanPage />} />
         <Route path="/transfer" element={<TransferPage />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="/login" element={<Navigate to="/" replace />} />
