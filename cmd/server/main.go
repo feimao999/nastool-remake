@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/feimao999/nastool-remake/internal/api"
+	"github.com/feimao999/nastool-remake/internal/auth"
 	"github.com/feimao999/nastool-remake/internal/config"
+	"github.com/feimao999/nastool-remake/internal/db"
 	"github.com/feimao999/nastool-remake/internal/webui"
 )
 
@@ -19,11 +21,28 @@ func main() {
 	cfg := config.Load()
 	startedAt := time.Now()
 
-	if err := os.MkdirAll(cfg.DataDir, 0o755); err != nil {
-		log.Fatalf("failed to create data dir %q: %v", cfg.DataDir, err)
+	database, err := db.Open(cfg.DataDir)
+	if err != nil {
+		log.Fatalf("failed to open database: %v", err)
+	}
+	defer func() {
+		if err := database.Close(); err != nil {
+			log.Printf("close database error: %v", err)
+		}
+	}()
+
+	authSvc := auth.NewService(database, cfg.DisableLocalLogin)
+	if err := authSvc.BootstrapFromEnv(context.Background()); err != nil {
+		log.Fatalf("failed to bootstrap admin account: %v", err)
 	}
 
-	router := api.NewRouter(cfg, startedAt, webui.Handler())
+	router := api.NewRouter(api.Dependencies{
+		Config:     cfg,
+		DB:         database,
+		Auth:       authSvc,
+		StartedAt:  startedAt,
+		WebHandler: webui.Handler(),
+	})
 	addr := ":" + cfg.Port
 
 	srv := &http.Server{
@@ -33,8 +52,8 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("Nastool Remake (%s) listening on http://127.0.0.1:%s (dataDir=%s, disableLocalLogin=%v)",
-			cfg.Version, cfg.Port, cfg.DataDir, cfg.DisableLocalLogin)
+		log.Printf("Nastool Remake (%s) listening on http://127.0.0.1:%s (db=%s, disableLocalLogin=%v)",
+			cfg.Version, cfg.Port, database.Path(), cfg.DisableLocalLogin)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("server error: %v", err)
 		}
