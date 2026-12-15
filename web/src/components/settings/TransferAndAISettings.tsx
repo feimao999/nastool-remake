@@ -50,6 +50,17 @@ export function TransferSettingsPanel() {
   const [catJson, setCatJson] = useState('')
   const [catEnabled, setCatEnabled] = useState(true)
   const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null)
+  const [tmdbTestFeedback, setTmdbTestFeedback] = useState<{ ok: boolean; msg: string } | null>(null)
+
+  const testTMDBMutation = useMutation({
+    mutationFn: () =>
+      apiRequest<{ ok: boolean; message: string }>('/api/settings/tmdb/test', {
+        method: 'POST',
+        body: JSON.stringify({ tmdbKey }),
+      }),
+    onSuccess: (res) => setTmdbTestFeedback({ ok: true, msg: res.message }),
+    onError: (err: Error) => setTmdbTestFeedback({ ok: false, msg: err.message }),
+  })
 
   useEffect(() => {
     if (settingsQuery.data) {
@@ -159,14 +170,46 @@ export function TransferSettingsPanel() {
               <label htmlFor="xfer-tmdb-key" className="text-sm font-medium">
                 TMDB API Key
               </label>
-              <SecretInput
-                id="xfer-tmdb-key"
-                value={tmdbKey}
-                onChange={setTmdbKey}
-                hasSaved={Boolean(form.hasTmdbKey)}
-                revealTarget="tmdb"
-                placeholder="用于媒体识别、剧集匹配与海报信息刮削"
-              />
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                <div className="flex-1">
+                  <SecretInput
+                    id="xfer-tmdb-key"
+                    value={tmdbKey}
+                    onChange={(v) => {
+                      setTmdbKey(v)
+                      setTmdbTestFeedback(null)
+                    }}
+                    hasSaved={Boolean(form.hasTmdbKey)}
+                    revealTarget="tmdb"
+                    placeholder="用于媒体识别、剧集匹配与海报信息刮削"
+                  />
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    setTmdbTestFeedback(null)
+                    testTMDBMutation.mutate()
+                  }}
+                  disabled={testTMDBMutation.isPending || (!tmdbKey.trim() && !form.hasTmdbKey)}
+                  className="shrink-0"
+                >
+                  <Sparkles className="h-4 w-4" />
+                  {testTMDBMutation.isPending ? '测试中...' : '测试有效性'}
+                </Button>
+              </div>
+              {tmdbTestFeedback ? (
+                <p
+                  className={cn(
+                    'text-xs',
+                    tmdbTestFeedback.ok
+                      ? 'text-[light-dark(#047857,#6ee7b7)]'
+                      : 'text-[light-dark(#be123c,#fda4af)]',
+                  )}
+                >
+                  {tmdbTestFeedback.msg}
+                </p>
+              ) : null}
               {form.hasTmdbKey && tmdbKey !== SECRET_UNCHANGED && tmdbKey === '' ? (
                 <div className="flex items-center justify-between text-xs text-[var(--color-muted)]">
                   <span>留空保存将清空当前已保存的 TMDB API Key</span>
@@ -449,6 +492,7 @@ export function AISettingsPanel() {
   })
 
   const [enabled, setEnabled] = useState(false)
+  const [priority, setPriority] = useState(false)
   const [provider, setProvider] = useState<AIConfigView['provider']>('openai')
   const [baseUrl, setBaseUrl] = useState('')
   const [apiKey, setApiKey] = useState('')
@@ -468,6 +512,7 @@ export function AISettingsPanel() {
     const c = aiQuery.data
     if (!c) return
     setEnabled(c.enabled)
+    setPriority(Boolean(c.priority))
     setProvider(c.provider)
     setBaseUrl(c.baseUrl)
     setModel(c.model)
@@ -495,6 +540,7 @@ export function AISettingsPanel() {
 
   const buildPayload = () => ({
     enabled,
+    priority,
     provider,
     baseUrl,
     apiKey,
@@ -589,7 +635,7 @@ export function AISettingsPanel() {
           AI 智能识别与合集说明
         </CardTitle>
         <CardDescription>
-          支持 OpenAI、Claude、Gemini 及本地 Ollama；仅当 TMDB 常规规则未匹配时自动触发二阶段 AI 识别与合集说明生成
+          支持 OpenAI、Claude、Gemini 及本地 Ollama；可按需选择兜底识别或开启「优先使用 AI 识别」
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -601,14 +647,30 @@ export function AISettingsPanel() {
           }}
           className="space-y-4"
         >
-          <div className="flex items-center justify-between rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/50 px-3.5 py-2.5">
-            <div>
-              <p className="text-sm font-medium">启用 AI 辅助识别兜底</p>
-              <p className="text-xs text-[var(--color-muted)]">
-                处理冷门剧场版、多季度番剧副标题及合集文件夹结构摘要
-              </p>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="flex items-center justify-between rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/50 px-3.5 py-2.5">
+              <div>
+                <p className="text-sm font-medium">启用 AI 辅助识别</p>
+                <p className="text-xs text-[var(--color-muted)]">
+                  处理冷门剧场版、多季度番剧副标题及合集文件夹结构摘要
+                </p>
+              </div>
+              <Switch checked={enabled} onCheckedChange={setEnabled} label="启用 AI 识别" />
             </div>
-            <Switch checked={enabled} onCheckedChange={setEnabled} label="启用 AI 识别" />
+            <div className="flex items-center justify-between rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/50 px-3.5 py-2.5">
+              <div>
+                <p className="text-sm font-medium">优先使用 AI 识别</p>
+                <p className="text-xs text-[var(--color-muted)]">
+                  开启后优先由 AI 识别片名，未命中再回退常规规则与 TMDB；关闭时仅作兜底
+                </p>
+              </div>
+              <Switch
+                checked={priority}
+                onCheckedChange={setPriority}
+                disabled={!enabled}
+                label="优先使用 AI 识别"
+              />
+            </div>
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2">

@@ -197,6 +197,7 @@ func (t TMDBInfo) EffectiveMediaType(parsed ParsedMeta) MediaType {
 // AIConfig configures AI-assisted recognition, smart season/episode offset, and folder summary generation.
 type AIConfig struct {
 	Enabled            bool   `json:"enabled"`
+	Priority           bool   `json:"priority"`
 	Provider           string `json:"provider"` // openai | claude | gemini | local
 	BaseURL            string `json:"baseUrl"`
 	APIKey             string `json:"apiKey,omitempty"`
@@ -210,6 +211,7 @@ type AIConfig struct {
 // AIConfigView is safe for returning to the UI without exposing secrets.
 type AIConfigView struct {
 	Enabled            bool   `json:"enabled"`
+	Priority           bool   `json:"priority"`
 	Provider           string `json:"provider"`
 	BaseURL            string `json:"baseUrl"`
 	HasAPIKey          bool   `json:"hasApiKey"`

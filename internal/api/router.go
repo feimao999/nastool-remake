@@ -11,6 +11,7 @@ import (
 	"github.com/feimao999/nastool-remake/internal/config"
 	"github.com/feimao999/nastool-remake/internal/db"
 	"github.com/feimao999/nastool-remake/internal/downloader"
+	"github.com/feimao999/nastool-remake/internal/indexer"
 	"github.com/feimao999/nastool-remake/internal/logbus"
 	"github.com/feimao999/nastool-remake/internal/media"
 	"github.com/feimao999/nastool-remake/internal/mikan"
@@ -40,6 +41,7 @@ type Dependencies struct {
 	Transfer   *transfer.Service
 	Mikan      *mikan.Service
 	Subscribe  *subscribe.Service
+	Indexer    *indexer.Service
 	Notify     *notify.Service
 	Backup     *backup.Service
 	LogBus     *logbus.Bus
@@ -58,6 +60,7 @@ type Server struct {
 	transfer     *transfer.Service
 	mikan        *mikan.Service
 	subscribe    *subscribe.Service
+	indexer      *indexer.Service
 	notify       *notify.Service
 	backup       *backup.Service
 	logBus       *logbus.Bus
@@ -89,10 +92,15 @@ func NewRouter(deps Dependencies) http.Handler {
 	if mikanSvc == nil {
 		mikanSvc = mikan.NewService(deps.DB, recSvc, dlSvc, mediaSvc)
 	}
+	idxSvc := deps.Indexer
+	if idxSvc == nil {
+		idxSvc = indexer.NewService(deps.DB, recSvc)
+	}
 	subSvc := deps.Subscribe
 	if subSvc == nil {
 		subSvc = subscribe.NewService(deps.DB, recSvc, dlSvc, mediaSvc)
 	}
+	subSvc.SetIndexer(idxSvc)
 	notifySvc := deps.Notify
 	if notifySvc == nil {
 		notifySvc = notify.NewService(deps.DB)
@@ -118,6 +126,7 @@ func NewRouter(deps Dependencies) http.Handler {
 		transfer:     xferSvc,
 		mikan:        mikanSvc,
 		subscribe:    subSvc,
+		indexer:      idxSvc,
 		notify:       notifySvc,
 		backup:       backupSvc,
 		logBus:       bus,
@@ -193,6 +202,10 @@ func NewRouter(deps Dependencies) http.Handler {
 
 	mux.HandleFunc("GET /api/settings/transfer", s.requireAuth(s.handleGetTransferSettings))
 	mux.HandleFunc("PUT /api/settings/transfer", s.requireAuth(s.handleUpdateTransferSettings))
+	mux.HandleFunc("POST /api/settings/tmdb/test", s.requireAuth(s.handleTestTMDBKey))
+	mux.HandleFunc("GET /api/settings/indexers", s.requireAuth(s.handleGetIndexerSettings))
+	mux.HandleFunc("PUT /api/settings/indexers", s.requireAuth(s.handleUpdateIndexerSettings))
+	mux.HandleFunc("POST /api/settings/indexers/test", s.requireAuth(s.handleTestIndexerSite))
 	mux.HandleFunc("GET /api/settings/categories", s.requireAuth(s.handleGetCategorySettings))
 	mux.HandleFunc("PUT /api/settings/categories", s.requireAuth(s.handleUpdateCategorySettings))
 	mux.HandleFunc("POST /api/settings/categories/reset", s.requireAuth(s.handleResetCategorySettings))
@@ -221,6 +234,7 @@ func NewRouter(deps Dependencies) http.Handler {
 	mux.HandleFunc("GET /api/media/tmdb-image", s.requireAuth(s.handleTMDBImageProxy))
 
 	// Mikan chasing & Tampermonkey webhook
+	mux.HandleFunc("GET /mikan.user.js", s.handleMikanUserscriptDirect)
 	mux.HandleFunc("POST /api/mikan/push", s.handleMikanPush)
 	mux.HandleFunc("OPTIONS /api/mikan/push", s.handleMikanPush)
 	mux.HandleFunc("GET /api/mikan/presets", s.requireAuth(s.handleMikanPresets))
@@ -236,12 +250,14 @@ func NewRouter(deps Dependencies) http.Handler {
 	mux.HandleFunc("POST /api/mikan/subs/{id}/check", s.requireAuth(s.handleCheckMikanSub))
 	mux.HandleFunc("POST /api/mikan/subs/{id}/rescrape", s.requireAuth(s.handleRescrapeMikanSub))
 	mux.HandleFunc("GET /api/mikan/subs/{id}/missing", s.requireAuth(s.handleMikanMissing))
+	mux.HandleFunc("GET /api/mikan/subs/{id}/tmdb-episodes", s.requireAuth(s.handleGetMikanTMDBEpisodes))
 	mux.HandleFunc("POST /api/mikan/subs/{id}/preview", s.requireAuth(s.handlePreviewMikanSub))
 	mux.HandleFunc("POST /api/mikan/subs/{id}/download", s.requireAuth(s.handleDownloadMikanItem))
 	mux.HandleFunc("POST /api/mikan/subs/{id}/episode", s.requireAuth(s.handleMarkMikanEpisode))
 	mux.HandleFunc("POST /api/mikan/preview", s.requireAuth(s.handlePreviewMikanRaw))
 	mux.HandleFunc("GET /api/mikan/history", s.requireAuth(s.handleListMikanHistory))
 	mux.HandleFunc("DELETE /api/mikan/history/{id}", s.requireAuth(s.handleDeleteMikanHistory))
+	mux.HandleFunc("POST /api/mikan/history/{id}/resubscribe", s.requireAuth(s.handleResubscribeMikanHistory))
 
 	// Movie/TV subscriptions & custom RSS tasks
 	mux.HandleFunc("GET /api/subscribe/search", s.requireAuth(s.handleSubscribeSearch))

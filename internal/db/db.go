@@ -350,6 +350,14 @@ CREATE INDEX IF NOT EXISTS idx_tmdb_cache_tmdb_id ON tmdb_cache(tmdb_id);
 CREATE INDEX IF NOT EXISTS idx_tmdb_cache_updated ON tmdb_cache(updated_at DESC);
 `,
 	},
+	{
+		version: 8,
+		name:    "mikan_hidden_and_offset_cache",
+		upSQL: `
+ALTER TABLE mikan_subscriptions ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE mikan_subscriptions ADD COLUMN cached_ep_offset_json TEXT NOT NULL DEFAULT '';
+`,
+	},
 }
 
 func openSQLite(dbPath string) (*sql.DB, error) {

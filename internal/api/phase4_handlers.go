@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -158,14 +159,7 @@ func (s *Server) handleGetMikanUserscript(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusInternalServerError, "mikan_settings_failed", err.Error())
 		return
 	}
-	origin := strings.TrimSpace(r.URL.Query().Get("origin"))
-	if origin == "" {
-		scheme := "http"
-		if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
-			scheme = "https"
-		}
-		origin = scheme + "://" + r.Host
-	}
+	origin := s.resolveRequestOrigin(r)
 	script := mikan.BuildUserscript(origin, cfg.APIKey, cfg.MikanDomain)
 	if r.URL.Query().Get("download") == "1" {
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
@@ -175,10 +169,51 @@ func (s *Server) handleGetMikanUserscript(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"apiKey":  cfg.APIKey,
-		"pushUrl": strings.TrimRight(origin, "/") + "/api/mikan/push?apikey=" + cfg.APIKey,
-		"script":  script,
+		"apiKey":     cfg.APIKey,
+		"pushUrl":    strings.TrimRight(origin, "/") + "/api/mikan/push?apikey=" + cfg.APIKey,
+		"installUrl": "/mikan.user.js?origin=" + url.QueryEscape(origin),
+		"script":     script,
 	})
+}
+
+// handleMikanUserscriptDirect serves /mikan.user.js without attachment header so Tampermonkey opens its one-click install UI.
+func (s *Server) handleMikanUserscriptDirect(w http.ResponseWriter, r *http.Request) {
+	authorized := false
+	if sess, ok := s.currentSession(r); ok && sess != nil {
+		authorized = true
+	} else if key := strings.TrimSpace(r.URL.Query().Get("apikey")); key != "" && s.mikan.VerifyAPIKey(r.Context(), key) {
+		authorized = true
+	}
+	if !authorized {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "请先登录 Nastool Remake 再安装油猴脚本")
+		return
+	}
+	cfg, err := s.mikan.GetDefaultSettings(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "mikan_settings_failed", err.Error())
+		return
+	}
+	origin := s.resolveRequestOrigin(r)
+	script := mikan.BuildUserscript(origin, cfg.APIKey, cfg.MikanDomain)
+	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	if r.URL.Query().Get("download") == "1" {
+		w.Header().Set("Content-Disposition", `attachment; filename="nastool-remake-mikan.user.js"`)
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(script))
+}
+
+func (s *Server) resolveRequestOrigin(r *http.Request) string {
+	origin := strings.TrimSpace(r.URL.Query().Get("origin"))
+	if origin != "" {
+		return strings.TrimRight(origin, "/")
+	}
+	scheme := "http"
+	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+		scheme = "https"
+	}
+	return scheme + "://" + r.Host
 }
 
 func (s *Server) handleListMikanSubs(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
@@ -275,6 +310,17 @@ func (s *Server) handleMikanMissing(w http.ResponseWriter, r *http.Request, _ *a
 	writeJSON(w, http.StatusOK, rep)
 }
 
+func (s *Server) handleGetMikanTMDBEpisodes(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	season, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("season")))
+	forceRefresh := r.URL.Query().Get("refresh") == "1" || strings.EqualFold(r.URL.Query().Get("refresh"), "true")
+	res, err := s.mikan.GetTMDBEpisodes(r.Context(), r.PathValue("id"), season, forceRefresh)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "mikan_tmdb_episodes_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) handlePreviewMikanSub(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
 	var override mikan.Subscription
 	_ = decodeJSON(r, &override)
@@ -318,15 +364,17 @@ func (s *Server) handleDownloadMikanItem(w http.ResponseWriter, r *http.Request,
 
 func (s *Server) handleMarkMikanEpisode(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
 	var body struct {
-		Action     string `json:"action"`
-		EpisodeKey string `json:"episodeKey"`
-		Enclosure  string `json:"enclosure"`
+		Action      string   `json:"action"`
+		EpisodeKey  string   `json:"episodeKey"`
+		Enclosure   string   `json:"enclosure"`
+		EpisodeKeys []string `json:"episodeKeys"`
+		Enclosures  []string `json:"enclosures"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
-	sub, err := s.mikan.MarkEpisodeState(r.Context(), r.PathValue("id"), body.Action, body.EpisodeKey, body.Enclosure)
+	sub, err := s.mikan.MarkEpisodeStateBulk(r.Context(), r.PathValue("id"), body.Action, body.EpisodeKey, body.Enclosure, body.EpisodeKeys, body.Enclosures)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "mikan_mark_failed", err.Error())
 		return
@@ -349,6 +397,15 @@ func (s *Server) handleDeleteMikanHistory(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleResubscribeMikanHistory(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	sub, err := s.mikan.ResubscribeHistory(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "mikan_resubscribe_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "item": sub})
 }
 
 // --- Media Subscriptions & Custom RSS Handlers ---

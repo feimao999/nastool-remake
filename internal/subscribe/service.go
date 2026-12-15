@@ -17,6 +17,7 @@ import (
 
 	"github.com/feimao999/nastool-remake/internal/db"
 	"github.com/feimao999/nastool-remake/internal/downloader"
+	"github.com/feimao999/nastool-remake/internal/indexer"
 	"github.com/feimao999/nastool-remake/internal/media"
 	"github.com/feimao999/nastool-remake/internal/recognizer"
 	"github.com/feimao999/nastool-remake/internal/rss"
@@ -30,11 +31,17 @@ type Service struct {
 	recognizer *recognizer.Service
 	downloader *downloader.Service
 	media      *media.Service
+	indexer    *indexer.Service
 	mu         sync.Mutex
 	schedMu    sync.Mutex
 	notifyFn   func(ctx context.Context, event, title, text string)
 	lastRunAt  time.Time
 	nextRunAt  time.Time
+}
+
+// SetIndexer attaches the builtin public indexer service for automatic movie/TV search fallback.
+func (s *Service) SetIndexer(idx *indexer.Service) {
+	s.indexer = idx
 }
 
 // SetNotifier registers an optional callback for RSS download push notifications.
@@ -373,6 +380,9 @@ func (s *Service) CheckOneSubscription(ctx context.Context, id int64) (MediaSubs
 				sub.State = "completed"
 			}
 		}
+		if sub.State == "active" && (!sub.InLibrary || sub.OverEdition) {
+			s.searchBuiltinIndexersForSub(ctx, &sub)
+		}
 		sub.LastCheckAt = time.Now().Format(time.RFC3339)
 		sub.UpdatedAt = sub.LastCheckAt
 		if err := s.saveMediaSub(ctx, sub); err != nil {
@@ -433,6 +443,9 @@ func (s *Service) CheckOneSubscription(ctx context.Context, id int64) (MediaSubs
 		}
 	}
 	sub.LackEpisodes = lack
+	if sub.State == "active" && (len(sub.LackEpisodes) > 0 || sub.OverEdition) {
+		s.searchBuiltinIndexersForSub(ctx, &sub)
+	}
 	if sub.MediaOnline && sub.TotalEpisodes > 0 && len(airedEps) >= sub.TotalEpisodes && len(libSet) >= sub.TotalEpisodes && !sub.OverEdition && sub.State == "active" {
 		sub.State = "completed"
 	}
@@ -442,6 +455,163 @@ func (s *Service) CheckOneSubscription(ctx context.Context, id int64) (MediaSubs
 		return MediaSubscription{}, err
 	}
 	return sub, nil
+}
+
+// searchBuiltinIndexersForSub queries enabled public builtin indexers for a movie or missing TV episodes.
+func (s *Service) searchBuiltinIndexersForSub(ctx context.Context, sub *MediaSubscription) {
+	if s.indexer == nil || s.downloader == nil || sub == nil {
+		return
+	}
+	queries := []string{}
+	addQuery := func(q string) {
+		q = strings.TrimSpace(q)
+		if q == "" {
+			return
+		}
+		for _, ex := range queries {
+			if strings.EqualFold(ex, q) {
+				return
+			}
+		}
+		queries = append(queries, q)
+	}
+	addQuery(sub.Keyword)
+	addQuery(sub.Name)
+	if len(queries) == 0 {
+		return
+	}
+
+	var hits []indexer.TorrentResult
+	seenEnc := make(map[string]struct{})
+	for _, q := range queries {
+		res, err := s.indexer.SearchEnabled(ctx, q)
+		if err != nil {
+			continue
+		}
+		for _, h := range res {
+			if _, ok := seenEnc[h.Enclosure]; ok {
+				continue
+			}
+			seenEnc[h.Enclosure] = struct{}{}
+			hits = append(hits, h)
+		}
+		if len(hits) >= 20 {
+			break
+		}
+	}
+	if len(hits) == 0 {
+		return
+	}
+
+	lackSet := make(map[int]bool, len(sub.LackEpisodes))
+	for _, ep := range sub.LackEpisodes {
+		lackSet[ep] = true
+	}
+
+	pushed := 0
+	for _, hit := range hits {
+		if ctx.Err() != nil {
+			break
+		}
+		if s.isEnclosureProcessed(ctx, hit.Enclosure) {
+			continue
+		}
+		if ok, _ := rss.MatchRule(hit.Title, hit.SizeBytes, sub.IncludeRule, sub.ExcludeRule, sub.MinSizeMB, sub.MaxSizeMB); !ok {
+			continue
+		}
+
+		var epNum int
+		matched := false
+		if s.recognizer != nil {
+			parsed := recognizer.ParseFilename(hit.Title, nil)
+			if sub.MediaType == "movie" {
+				if matchesSubName(hit.Title, parsed.Title, sub) {
+					matched = true
+				}
+			} else {
+				targetSeason := maxInt(sub.Season, 1)
+				parsedSeason := parsed.SeasonNumber()
+				if parsedSeason == 0 {
+					parsedSeason = targetSeason
+				}
+				if parsedSeason == targetSeason && matchesSubName(hit.Title, parsed.Title, sub) {
+					if len(parsed.Episodes) == 1 {
+						ep := parsed.Episodes[0]
+						if lackSet[ep] || sub.OverEdition {
+							epNum = ep
+							matched = true
+						}
+					} else if len(parsed.Episodes) > 1 {
+						for _, ep := range parsed.Episodes {
+							if lackSet[ep] {
+								epNum = ep
+								matched = true
+								break
+							}
+						}
+					}
+				}
+			}
+		} else if matchesSubName(hit.Title, hit.Title, sub) {
+			matched = true
+		}
+
+		if !matched {
+			continue
+		}
+
+		dlErr := s.downloader.AddWithDefaults(ctx, downloader.AddTorrentRequest{
+			DownloaderID: sub.DownloaderID,
+			URLs:         hit.Enclosure,
+			SavePath:     sub.SavePath,
+			Category:     sub.Category,
+			Tags:         sub.Tags,
+		})
+		if dlErr != nil {
+			var cdErr *downloader.CooldownError
+			if errors.As(dlErr, &cdErr) {
+				break
+			}
+			continue
+		}
+
+		pushed++
+		s.recordRSSHistory(ctx, RSSTask{ID: 0, Name: "内建索引器:" + hit.SiteName}, hit.Title, hit.Enclosure, sub.MediaType, sub.TMDBID, sub.Season, epNum, hit.SizeBytes)
+		if sub.MediaType == "movie" {
+			// Push at most one best matching release per check for a movie.
+			break
+		}
+		if epNum > 0 {
+			if !containsInt(sub.DownloadedEpisodes, epNum) {
+				sub.DownloadedEpisodes = append(sub.DownloadedEpisodes, epNum)
+				sort.Ints(sub.DownloadedEpisodes)
+			}
+			sub.LackEpisodes = removeInt(sub.LackEpisodes, epNum)
+			delete(lackSet, epNum)
+			if len(lackSet) == 0 && !sub.OverEdition {
+				break
+			}
+		}
+	}
+	if pushed > 0 {
+		slog.Info("builtin indexer pushed torrents for subscription", "sub", sub.Name, "pushed", pushed)
+		s.notify(ctx, "download", "内建索引器推送下载", fmt.Sprintf("订阅《%s》通过内建索引器命中并推送 %d 个资源到 qBittorrent", sub.Name, pushed))
+	}
+}
+
+func matchesSubName(rawTitle, parsedTitle string, sub *MediaSubscription) bool {
+	haystack := strings.ToLower(rawTitle + " " + parsedTitle)
+	candidates := []string{sub.Name, sub.Keyword}
+	for _, c := range candidates {
+		c = strings.TrimSpace(c)
+		if c == "" {
+			continue
+		}
+		if strings.Contains(haystack, strings.ToLower(c)) {
+			return true
+		}
+	}
+	return false
 }
 
 // GetMissingReport returns detailed episode-by-episode comparison for a TV subscription.

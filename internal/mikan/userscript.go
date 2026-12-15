@@ -28,12 +28,14 @@ func BuildUserscript(serverOrigin, apiKey, customDomain string) string {
 	}
 
 	return fmt.Sprintf(`// ==UserScript==
-// @name         Nastool Remake - Mikan 一键追番
+// @name         Nastool Remake - Mikan 一键订阅
 // @namespace    https://github.com/feimao999/nastool-remake
-// @version      1.0.0
-// @description  在 Mikan（蜜柑计划）的 RSS 链接旁添加「+ 追番」按钮，一键推送至 Nastool Remake
+// @version      1.1.0
+// @description  在 Mikan（蜜柑计划）的 RSS 链接旁添加「+ nastool-R」按钮，一键推送至 Nastool Remake
 // @match        https://mikanani.me/*
+// @match        https://*.mikanani.me/*
 // @match        https://mikanime.tv/*
+// @match        https://*.mikanime.tv/*
 %s// @grant        GM_xmlhttpRequest
 // @connect      %s
 // @connect      *
@@ -97,7 +99,12 @@ func BuildUserscript(serverOrigin, apiKey, customDomain string) string {
       posterUrl = extractPoster(posterEl);
       const subBar = rssAnchor.closest('.subgroup-text, .m-detail-subgroup-title');
       if (subBar) {
-        subgroupName = subBar.textContent.replace('RSS', '').replace('+ 追番', '').trim();
+        subgroupName = subBar.textContent
+          .replace('RSS', '')
+          .replace('+ nastool-R', '')
+          .replace('✓ 已订阅', '')
+          .replace('✓ 已在订阅', '')
+          .trim();
       }
     }
 
@@ -128,7 +135,7 @@ func BuildUserscript(serverOrigin, apiKey, customDomain string) string {
 
       const btn = document.createElement('a');
       btn.href = 'javascript:void(0)';
-      btn.textContent = '+ 追番';
+      btn.textContent = '+ nastool-R';
       Object.assign(btn.style, {
         display: 'inline-block',
         marginLeft: '8px',
@@ -148,7 +155,7 @@ func BuildUserscript(serverOrigin, apiKey, customDomain string) string {
         e.stopPropagation();
         const payload = collectContext(a);
         const orig = btn.textContent;
-        btn.textContent = '推送中...';
+        btn.textContent = '发送中...';
 
         GM_xmlhttpRequest({
           method: 'POST',
@@ -161,26 +168,30 @@ func BuildUserscript(serverOrigin, apiKey, customDomain string) string {
               const data = JSON.parse(res.responseText || '{}');
               if (res.status >= 200 && res.status < 300) {
                 if (data.duplicate) {
-                  btn.textContent = '✓ 已订阅';
+                  btn.textContent = '✓ 已在订阅';
                   btn.style.backgroundColor = '#d97706';
-                  showToast(data.message || '该番剧已在追番列表中', 'warn');
+                  showToast(data.message || '该番剧已在订阅中，无需重复添加', 'warn');
                 } else {
-                  btn.textContent = '✓ 已加入';
+                  btn.textContent = '✓ 已订阅';
                   btn.style.backgroundColor = '#10b981';
-                  showToast(data.message || '已添加至 Nastool Remake 追番', true);
+                  showToast(data.message || '已同步到 Nastool Remake Mikan 订阅', true);
                 }
               } else {
                 btn.textContent = orig;
-                showToast('推送失败：' + (data.error || res.statusText), false);
+                showToast('添加失败：' + (data.error || data.message || res.statusText), false);
               }
             } catch (err) {
               btn.textContent = orig;
-              showToast('响应解析失败', false);
+              showToast('解析响应失败：HTTP ' + res.status, false);
             }
           },
           onerror: () => {
             btn.textContent = orig;
-            showToast('无法连接到 Nastool Remake：' + SERVER_URL, false);
+            showToast('无法连接 Nastool Remake：请检查地址 ' + SERVER_URL, false);
+          },
+          ontimeout: () => {
+            btn.textContent = orig;
+            showToast('连接 Nastool Remake 超时', false);
           }
         });
       });

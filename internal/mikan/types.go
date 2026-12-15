@@ -22,58 +22,97 @@ var DefaultQuickPresets = []QuickPreset{
 
 // DefaultSettings configures global Mikan chasing defaults.
 type DefaultSettings struct {
-	MikanDomain          string   `json:"mikanDomain"`
-	APIKey               string   `json:"apiKey"`
-	IntervalMinutes      int      `json:"intervalMinutes"`
-	AutoComplete         bool     `json:"autoComplete"`
-	UseProxy             bool     `json:"useProxy"`
-	DefaultQuickIncludes []string `json:"defaultQuickIncludes"`
-	DefaultCustomInclude string   `json:"defaultCustomInclude"`
-	DefaultCustomExclude string   `json:"defaultCustomExclude"`
+	MikanDomain           string   `json:"mikanDomain"`
+	APIKey                string   `json:"apiKey"`
+	DefaultEnableDownload bool     `json:"defaultEnableDownload"`
+	GlobalIntervalEnable  bool     `json:"globalIntervalEnable"`
+	IntervalMinutes       int      `json:"intervalMinutes"`
+	AutoComplete          bool     `json:"autoComplete"`
+	DefaultDownloaderID   string   `json:"defaultDownloaderId"`
+	DefaultSavePath       string   `json:"defaultSavePath"`
+	UseProxy              bool     `json:"useProxy"`
+	DefaultQuickIncludes  []string `json:"defaultQuickIncludes"`
+	DefaultCustomInclude  string   `json:"defaultCustomInclude"`
+	DefaultCustomExclude  string   `json:"defaultCustomExclude"`
+}
+
+// CachedEpOffset caches an auto-resolved season/episode offset on a subscription card.
+type CachedEpOffset struct {
+	TMDBID int `json:"tmdbId"`
+	Season int `json:"season"`
+	Offset int `json:"offset"`
 }
 
 // Subscription represents one Mikan anime chasing card.
 type Subscription struct {
-	ID                  string         `json:"id"`
-	BangumiID           string         `json:"bangumiId"`
-	SubgroupID          string         `json:"subgroupId"`
-	Name                string         `json:"name"`
-	RawName             string         `json:"rawName"`
-	SubgroupName        string         `json:"subgroupName"`
-	RSSURL              string         `json:"rssUrl"`
-	BangumiURL          string         `json:"bangumiUrl"`
-	TMDBID              int            `json:"tmdbId"`
-	Year                string         `json:"year"`
-	Season              int            `json:"season"`
-	PosterURL           string         `json:"posterUrl"`
-	BackdropURL         string         `json:"backdropUrl"`
-	Overview            string         `json:"overview"`
-	AirWeekday          int            `json:"airWeekday"` // 0=Sun..6=Sat, -1=unknown
-	TotalEpisodes       int            `json:"totalEpisodes"`
-	ManualTotalEpisodes bool           `json:"manualTotalEpisodes"`
-	TMDBEpCheckCount    int            `json:"tmdbEpCheckCount"`
-	NextTMDBEpCheckTS   int64          `json:"nextTmdbEpCheckTs"`
-	AutoComplete        bool           `json:"autoComplete"`
-	DisableOffset       bool           `json:"disableOffset"`
-	OffsetValue         int            `json:"offsetValue"`
-	Enabled             bool           `json:"enabled"`
-	IntervalMinutes     int            `json:"intervalMinutes"`
-	QuickIncludes       []string       `json:"quickIncludes"`
-	CustomInclude       string         `json:"customInclude"`
-	CustomExclude       string         `json:"customExclude"`
-	SavePath            string         `json:"savePath"`
-	Category            string         `json:"category"`
-	Tags                string         `json:"tags"`
-	DownloaderID        string         `json:"downloaderId"`
-	DownloadedEnclosures []string      `json:"downloadedEnclosures"`
-	DownloadedEpisodes  []string       `json:"downloadedEpisodes"`
-	EpisodeVersions     map[string]int `json:"episodeVersions"`
-	FailedEnclosures    map[string]int `json:"failedEnclosures"`
-	DownloadCount       int            `json:"downloadCount"`
-	LastCheckAt         string         `json:"lastCheckAt"`
-	LastError           string         `json:"lastError"`
-	CreatedAt           string         `json:"createdAt"`
-	UpdatedAt           string         `json:"updatedAt"`
+	ID                   string          `json:"id"`
+	BangumiID            string          `json:"bangumiId"`
+	SubgroupID           string          `json:"subgroupId"`
+	Name                 string          `json:"name"`
+	RawName              string          `json:"rawName"`
+	SubgroupName         string          `json:"subgroupName"`
+	RSSURL               string          `json:"rssUrl"`
+	BangumiURL           string          `json:"bangumiUrl"`
+	TMDBID               int             `json:"tmdbId"`
+	Year                 string          `json:"year"`
+	Season               int             `json:"season"`
+	PosterURL            string          `json:"posterUrl"`
+	BackdropURL          string          `json:"backdropUrl"`
+	Overview             string          `json:"overview"`
+	AirWeekday           int             `json:"airWeekday"` // 0=Sun..6=Sat, -1=unknown
+	TotalEpisodes        int             `json:"totalEpisodes"`
+	ManualTotalEpisodes  bool            `json:"manualTotalEpisodes"`
+	TMDBEpCheckCount     int             `json:"tmdbEpCheckCount"`
+	NextTMDBEpCheckTS    int64           `json:"nextTmdbEpCheckTs"`
+	AutoComplete         bool            `json:"autoComplete"`
+	DisableOffset        bool            `json:"disableOffset"`
+	OffsetValue          int             `json:"offsetValue"`
+	CachedEpOffset       *CachedEpOffset `json:"cachedEpOffset,omitempty"`
+	Hidden               bool            `json:"hidden"`
+	Enabled              bool            `json:"enabled"`
+	EnabledOverride      *bool           `json:"enabledOverride,omitempty"`
+	IntervalMinutes      int             `json:"intervalMinutes"`
+	QuickIncludes        []string        `json:"quickIncludes"`
+	CustomInclude        string          `json:"customInclude"`
+	CustomExclude        string          `json:"customExclude"`
+	SavePath             string          `json:"savePath"`
+	Category             string          `json:"category"`
+	Tags                 string          `json:"tags"`
+	DownloaderID         string          `json:"downloaderId"`
+	DownloadedEnclosures []string        `json:"downloadedEnclosures"`
+	DownloadedEpisodes   []string        `json:"downloadedEpisodes"`
+	EpisodeVersions      map[string]int  `json:"episodeVersions"`
+	FailedEnclosures     map[string]int  `json:"failedEnclosures"`
+	DownloadCount        int             `json:"downloadCount"`
+	LastCheckAt          string          `json:"lastCheckAt"`
+	LastError            string          `json:"lastError"`
+	CreatedAt            string          `json:"createdAt"`
+	UpdatedAt            string          `json:"updatedAt"`
+}
+
+// TMDBSeasonSummary describes one TMDB season for multi-season episode inspection.
+type TMDBSeasonSummary struct {
+	SeasonNumber int    `json:"seasonNumber"`
+	Name         string `json:"name"`
+	EpisodeCount int    `json:"episodeCount"`
+	AirDate      string `json:"airDate,omitempty"`
+}
+
+// TMDBEpisodesResponse returns multi-season TMDB episodes for a Mikan subscription.
+type TMDBEpisodesResponse struct {
+	TMDBID        int                   `json:"tmdbId"`
+	ShowName      string                `json:"showName"`
+	ViewedSeason  int                   `json:"viewedSeason"`
+	CurrentSeason int                   `json:"currentSeason"`
+	Seasons       []TMDBSeasonSummary   `json:"seasons"`
+	Episodes      []TMDBEpisodeTableRow `json:"episodes"`
+}
+
+// TMDBEpisodeTableRow represents one episode row inside the TMDB episode table.
+type TMDBEpisodeTableRow struct {
+	EpisodeNumber int    `json:"episodeNumber"`
+	Name          string `json:"name"`
+	AirDate       string `json:"airDate,omitempty"`
 }
 
 // UserscriptPayload is posted by the Nastool Remake Tampermonkey script.

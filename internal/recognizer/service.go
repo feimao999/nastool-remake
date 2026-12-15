@@ -266,14 +266,37 @@ func (s *Service) SearchTMDB(ctx context.Context, query string, mtype MediaType,
 	}
 }
 
-// Recognize identifies a filename/path using custom words, regex parser, TMDB API, and AI fallback.
+// TestTMDBKey verifies a provided or saved TMDB API key (respecting __UNCHANGED__ sentinel).
+func (s *Service) TestTMDBKey(ctx context.Context, rawKey string) (string, error) {
+	savedKey, proxy := s.LoadTMDBAndProxy(ctx)
+	key := strings.TrimSpace(rawKey)
+	if key == "" || key == secretUnchangedSentinel {
+		key = savedKey
+	}
+	if key == "" {
+		return "", errors.New("请先填写 TMDB API Key")
+	}
+	return s.tmdb.TestAPIKey(ctx, key, proxy)
+}
+
+// RecognizeOptions controls optional behaviors during recognition (e.g. cache bypass for tests).
+type RecognizeOptions struct {
+	BypassCache bool
+}
+
+// Recognize identifies a filename/path using custom words, regex parser, TMDB API, and AI recognition.
 // If hintTMDBID > 0, it loads that TMDB item directly (manual identification).
 func (s *Service) Recognize(ctx context.Context, input string, hintTMDBID int, hintType MediaType) RecognizeResult {
-	return s.RecognizeWithBatch(ctx, input, hintTMDBID, hintType, nil)
+	return s.RecognizeWithOptions(ctx, input, hintTMDBID, hintType, nil, RecognizeOptions{})
 }
 
 // RecognizeWithBatch performs filename recognition with optional multi-file batch season statistics for smart offset alignment.
 func (s *Service) RecognizeWithBatch(ctx context.Context, input string, hintTMDBID int, hintType MediaType, batch *BatchSeasonStats) RecognizeResult {
+	return s.RecognizeWithOptions(ctx, input, hintTMDBID, hintType, batch, RecognizeOptions{})
+}
+
+// RecognizeWithOptions performs filename recognition with explicit cache and batch options.
+func (s *Service) RecognizeWithOptions(ctx context.Context, input string, hintTMDBID int, hintType MediaType, batch *BatchSeasonStats, opts RecognizeOptions) RecognizeResult {
 	words, _ := s.ListCustomWords(ctx)
 	parsed := ParseFilename(input, words)
 	if hintType == MediaTypeMovie || hintType == MediaTypeTV || hintType == MediaTypeAnime {
@@ -317,19 +340,21 @@ func (s *Service) RecognizeWithBatch(ctx context.Context, input string, hintTMDB
 		return res
 	}
 
-	// Stage 0: Check persistent TMDB recognition cache (rolling TTL, supports user-edited title override).
-	if cacheKey, _ := BuildTMDBCacheKey(parsed); cacheKey != "" {
+	// Stage 0: Check persistent TMDB recognition cache (unless bypassed by recognition test).
+	if opts.BypassCache {
+		s.logAI("INFO", "[名称识别测试] 输入: %q | 已强制跳过本地 TMDB 缓存，执行全新识别并刷新缓存", input)
+	} else if cacheKey, _ := BuildTMDBCacheKey(parsed); cacheKey != "" {
 		if entry, ok := s.LookupTMDBCache(ctx, cacheKey); ok {
 			if info, err := s.tmdb.GetDetail(ctx, tmdbKey, proxy, entry.MediaType, entry.TMDBID); err == nil {
 				if strings.TrimSpace(entry.Title) != "" {
 					info.Title = entry.Title
 				}
+				s.logAI("INFO", "[识别流程] 输入: %q | 命中 TMDB 持久缓存 《%s》(#%d)，跳过 TMDB/AI 重复查询", input, info.Title, info.ID)
 				return s.buildMatchedResult(ctx, tmdbKey, proxy, aiCfg, cats, info, parsed, batch, input, "cache", 0.98)
 			}
 		}
 	}
 
-	// Stage 1: Rule-based TMDB matching across parsed queries.
 	var collectedCandidates []TMDBCandidate
 	seenCand := make(map[string]struct{})
 	addCands := func(cands []TMDBCandidate) {
@@ -343,6 +368,111 @@ func (s *Service) RecognizeWithBatch(ctx context.Context, input string, hintTMDB
 		}
 	}
 
+	// Helper to run two-phase AI recognition (extract clean queries -> TMDB lookup -> AI select).
+	runAIRecognition := func(modeLabel string) (*RecognizeResult, bool) {
+		normAI := NormalizeAIConfig(aiCfg)
+		s.logAI("INFO", "[%s] 输入: %q | 规则预解析: title=%q year=%q type=%s queries=%v | 模型: %s/%s | 原生联网=%v Tavily=%v",
+			modeLabel, input, parsed.Title, parsed.Year, parsed.Type, parsed.SearchQueries,
+			normAI.Provider, normAI.Model, normAI.WebSearch && normAI.Provider != "local", normAI.TavilyEnabled && normAI.TavilyAPIKey != "")
+		extracted, err := s.ai.ExtractMediaName(ctx, aiCfg, proxy, input)
+		if err != nil {
+			res.Warnings = append(res.Warnings, "AI 第一阶段解析失败: "+err.Error())
+			return nil, false
+		}
+		if extracted == nil {
+			return nil, false
+		}
+		if extracted.Season != nil && parsed.Season == nil {
+			parsed.Season = extracted.Season
+		}
+		if extracted.Episode != nil && len(parsed.Episodes) == 0 {
+			parsed.Episodes = []int{*extracted.Episode}
+		}
+		if extracted.Year != "" && parsed.Year == "" {
+			parsed.Year = extracted.Year
+		}
+		if extracted.Type == "movie" {
+			parsed.Type = MediaTypeMovie
+		} else if extracted.Type == "tv" && parsed.Type == MediaTypeMovie {
+			if parsed.IsAnime {
+				parsed.Type = MediaTypeAnime
+			} else {
+				parsed.Type = MediaTypeTV
+			}
+		}
+		res.Parsed = parsed
+
+		aiQueries := collectAIQueries(extracted)
+		for _, aq := range aiQueries {
+			var cands []TMDBCandidate
+			if parsed.Type == MediaTypeMovie {
+				cands, _ = s.tmdb.SearchMovies(ctx, tmdbKey, proxy, aq, parsed.Year)
+			} else {
+				cands, _ = s.tmdb.SearchTV(ctx, tmdbKey, proxy, aq, parsed.Year)
+			}
+			if len(cands) == 0 {
+				cands, _ = s.tmdb.SearchMulti(ctx, tmdbKey, proxy, aq)
+			}
+			addCands(cands)
+		}
+		s.logAI("INFO", "[AI 关键词查 TMDB] 提取片名=%q 英文名=%q 关键词=%v | 汇总候选=%d 条",
+			extracted.Title, extracted.EnTitle, aiQueries, len(collectedCandidates))
+
+		if len(collectedCandidates) == 0 {
+			s.logAI("WARN", "[AI 识别未匹配] TMDB 未返回任何候选结果")
+			return nil, false
+		}
+
+		for _, aq := range aiQueries {
+			if best, conf := pickExactCandidate(ctx, s.tmdb, tmdbKey, proxy, parsed, aq, collectedCandidates); best != nil {
+				if info, err := s.tmdb.GetDetail(ctx, tmdbKey, proxy, best.Type, best.ID); err == nil {
+					s.logAI("INFO", "[AI 最终匹配成功 (精确命中)] TMDB #%d 《%s》(%s) [%s]", info.ID, info.Title, info.Year, info.Type)
+					s.SaveTMDBCache(ctx, parsed, info, "ai+tmdb")
+					matched := s.buildMatchedResult(ctx, tmdbKey, proxy, aiCfg, cats, info, parsed, batch, input, "ai+tmdb", conf)
+					return &matched, true
+				}
+			}
+		}
+
+		top := collectedCandidates
+		if len(top) > 12 {
+			top = top[:12]
+		}
+		sel, err := s.ai.SelectTMDBCandidate(ctx, aiCfg, proxy, input, extracted, top)
+		if err != nil {
+			res.Warnings = append(res.Warnings, "AI 候选匹配失败: "+err.Error())
+			return nil, false
+		}
+		if sel != nil && sel.TMDBID != nil && *sel.TMDBID > 0 {
+			mtype := MediaTypeTV
+			if sel.Type == "movie" {
+				mtype = MediaTypeMovie
+			}
+			if info, err := s.tmdb.GetDetail(ctx, tmdbKey, proxy, mtype, *sel.TMDBID); err == nil {
+				s.logAI("INFO", "[AI 最终匹配成功 (AI 优选)] TMDB #%d 《%s》(%s) [%s]", info.ID, info.Title, info.Year, info.Type)
+				s.SaveTMDBCache(ctx, parsed, info, "ai+tmdb")
+				matched := s.buildMatchedResult(ctx, tmdbKey, proxy, aiCfg, cats, info, parsed, batch, input, "ai+tmdb", 0.85)
+				return &matched, true
+			}
+		}
+		s.logAI("WARN", "[AI 识别未匹配] AI 判断候选列表中无匹配项")
+		return nil, false
+	}
+
+	// Stage 0.5: AI Priority mode (runs AI before rule-based TMDB when enabled + priority is ON).
+	aiAttempted := false
+	if aiCfg.isReady() && aiCfg.Priority {
+		aiAttempted = true
+		if matched, ok := runAIRecognition("AI 优先识别"); ok {
+			return *matched
+		}
+		s.logAI("INFO", "[AI 优先识别回退] 未直接匹配，自动回退至常规规则 + TMDB 搜索")
+	} else if opts.BypassCache && !aiCfg.isReady() {
+		s.logAI("INFO", "[识别流程] AI 识别未启用或未配置完整（enabled=%v provider=%s model=%s），仅执行常规规则 + TMDB",
+			aiCfg.Enabled, aiCfg.Provider, aiCfg.Model)
+	}
+
+	// Stage 1: Rule-based TMDB matching across parsed queries.
 	for _, q := range parsed.SearchQueries {
 		var cands []TMDBCandidate
 		var err error
@@ -366,6 +496,9 @@ func (s *Service) RecognizeWithBatch(ctx context.Context, input string, hintTMDB
 		if best, conf := pickExactCandidate(ctx, s.tmdb, tmdbKey, proxy, parsed, q, cands); best != nil {
 			info, err := s.tmdb.GetDetail(ctx, tmdbKey, proxy, best.Type, best.ID)
 			if err == nil {
+				if aiCfg.isReady() && !aiCfg.Priority {
+					s.logAI("INFO", "[识别流程] 规则 + TMDB 直接精确命中 《%s》(#%d)，未开启「优先使用 AI 识别」故未调用 AI", info.Title, info.ID)
+				}
 				s.SaveTMDBCache(ctx, parsed, info, "tmdb")
 				return s.buildMatchedResult(ctx, tmdbKey, proxy, aiCfg, cats, info, parsed, batch, input, "tmdb", conf)
 			}
@@ -378,6 +511,9 @@ func (s *Service) RecognizeWithBatch(ctx context.Context, input string, hintTMDB
 			addCands(multi)
 			if best, conf := pickExactCandidate(ctx, s.tmdb, tmdbKey, proxy, parsed, parsed.SearchQueries[0], multi); best != nil {
 				if info, err := s.tmdb.GetDetail(ctx, tmdbKey, proxy, best.Type, best.ID); err == nil {
+					if aiCfg.isReady() && !aiCfg.Priority {
+						s.logAI("INFO", "[识别流程] 规则 + TMDB 综合搜索精确命中 《%s》(#%d)，未开启「优先使用 AI 识别」故未调用 AI", info.Title, info.ID)
+					}
 					s.SaveTMDBCache(ctx, parsed, info, "tmdb")
 					return s.buildMatchedResult(ctx, tmdbKey, proxy, aiCfg, cats, info, parsed, batch, input, "tmdb", conf)
 				}
@@ -385,88 +521,10 @@ func (s *Service) RecognizeWithBatch(ctx context.Context, input string, hintTMDB
 		}
 	}
 
-	// Stage 2: Two-phase AI fallback (extract clean queries -> multi TMDB search -> AI pick).
-	if aiCfg.isReady() {
-		normAI := NormalizeAIConfig(aiCfg)
-		s.logAI("INFO", "[触发 AI 识别] 输入: %q | 规则预解析: title=%q year=%q type=%s queries=%v | 模型: %s/%s | 原生联网=%v Tavily=%v",
-			input, parsed.Title, parsed.Year, parsed.Type, parsed.SearchQueries,
-			normAI.Provider, normAI.Model, normAI.WebSearch && normAI.Provider != "local", normAI.TavilyEnabled && normAI.TavilyAPIKey != "")
-		extracted, err := s.ai.ExtractMediaName(ctx, aiCfg, proxy, input)
-		if err != nil {
-			res.Warnings = append(res.Warnings, "AI 第一阶段解析失败: "+err.Error())
-		} else if extracted != nil {
-			// Apply AI season/episode hints when local parser missed them.
-			if extracted.Season != nil && parsed.Season == nil {
-				parsed.Season = extracted.Season
-			}
-			if extracted.Episode != nil && len(parsed.Episodes) == 0 {
-				parsed.Episodes = []int{*extracted.Episode}
-			}
-			if extracted.Year != "" && parsed.Year == "" {
-				parsed.Year = extracted.Year
-			}
-			if extracted.Type == "movie" {
-				parsed.Type = MediaTypeMovie
-			} else if extracted.Type == "tv" && parsed.Type == MediaTypeMovie {
-				if parsed.IsAnime {
-					parsed.Type = MediaTypeAnime
-				} else {
-					parsed.Type = MediaTypeTV
-				}
-			}
-			res.Parsed = parsed
-
-			aiQueries := collectAIQueries(extracted)
-			for _, aq := range aiQueries {
-				var cands []TMDBCandidate
-				if parsed.Type == MediaTypeMovie {
-					cands, _ = s.tmdb.SearchMovies(ctx, tmdbKey, proxy, aq, parsed.Year)
-				} else {
-					cands, _ = s.tmdb.SearchTV(ctx, tmdbKey, proxy, aq, parsed.Year)
-				}
-				if len(cands) == 0 {
-					cands, _ = s.tmdb.SearchMulti(ctx, tmdbKey, proxy, aq)
-				}
-				addCands(cands)
-			}
-			s.logAI("INFO", "[AI 关键词查 TMDB] 提取片名=%q 英文名=%q 关键词=%v | 汇总候选=%d 条",
-				extracted.Title, extracted.EnTitle, aiQueries, len(collectedCandidates))
-
-			if len(collectedCandidates) > 0 {
-				// First check deterministic match on AI-cleaned titles.
-				for _, aq := range aiQueries {
-					if best, conf := pickExactCandidate(ctx, s.tmdb, tmdbKey, proxy, parsed, aq, collectedCandidates); best != nil {
-						if info, err := s.tmdb.GetDetail(ctx, tmdbKey, proxy, best.Type, best.ID); err == nil {
-							s.logAI("INFO", "[AI 最终匹配成功 (精确命中)] TMDB #%d 《%s》(%s) [%s]", info.ID, info.Title, info.Year, info.Type)
-							s.SaveTMDBCache(ctx, parsed, info, "ai+tmdb")
-							return s.buildMatchedResult(ctx, tmdbKey, proxy, aiCfg, cats, info, parsed, batch, input, "ai+tmdb", conf)
-						}
-					}
-				}
-				// Let AI select from the top candidates.
-				top := collectedCandidates
-				if len(top) > 12 {
-					top = top[:12]
-				}
-				sel, err := s.ai.SelectTMDBCandidate(ctx, aiCfg, proxy, input, extracted, top)
-				if err != nil {
-					res.Warnings = append(res.Warnings, "AI 候选匹配失败: "+err.Error())
-				} else if sel != nil && sel.TMDBID != nil && *sel.TMDBID > 0 {
-					mtype := MediaTypeTV
-					if sel.Type == "movie" {
-						mtype = MediaTypeMovie
-					}
-					if info, err := s.tmdb.GetDetail(ctx, tmdbKey, proxy, mtype, *sel.TMDBID); err == nil {
-						s.logAI("INFO", "[AI 最终匹配成功 (AI 优选)] TMDB #%d 《%s》(%s) [%s]", info.ID, info.Title, info.Year, info.Type)
-						s.SaveTMDBCache(ctx, parsed, info, "ai+tmdb")
-						return s.buildMatchedResult(ctx, tmdbKey, proxy, aiCfg, cats, info, parsed, batch, input, "ai+tmdb", 0.85)
-					}
-				} else {
-					s.logAI("WARN", "[AI 识别未匹配] AI 判断候选列表中无匹配项")
-				}
-			} else {
-				s.logAI("WARN", "[AI 识别未匹配] TMDB 未返回任何候选结果")
-			}
+	// Stage 2: AI fallback when AI is enabled and was not already attempted in priority mode.
+	if aiCfg.isReady() && !aiAttempted {
+		if matched, ok := runAIRecognition("AI 兜底识别"); ok {
+			return *matched
 		}
 	}
 

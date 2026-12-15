@@ -325,6 +325,7 @@ export interface CustomWord {
 
 export interface AIConfigView {
   enabled: boolean
+  priority: boolean
   provider: 'openai' | 'claude' | 'gemini' | 'local'
   baseUrl: string
   hasApiKey: boolean
@@ -479,8 +480,12 @@ export interface MikanQuickPreset {
 export interface MikanDefaultSettings {
   mikanDomain: string
   apiKey: string
+  defaultEnableDownload: boolean
+  globalIntervalEnable: boolean
   intervalMinutes: number
   autoComplete: boolean
+  defaultDownloaderId: string
+  defaultSavePath: string
   useProxy: boolean
   defaultQuickIncludes: string[]
   defaultCustomInclude: string
@@ -510,7 +515,10 @@ export interface MikanSubscription {
   autoComplete: boolean
   disableOffset: boolean
   offsetValue: number
+  cachedEpOffset?: { tmdbId: number; season: number; offset: number } | null
+  hidden: boolean
   enabled: boolean
+  enabledOverride?: boolean
   intervalMinutes: number
   quickIncludes: string[]
   customInclude: string
@@ -528,6 +536,67 @@ export interface MikanSubscription {
   lastError: string
   createdAt: string
   updatedAt: string
+}
+
+export interface MikanTMDBEpisodesResponse {
+  tmdbId: number
+  showName: string
+  viewedSeason: number
+  currentSeason: number
+  seasons: {
+    seasonNumber: number
+    name: string
+    episodeCount: number
+    airDate?: string
+  }[]
+  episodes: {
+    episodeNumber: number
+    name: string
+    airDate?: string
+  }[]
+}
+
+export interface IndexerSiteConfig {
+  id: string
+  name: string
+  category: 'anime' | 'tv' | 'general'
+  description: string
+  defaultDomain: string
+  customDomain: string
+  enabled: boolean
+}
+
+export interface IndexerSettings {
+  useProxy: boolean
+  sites: IndexerSiteConfig[]
+}
+
+export async function copyTextWithFallback(text: string): Promise<boolean> {
+  if (!text) return false
+  if (typeof navigator !== 'undefined' && navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return true
+    } catch {
+      // Fall back to execCommand for LAN HTTP or restricted browsers.
+    }
+  }
+  try {
+    const ta = document.createElement('textarea')
+    ta.value = text
+    ta.setAttribute('readonly', '')
+    ta.style.position = 'fixed'
+    ta.style.top = '-9999px'
+    ta.style.left = '-9999px'
+    document.body.appendChild(ta)
+    ta.focus()
+    ta.select()
+    const ok = document.execCommand('copy')
+    document.body.removeChild(ta)
+    return ok
+  } catch {
+    return false
+  }
 }
 
 export interface MikanRSSPreviewItem {

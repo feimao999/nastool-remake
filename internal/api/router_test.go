@@ -285,11 +285,17 @@ func TestPhase4MikanAndSubscribeAPI(t *testing.T) {
 	}
 
 	rec = doJSON(http.MethodGet, "/api/mikan/userscript", "")
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), mSettings.APIKey) {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), mSettings.APIKey) || !strings.Contains(rec.Body.String(), `+ nastool-R`) {
 		t.Fatalf("get userscript failed: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// Mikan userscript push rejected without valid apikey, succeeds with valid apikey
+	// Direct one-click install route /mikan.user.js (no attachment header unless ?download=1)
+	rec = doJSON(http.MethodGet, "/mikan.user.js?origin=http://192.168.1.5:3000", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `+ nastool-R`) || strings.Contains(rec.Header().Get("Content-Disposition"), "attachment") {
+		t.Fatalf("direct /mikan.user.js failed: %d cd=%q", rec.Code, rec.Header().Get("Content-Disposition"))
+	}
+
+	// Mikan userscript push rejected without valid apikey, succeeds with valid apikey & defaults to subscribe-only (enabled:false)
 	badPush := httptest.NewRequest(http.MethodPost, "/api/mikan/push?apikey=wrong", bytes.NewBufferString(`{"rssUrl":"http://127.0.0.1:9/RSS/Bangumi?bangumiId=101"}`))
 	rec = httptest.NewRecorder()
 	router.ServeHTTP(rec, badPush)
@@ -300,8 +306,14 @@ func TestPhase4MikanAndSubscribeAPI(t *testing.T) {
 	goodPush := httptest.NewRequest(http.MethodPost, "/api/mikan/push?apikey="+mSettings.APIKey, bytes.NewBufferString(`{"rssUrl":"http://127.0.0.1:9/RSS/Bangumi?bangumiId=101","name":"测试番剧"}`))
 	rec = httptest.NewRecorder()
 	router.ServeHTTP(rec, goodPush)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"duplicate":false`) {
-		t.Fatalf("expected mikan push ok, got %d %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"duplicate":false`) || !strings.Contains(rec.Body.String(), `"enabled":false`) {
+		t.Fatalf("expected mikan push ok with default subscribe-only, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Builtin public indexers settings API
+	rec = doJSON(http.MethodGet, "/api/settings/indexers", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"dmhy"`) || !strings.Contains(rec.Body.String(), `"nyaa"`) {
+		t.Fatalf("get builtin indexers failed: %d %s", rec.Code, rec.Body.String())
 	}
 
 	// Subscribe create/list + RSS task create/list

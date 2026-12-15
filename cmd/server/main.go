@@ -18,6 +18,7 @@ import (
 	"github.com/feimao999/nastool-remake/internal/config"
 	"github.com/feimao999/nastool-remake/internal/db"
 	"github.com/feimao999/nastool-remake/internal/downloader"
+	"github.com/feimao999/nastool-remake/internal/indexer"
 	"github.com/feimao999/nastool-remake/internal/logbus"
 	"github.com/feimao999/nastool-remake/internal/media"
 	"github.com/feimao999/nastool-remake/internal/mikan"
@@ -57,8 +58,10 @@ func main() {
 		bus.Log(level, "ai", msg)
 	})
 	xferSvc := transfer.NewService(database, recSvc, mediaSvc)
+	idxSvc := indexer.NewService(database, recSvc)
 	mikanSvc := mikan.NewService(database, recSvc, dlSvc, mediaSvc)
 	subSvc := subscribe.NewService(database, recSvc, dlSvc, mediaSvc)
+	subSvc.SetIndexer(idxSvc)
 	notifySvc := notify.NewService(database)
 	backupSvc := backup.NewService(database, cfg.Version, func() {
 		dlSvc.ResetCooldown()
@@ -92,6 +95,7 @@ func main() {
 		Transfer:   xferSvc,
 		Mikan:      mikanSvc,
 		Subscribe:  subSvc,
+		Indexer:    idxSvc,
 		Notify:     notifySvc,
 		Backup:     backupSvc,
 		LogBus:     bus,

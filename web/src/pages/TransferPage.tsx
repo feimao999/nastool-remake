@@ -213,7 +213,7 @@ function RecognizeAndRunPanel() {
             文件名识别测试
           </CardTitle>
           <CardDescription>
-            输入任意文件名、路径或种子标题，实时验证本地规则、自定义词、TMDB 与 AI 兜底识别效果
+            输入任意文件名、路径或种子标题进行全新识别（强制跳过并刷新 TMDB 缓存；开启 AI 时可在右下角「实时日志 → AI 搜索」查看提示词与联网详情）
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">

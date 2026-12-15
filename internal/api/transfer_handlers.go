@@ -26,8 +26,34 @@ func (s *Server) handleRecognizeTest(w http.ResponseWriter, r *http.Request, _ *
 		writeError(w, http.StatusBadRequest, "missing_filename", "请输入要识别的文件名或路径")
 		return
 	}
-	res := s.recognizer.Recognize(r.Context(), body.Filename, body.TMDBID, body.MediaType)
+	res := s.recognizer.RecognizeWithOptions(
+		r.Context(),
+		body.Filename,
+		body.TMDBID,
+		body.MediaType,
+		nil,
+		recognizer.RecognizeOptions{BypassCache: true},
+	)
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleTestTMDBKey(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	var body struct {
+		TMDBKey string `json:"tmdbKey"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "请求格式无效")
+		return
+	}
+	msg, err := s.recognizer.TestTMDBKey(r.Context(), body.TMDBKey)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "tmdb_test_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"message": msg,
+	})
 }
 
 func (s *Server) handleRecognizeSearch(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {

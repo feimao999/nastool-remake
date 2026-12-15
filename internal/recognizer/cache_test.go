@@ -69,6 +69,19 @@ func TestPersistentTMDBCacheLifecycleAndTitleOverride(t *testing.T) {
 		t.Fatalf("expected no additional TMDB search on cache hit, got %d", searchCalls.Load())
 	}
 
+	// BypassCache should skip persistent cache, hit TMDB again, and refresh the cached title!
+	res3 := svc.RecognizeWithOptions(ctx, "[LoliHouse] 葬送的芙莉莲 - 03 [WebRip 1080p].mkv", 0, MediaTypeTV, nil, RecognizeOptions{BypassCache: true})
+	if !res3.Matched || res3.Method == "cache" || res3.TMDB == nil || res3.TMDB.Title != "葬送的芙莉莲" {
+		t.Fatalf("expected bypass cache fresh lookup, got method=%s title=%v", res3.Method, res3.TMDB)
+	}
+	if searchCalls.Load() != 2 {
+		t.Fatalf("expected 2 TMDB search calls after bypass, got %d", searchCalls.Load())
+	}
+	itemsRefreshed, _, _ := svc.ListTMDBCache(ctx, "芙莉莲", 1, 20)
+	if len(itemsRefreshed) != 1 || itemsRefreshed[0].Title != "葬送的芙莉莲" {
+		t.Fatalf("expected cache title refreshed to TMDB title, got %+v", itemsRefreshed)
+	}
+
 	// Clear cache and verify empty.
 	if err := svc.ClearTMDBCache(ctx); err != nil {
 		t.Fatalf("clear cache: %v", err)
@@ -76,5 +89,75 @@ func TestPersistentTMDBCacheLifecycleAndTitleOverride(t *testing.T) {
 	itemsAfter, totalAfter, _ := svc.ListTMDBCache(ctx, "", 1, 20)
 	if totalAfter != 0 || len(itemsAfter) != 0 {
 		t.Fatalf("expected empty cache after clear, got %d", totalAfter)
+	}
+}
+
+func TestTMDBKeyValidationAndAIPriority(t *testing.T) {
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer database.Close()
+
+	var aiCalls atomic.Int32
+	aiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		aiCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"title\":\"葬送的芙莉莲\",\"original_title\":\"葬送のフリーレン\",\"en_title\":\"Frieren\",\"search_keywords\":[\"葬送的芙莉莲\"],\"type\":\"tv\",\"year\":\"2023\",\"season\":1,\"episode\":1}"}}]}`))
+	}))
+	defer aiSrv.Close()
+
+	tmdbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/configuration":
+			if r.URL.Query().Get("api_key") != "valid-key" {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"status_message":"Invalid API key"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"images":{"secure_base_url":"https://image.tmdb.org/t/p/"}}`))
+		case strings.HasPrefix(r.URL.Path, "/search/tv"):
+			_, _ = w.Write([]byte(`{"results":[{"id":12345,"name":"葬送的芙莉莲","original_name":"葬送のフリーレン","first_air_date":"2023-09-29","genre_ids":[16],"original_language":"ja","origin_country":["JP"]}]}`))
+		case r.URL.Path == "/tv/12345":
+			_, _ = w.Write([]byte(`{"id":12345,"name":"葬送的芙莉莲","original_name":"葬送のフリーレン","first_air_date":"2023-09-29","poster_path":"/frieren.jpg","genres":[{"id":16,"name":"动画"}],"original_language":"ja","origin_country":["JP"]}`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer tmdbSrv.Close()
+
+	ctx := context.Background()
+	_ = database.SetConfig(ctx, configKeyTransferSettings, map[string]any{"tmdbKey": "valid-key"})
+
+	svc := NewService(database)
+	svc.SetTMDBBaseURL(tmdbSrv.URL)
+
+	// Valid key test (including sentinel fallback) and invalid key test.
+	if msg, err := svc.TestTMDBKey(ctx, secretUnchangedSentinel); err != nil || !strings.Contains(msg, "有效") {
+		t.Fatalf("expected valid saved TMDB key, got msg=%q err=%v", msg, err)
+	}
+	if _, err := svc.TestTMDBKey(ctx, "bad-key"); err == nil {
+		t.Fatalf("expected error for invalid TMDB key")
+	}
+
+	// Enable AI Priority and verify AI is invoked BEFORE rule-based TMDB.
+	_, err = svc.SaveAIConfig(ctx, AIConfig{
+		Enabled:  true,
+		Priority: true,
+		Provider: "openai",
+		BaseURL:  aiSrv.URL,
+		APIKey:   "sk-test",
+		Model:    "gpt-4o-mini",
+	})
+	if err != nil {
+		t.Fatalf("save ai config: %v", err)
+	}
+	res := svc.RecognizeWithOptions(ctx, "[LoliHouse] 葬送的芙莉莲 - 01.mkv", 0, MediaTypeTV, nil, RecognizeOptions{BypassCache: true})
+	if !res.Matched || res.Method != "ai+tmdb" {
+		t.Fatalf("expected ai+tmdb priority match, got %+v", res)
+	}
+	if aiCalls.Load() < 1 {
+		t.Fatalf("expected AI to be called in priority mode")
 	}
 }

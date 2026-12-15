@@ -12,6 +12,7 @@ import {
   Download,
   ExternalLink,
   FolderCog,
+  Globe,
   KeyRound,
   Link2,
   Monitor,
@@ -53,6 +54,7 @@ import { SecretInput } from '@/components/ui/secret-input'
 import { Switch } from '@/components/ui/switch'
 import { AISettingsPanel, TransferSettingsPanel } from '@/components/settings/TransferAndAISettings'
 import { DownloaderSettingsPanel } from '@/components/settings/DownloaderSettingsPanel'
+import { IndexerSettingsPanel } from '@/components/settings/IndexerSettingsPanel'
 import {
   BackupPanel,
   NotificationsPanel,
@@ -63,6 +65,7 @@ type SettingsTabId =
   | 'basic'
   | 'media'
   | 'downloader'
+  | 'indexer'
   | 'transfer'
   | 'ai'
   | 'notify'
@@ -75,6 +78,7 @@ const SETTINGS_TABS: { id: SettingsTabId; label: string; icon: typeof Sliders }[
   { id: 'basic', label: '基础设置', icon: Sliders },
   { id: 'media', label: '媒体服务器', icon: Tv },
   { id: 'downloader', label: '下载器', icon: Download },
+  { id: 'indexer', label: '内建索引器', icon: Globe },
   { id: 'transfer', label: '整理与分类', icon: FolderCog },
   { id: 'ai', label: 'AI 识别', icon: Bot },
   { id: 'notify', label: '消息通知', icon: Bell },
@@ -88,6 +92,7 @@ function normalizeTab(raw: string | null): SettingsTabId {
   if (
     raw === 'media' ||
     raw === 'downloader' ||
+    raw === 'indexer' ||
     raw === 'transfer' ||
     raw === 'ai' ||
     raw === 'notify' ||
@@ -175,6 +180,7 @@ export function SettingsPage() {
         {activeTab === 'basic' ? <BasicSettingsPanel /> : null}
         {activeTab === 'media' ? <MediaSettingsPanel /> : null}
         {activeTab === 'downloader' ? <DownloaderSettingsPanel /> : null}
+        {activeTab === 'indexer' ? <IndexerSettingsPanel /> : null}
         {activeTab === 'transfer' ? <TransferSettingsPanel /> : null}
         {activeTab === 'ai' ? <AISettingsPanel /> : null}
         {activeTab === 'notify' ? <NotificationsPanel /> : null}

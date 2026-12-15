@@ -1,19 +1,26 @@
-import { FormEvent, useEffect, useId, useRef, useState } from 'react'
+import { FormEvent, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import {
   Calendar,
   Check,
+  CheckSquare,
   Code2,
   Copy,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
+  Filter,
   History,
+  Lightbulb,
+  LightbulbOff,
   ListChecks,
   Pause,
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   Settings2,
   SlidersHorizontal,
   Sparkles,
@@ -28,8 +35,10 @@ import {
   MikanQuickPreset,
   MikanRSSPreviewItem,
   MikanSubscription,
+  MikanTMDBEpisodesResponse,
   MultiDownloadersResponse,
   apiRequest,
+  copyTextWithFallback,
 } from '@/lib/api'
 import { formatBytes, formatRelativeTime } from '@/lib/format'
 import { Badge } from '@/components/ui/badge'
@@ -52,12 +61,59 @@ const WEEKDAYS: { id: number; label: string }[] = [
   { id: -1, label: '未知 / 待定' },
 ]
 
+function safeRegexTest(pattern: string, text: string): boolean {
+  const p = pattern.trim()
+  if (!p) return false
+  try {
+    return new RegExp(p, 'i').test(text)
+  } catch {
+    return text.toLowerCase().includes(p.toLowerCase())
+  }
+}
+
+function evaluateFilterLive(
+  title: string,
+  quickIncludes: string[],
+  customInclude: string,
+  customExclude: string,
+  presets: MikanQuickPreset[],
+): { ok: boolean; reason: string } {
+  const presetMap = new Map(presets.map((p) => [p.key, p]))
+  for (const key of quickIncludes) {
+    const p = presetMap.get(key)
+    if (!p) continue
+    if (!safeRegexTest(p.pattern, title)) {
+      return { ok: false, reason: `不含「${p.label}」` }
+    }
+  }
+  if (customInclude.trim() && !safeRegexTest(customInclude, title)) {
+    return { ok: false, reason: '未命中自定义包含' }
+  }
+  if (customExclude.trim() && safeRegexTest(customExclude, title)) {
+    return { ok: false, reason: '命中自定义排除' }
+  }
+  return { ok: true, reason: '匹配通过' }
+}
+
+function buildMikanBangumiUrl(sub: MikanSubscription, customDomain?: string): string {
+  if (sub.bangumiUrl) return sub.bangumiUrl
+  if (!sub.bangumiId) return ''
+  let base = 'https://mikanani.me'
+  const d = (customDomain || '').trim().replace(/\/+$/, '')
+  if (d) {
+    base = d.includes('://') ? d : `https://${d}`
+  }
+  return `${base}/Home/Bangumi/${sub.bangumiId}`
+}
+
 export function MikanPage() {
   const qc = useQueryClient()
   const [tab, setTab] = useState<MikanTab>('subs')
   const [notice, setNotice] = useState('')
   const [errorMsg, setErrorMsg] = useState('')
+  const [selectMode, setSelectMode] = useState(false)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [showHidden, setShowHidden] = useState(false)
 
   // Add subscription modal
   const addDlgRef = useRef<HTMLDialogElement>(null)
@@ -66,7 +122,8 @@ export function MikanPage() {
     rssUrl: '',
     name: '',
     season: 1,
-    offsetValue: 0,
+    disableOffset: false,
+    enabled: false,
     quickIncludes: [] as string[],
     customInclude: '',
     customExclude: '',
@@ -74,7 +131,7 @@ export function MikanPage() {
   })
   const [addPreview, setAddPreview] = useState<MikanRSSPreviewItem[] | null>(null)
 
-  // Settings modal
+  // Global Settings modal
   const settingsDlgRef = useRef<HTMLDialogElement>(null)
   const settingsTitleId = useId()
   const [settingsDraft, setSettingsDraft] = useState<MikanDefaultSettings | null>(null)
@@ -82,16 +139,19 @@ export function MikanPage() {
   // Userscript modal
   const scriptDlgRef = useRef<HTMLDialogElement>(null)
   const scriptTitleId = useId()
+  const [scriptOrigin, setScriptOrigin] = useState(() => window.location.origin)
   const [copiedScript, setCopiedScript] = useState(false)
+  const [copyErr, setCopyErr] = useState('')
 
-  // Detail / Missing / RSS Preview / Edit modal
+  // Detail / Filter & Preview / Missing & TMDB Episodes / Edit modal
   const detailDlgRef = useRef<HTMLDialogElement>(null)
   const detailTitleId = useId()
   const [activeSub, setActiveSub] = useState<MikanSubscription | null>(null)
-  const [detailTab, setDetailTab] = useState<'missing' | 'preview' | 'edit'>('missing')
+  const [detailTab, setDetailTab] = useState<'preview' | 'missing' | 'edit'>('preview')
   const [editSub, setEditSub] = useState<MikanSubscription | null>(null)
   const [rescrapeTMDBId, setRescrapeTMDBId] = useState('')
   const [rescrapeSeason, setRescrapeSeason] = useState('1')
+  const [viewedTMDBSeason, setViewedTMDBSeason] = useState<number>(1)
 
   const presetsQuery = useQuery({
     queryKey: ['mikan-presets'],
@@ -107,6 +167,7 @@ export function MikanPage() {
     queryKey: ['mikan-subs'],
     queryFn: () => apiRequest<{ items: MikanSubscription[] }>('/api/mikan/subs'),
   })
+
   const dlSettingsQuery = useQuery({
     queryKey: ['settings-downloaders'],
     queryFn: () => apiRequest<MultiDownloadersResponse>('/api/settings/downloaders'),
@@ -122,7 +183,7 @@ export function MikanPage() {
   const scriptQuery = useQuery({
     queryKey: ['mikan-userscript'],
     queryFn: () =>
-      apiRequest<{ apiKey: string; pushUrl: string; script: string }>(
+      apiRequest<{ apiKey: string; pushUrl: string; installUrl: string; script: string }>(
         `/api/mikan/userscript?origin=${encodeURIComponent(window.location.origin)}`,
       ),
     enabled: false,
@@ -132,6 +193,15 @@ export function MikanPage() {
     queryKey: ['mikan-missing', activeSub?.id],
     queryFn: () => apiRequest<MikanMissingReport>(`/api/mikan/subs/${activeSub?.id}/missing`),
     enabled: Boolean(activeSub?.id) && detailTab === 'missing',
+  })
+
+  const tmdbEpisodesQuery = useQuery({
+    queryKey: ['mikan-tmdb-episodes', activeSub?.id, viewedTMDBSeason],
+    queryFn: () =>
+      apiRequest<MikanTMDBEpisodesResponse>(
+        `/api/mikan/subs/${activeSub?.id}/tmdb-episodes?season=${viewedTMDBSeason}`,
+      ),
+    enabled: Boolean(activeSub?.id && activeSub.tmdbId > 0) && detailTab === 'missing',
   })
 
   const previewQuery = useQuery({
@@ -164,13 +234,27 @@ export function MikanPage() {
     mutationFn: () =>
       apiRequest<{ duplicate: boolean; item: MikanSubscription }>('/api/mikan/subs', {
         method: 'POST',
-        body: JSON.stringify(addForm),
+        body: JSON.stringify({
+          rssUrl: addForm.rssUrl,
+          name: addForm.name,
+          season: addForm.season,
+          disableOffset: addForm.disableOffset,
+          enabledOverride: addForm.enabled,
+          quickIncludes: addForm.quickIncludes,
+          customInclude: addForm.customInclude,
+          customExclude: addForm.customExclude,
+          intervalMinutes: addForm.intervalMinutes,
+        }),
       }),
     onSuccess: (res) => {
       void qc.invalidateQueries({ queryKey: ['mikan-subs'] })
       addDlgRef.current?.close()
       setAddPreview(null)
-      flash(res.duplicate ? `《${res.item.name}》已在订阅列表中` : `已添加订阅：《${res.item.name}》`)
+      flash(
+        res.duplicate
+          ? `《${res.item.name}》已在订阅列表中`
+          : `已添加订阅：《${res.item.name}》（${res.item.enabled ? '订阅和下载' : '仅订阅'}）`,
+      )
     },
     onError: flashErr,
   })
@@ -182,7 +266,7 @@ export function MikanPage() {
         body: JSON.stringify({
           rssUrl: addForm.rssUrl,
           season: addForm.season,
-          offsetValue: addForm.offsetValue,
+          disableOffset: addForm.disableOffset,
           quickIncludes: addForm.quickIncludes,
           customInclude: addForm.customInclude,
           customExclude: addForm.customExclude,
@@ -200,40 +284,74 @@ export function MikanPage() {
     onSuccess: (res) => {
       void qc.invalidateQueries({ queryKey: ['mikan-subs'] })
       void qc.invalidateQueries({ queryKey: ['mikan-history'] })
-      flash(`巡检完成，新推送 ${res.downloaded} 集到下载器`)
+      if (activeSub?.id) {
+        void qc.invalidateQueries({ queryKey: ['mikan-preview', activeSub.id] })
+        void qc.invalidateQueries({ queryKey: ['mikan-missing', activeSub.id] })
+      }
+      flash(`检查完成，新推送 ${res.downloaded} 集到下载器`)
     },
     onError: flashErr,
   })
 
-  const toggleSubMutation = useMutation({
+  const quickUpdateSubMutation = useMutation({
     mutationFn: (sub: MikanSubscription) =>
       apiRequest<MikanSubscription>(`/api/mikan/subs/${sub.id}`, {
         method: 'PUT',
-        body: JSON.stringify({ ...sub, enabled: !sub.enabled }),
+        body: JSON.stringify(sub),
       }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ['mikan-subs'] }),
+    onSuccess: (updated) => {
+      if (activeSub?.id === updated.id) {
+        setActiveSub(updated)
+        setEditSub(updated)
+      }
+      void qc.invalidateQueries({ queryKey: ['mikan-subs'] })
+    },
     onError: flashErr,
   })
 
   const deleteSubMutation = useMutation({
     mutationFn: (id: string) => apiRequest(`/api/mikan/subs/${id}`, { method: 'DELETE' }),
-    onSuccess: () => {
+    onSuccess: (_, id) => {
+      if (activeSub?.id === id) {
+        detailDlgRef.current?.close()
+        setActiveSub(null)
+      }
       void qc.invalidateQueries({ queryKey: ['mikan-subs'] })
-      flash('已删除该追番订阅')
+      flash('已删除该 Mikan 订阅')
     },
     onError: flashErr,
   })
 
   const batchMutation = useMutation({
-    mutationFn: (action: 'enable' | 'disable' | 'delete' | 'check') =>
+    mutationFn: (
+      action:
+        | 'enable'
+        | 'disable'
+        | 'hide'
+        | 'unhide'
+        | 'disable_offset'
+        | 'enable_offset'
+        | 'delete'
+        | 'check',
+    ) =>
       apiRequest<{ affected: number }>('/api/mikan/subs/batch', {
         method: 'POST',
         body: JSON.stringify({ ids: selectedIds, action }),
       }),
     onSuccess: (res, action) => {
+      const labelMap: Record<string, string> = {
+        enable: '设为订阅和下载',
+        disable: '设为仅订阅',
+        hide: '隐藏海报',
+        unhide: '取消隐藏',
+        disable_offset: '禁用季集偏移',
+        enable_offset: '启用季集偏移',
+        check: '立即检查',
+        delete: '批量删除',
+      }
       setSelectedIds([])
       void qc.invalidateQueries({ queryKey: ['mikan-subs'] })
-      flash(`批量操作 (${action}) 完成，影响 ${res.affected} 项`)
+      flash(`批量「${labelMap[action] || action}」完成，影响 ${res.affected} 项`)
     },
     onError: flashErr,
   })
@@ -247,43 +365,61 @@ export function MikanPage() {
     onSuccess: (updated) => {
       setActiveSub(updated)
       setEditSub(updated)
+      setRescrapeSeason(String(updated.season || 1))
       void qc.invalidateQueries({ queryKey: ['mikan-subs'] })
       void qc.invalidateQueries({ queryKey: ['mikan-missing', updated.id] })
+      void qc.invalidateQueries({ queryKey: ['mikan-preview', updated.id] })
       flash(`已保存《${updated.name}》配置`)
     },
     onError: flashErr,
   })
 
   const rescrapeMutation = useMutation({
-    mutationFn: () =>
+    mutationFn: (override?: { tmdbId?: number; season?: number }) =>
       apiRequest<MikanSubscription>(`/api/mikan/subs/${activeSub?.id}/rescrape`, {
         method: 'POST',
         body: JSON.stringify({
-          tmdbId: Number(rescrapeTMDBId) || 0,
-          season: Number(rescrapeSeason) || 1,
+          tmdbId: override?.tmdbId ?? (Number(rescrapeTMDBId) || 0),
+          season: override?.season ?? (Number(rescrapeSeason) || 1),
         }),
       }),
     onSuccess: (updated) => {
       setActiveSub(updated)
       setEditSub(updated)
+      setRescrapeTMDBId(updated.tmdbId > 0 ? String(updated.tmdbId) : '')
+      setRescrapeSeason(String(updated.season || 1))
+      setViewedTMDBSeason(updated.season || 1)
       void qc.invalidateQueries({ queryKey: ['mikan-subs'] })
       void qc.invalidateQueries({ queryKey: ['mikan-missing', updated.id] })
-      flash(`已重新匹配 TMDB：${updated.name}（共 ${updated.totalEpisodes} 集）`)
+      void qc.invalidateQueries({ queryKey: ['mikan-tmdb-episodes', updated.id] })
+      flash(`已重新匹配 TMDB：《${updated.name}》S${String(updated.season).padStart(2, '0')}（共 ${updated.totalEpisodes} 集）`)
     },
     onError: flashErr,
   })
 
   const markEpisodeMutation = useMutation({
-    mutationFn: (vars: { action: 'mark_downloaded' | 'unmark_downloaded' | 'reset_failed'; episodeKey: string }) =>
+    mutationFn: (vars: {
+      action: 'mark_downloaded' | 'unmark_downloaded' | 'reset_failed' | 'clear_history'
+      episodeKey?: string
+      enclosure?: string
+      episodeKeys?: string[]
+      enclosures?: string[]
+    }) =>
       apiRequest<MikanSubscription>(`/api/mikan/subs/${activeSub?.id}/episode`, {
         method: 'POST',
         body: JSON.stringify(vars),
       }),
-    onSuccess: (updated) => {
+    onSuccess: (updated, vars) => {
       setActiveSub(updated)
+      setEditSub(updated)
       void qc.invalidateQueries({ queryKey: ['mikan-subs'] })
       void qc.invalidateQueries({ queryKey: ['mikan-missing', updated.id] })
       void qc.invalidateQueries({ queryKey: ['mikan-preview', updated.id] })
+      if (vars.action === 'clear_history') {
+        flash(`已清空《${updated.name}》的已下记录，下次检查可重新下载`)
+      } else if (vars.action === 'reset_failed') {
+        flash('已重置下载失败重试计数')
+      }
     },
     onError: flashErr,
   })
@@ -298,7 +434,7 @@ export function MikanPage() {
       void qc.invalidateQueries({ queryKey: ['mikan-subs'] })
       void qc.invalidateQueries({ queryKey: ['mikan-missing', activeSub?.id] })
       void qc.invalidateQueries({ queryKey: ['mikan-preview', activeSub?.id] })
-      flash('已推送单集下载任务到 qBittorrent')
+      flash('已推送单集下载任务到下载器')
     },
     onError: flashErr,
   })
@@ -313,7 +449,7 @@ export function MikanPage() {
       setSettingsDraft(saved)
       void qc.invalidateQueries({ queryKey: ['mikan-settings'] })
       settingsDlgRef.current?.close()
-      flash('已保存 Mikan 全局追番设置')
+      flash('已保存 Mikan 全局设置')
     },
     onError: flashErr,
   })
@@ -339,11 +475,37 @@ export function MikanPage() {
     onError: flashErr,
   })
 
-  function openDetail(sub: MikanSubscription, initialTab: 'missing' | 'preview' | 'edit' = 'missing') {
+  const resubscribeHistoryMutation = useMutation({
+    mutationFn: (id: string) =>
+      apiRequest<{ ok: boolean; item: MikanSubscription }>(`/api/mikan/history/${id}/resubscribe`, {
+        method: 'POST',
+      }),
+    onSuccess: (res) => {
+      void qc.invalidateQueries({ queryKey: ['mikan-history'] })
+      void qc.invalidateQueries({ queryKey: ['mikan-subs'] })
+      flash(`已重新订阅：《${res.item.name}》（${res.item.enabled ? '订阅和下载' : '仅订阅'}）`)
+    },
+    onError: flashErr,
+  })
+
+  const refreshTMDBEpisodesMutation = useMutation({
+    mutationFn: () =>
+      apiRequest<MikanTMDBEpisodesResponse>(
+        `/api/mikan/subs/${activeSub?.id}/tmdb-episodes?season=${viewedTMDBSeason}&refresh=1`,
+      ),
+    onSuccess: (data) => {
+      qc.setQueryData(['mikan-tmdb-episodes', activeSub?.id, viewedTMDBSeason], data)
+      flash('已刷新 TMDB 分集表')
+    },
+    onError: flashErr,
+  })
+
+  function openDetail(sub: MikanSubscription, initialTab: 'preview' | 'missing' | 'edit' = 'preview') {
     setActiveSub(sub)
     setEditSub(sub)
     setRescrapeTMDBId(sub.tmdbId > 0 ? String(sub.tmdbId) : '')
     setRescrapeSeason(String(sub.season || 1))
+    setViewedTMDBSeason(sub.season || 1)
     setDetailTab(initialTab)
     detailDlgRef.current?.showModal()
   }
@@ -355,6 +517,118 @@ export function MikanPage() {
   const presets = presetsQuery.data?.presets ?? []
   const subs = subsQuery.data?.items ?? []
   const historyItems = historyQuery.data?.items ?? []
+  const hiddenCount = subs.filter((s) => s.hidden).length
+  const visibleSubs = useMemo(
+    () => (showHidden ? subs : subs.filter((s) => !s.hidden)),
+    [subs, showHidden],
+  )
+
+  // Live userscript code synchronized with editable server origin.
+  const cleanOrigin = (scriptOrigin.trim() || window.location.origin).replace(/\/+$/, '')
+  const displayedScript = useMemo(() => {
+    const raw = scriptQuery.data?.script || ''
+    if (!raw) return ''
+    return raw.replace(/const SERVER_URL = "[^"]*";/, `const SERVER_URL = ${JSON.stringify(cleanOrigin)};`)
+  }, [scriptQuery.data?.script, cleanOrigin])
+  const directInstallUrl = `/mikan.user.js?origin=${encodeURIComponent(cleanOrigin)}`
+  const downloadUserscriptUrl = `/mikan.user.js?download=1&origin=${encodeURIComponent(cleanOrigin)}`
+
+  // Live client-side filter evaluation for the combined Filter & RSS Preview panel!
+  const livePreviewRows = useMemo(() => {
+    const rawItems = previewQuery.data?.items ?? []
+    if (!editSub) return []
+    const dlEnc = new Set(activeSub?.downloadedEnclosures ?? [])
+    const dlEps = new Set(activeSub?.downloadedEpisodes ?? [])
+    const epVers = activeSub?.episodeVersions ?? {}
+    const failed = activeSub?.failedEnclosures ?? {}
+
+    // Determine best revision among currently matching items per episodeKey.
+    const evals = rawItems.map((it) => {
+      const f = evaluateFilterLive(
+        it.title,
+        editSub.quickIncludes ?? [],
+        editSub.customInclude ?? '',
+        editSub.customExclude ?? '',
+        presets,
+      )
+      return { it, filterOk: f.ok, filterReason: f.reason }
+    })
+    const bestRevByEp = new Map<string, number>()
+    for (const row of evals) {
+      if (!row.filterOk || row.it.isRecap || !row.it.episodeKey) continue
+      const prev = bestRevByEp.get(row.it.episodeKey) ?? 0
+      if (row.it.revision > prev) {
+        bestRevByEp.set(row.it.episodeKey, row.it.revision)
+      }
+    }
+
+    return evals.map(({ it, filterOk, filterReason }) => {
+      const rev = it.revision || 1
+      const recordedVer = it.episodeKey ? epVers[it.episodeKey] ?? 0 : 0
+      const failCount = failed[it.enclosure] ?? it.failedCount ?? 0
+      const isEncDownloaded = Boolean(it.enclosure && dlEnc.has(it.enclosure))
+      const isEpDownloaded = Boolean(
+        it.episodeKey &&
+          dlEps.has(it.episodeKey) &&
+          (recordedVer === 0 || recordedVer >= rev),
+      )
+
+      let state: 'will_download' | 'downloaded' | 'skipped' | 'failed' | 'filtered'
+      let label: string
+      if (isEncDownloaded || isEpDownloaded) {
+        state = 'downloaded'
+        label = '已下载'
+      } else if (!filterOk) {
+        state = 'filtered'
+        label = filterReason
+      } else if (it.isRecap) {
+        state = 'skipped'
+        label = '已跳过 (总集篇)'
+      } else if (it.episodeKey && (bestRevByEp.get(it.episodeKey) ?? 1) > rev) {
+        state = 'skipped'
+        label = '已跳过 (有新版)'
+      } else if (failCount >= 3) {
+        state = 'failed'
+        label = `下载失败 (${failCount}/3)`
+      } else {
+        state = 'will_download'
+        if (failCount > 0) {
+          label = `会下载 (重试 ${failCount}/3)`
+        } else if (rev > 1) {
+          label = `会下载 (v${rev} 修正)`
+        } else {
+          label = '会下载'
+        }
+      }
+      return { it, state, label, failCount }
+    })
+  }, [previewQuery.data?.items, editSub, activeSub, presets])
+
+  const livePreviewStats = useMemo(() => {
+    const s = { will_download: 0, failed: 0, downloaded: 0, skipped: 0, filtered: 0 }
+    for (const r of livePreviewRows) {
+      s[r.state]++
+    }
+    return s
+  }, [livePreviewRows])
+
+  // Live filter evaluation for Add Dialog preview
+  const liveAddPreviewRows = useMemo(() => {
+    if (!addPreview) return null
+    return addPreview.map((it) => {
+      const f = evaluateFilterLive(
+        it.title,
+        addForm.quickIncludes,
+        addForm.customInclude,
+        addForm.customExclude,
+        presets,
+      )
+      return { it, ok: f.ok && !it.isRecap, reason: it.isRecap ? '总集篇跳过' : f.reason }
+    })
+  }, [addPreview, addForm.quickIncludes, addForm.customInclude, addForm.customExclude, presets])
+
+  const allVisibleSelected =
+    visibleSubs.length > 0 && visibleSubs.every((s) => selectedIds.includes(s.id))
 
   return (
     <div className="space-y-6">
@@ -362,7 +636,7 @@ export function MikanPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Mikan 订阅</h1>
           <p className="text-sm text-[var(--color-muted)]">
-            油猴一键推送 + 快捷/正则过滤 + TMDB 与媒体库三方缺集检测（默认 120 分钟自动巡检）
+            油猴一键推送 · 仅订阅 / 订阅和下载双模式 · 实时过滤预览与智能季集偏移
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -370,6 +644,9 @@ export function MikanPage() {
             variant="outline"
             size="sm"
             onClick={() => {
+              setScriptOrigin(window.location.origin)
+              setCopiedScript(false)
+              setCopyErr('')
               void scriptQuery.refetch()
               scriptDlgRef.current?.showModal()
             }}
@@ -386,7 +663,31 @@ export function MikanPage() {
             }}
           >
             <Settings2 className="h-4 w-4" />
-            默认规则
+            全局设置
+          </Button>
+          <Button
+            variant={selectMode ? 'default' : 'outline'}
+            size="sm"
+            onClick={() => {
+              setSelectMode((v) => !v)
+              if (selectMode) setSelectedIds([])
+            }}
+          >
+            <CheckSquare className="h-4 w-4" />
+            {selectMode ? '退出批量' : '批量选择'}
+          </Button>
+          <Button
+            variant={showHidden ? 'default' : 'outline'}
+            size="sm"
+            onClick={() => setShowHidden((v) => !v)}
+            title={showHidden ? '点击重新隐藏已隐藏的海报' : '点击显示被隐藏的番剧海报'}
+          >
+            {showHidden ? (
+              <Lightbulb className="h-4 w-4 text-amber-500" />
+            ) : (
+              <LightbulbOff className="h-4 w-4" />
+            )}
+            {hiddenCount > 0 ? `已隐藏 (${hiddenCount})` : showHidden ? '隐藏已开' : '小灯泡'}
           </Button>
           <Button
             size="sm"
@@ -396,10 +697,11 @@ export function MikanPage() {
                 rssUrl: '',
                 name: '',
                 season: 1,
-                offsetValue: 0,
-                quickIncludes: def?.defaultQuickIncludes ?? [],
-                customInclude: def?.defaultCustomInclude ?? '',
-                customExclude: def?.defaultCustomExclude ?? '',
+                disableOffset: false,
+                enabled: Boolean(def?.defaultEnableDownload),
+                quickIncludes: [],
+                customInclude: '',
+                customExclude: '',
                 intervalMinutes: def?.intervalMinutes ?? 120,
               })
               setAddPreview(null)
@@ -432,7 +734,7 @@ export function MikanPage() {
           className="inline-flex items-center gap-1.5"
         >
           <Tv className="h-4 w-4" />
-          订阅列表 ({subs.length})
+          订阅列表 ({visibleSubs.length})
         </button>
         <button
           type="button"
@@ -458,22 +760,81 @@ export function MikanPage() {
 
       {/* Tab 1: Subscriptions */}
       <div role="tabpanel" hidden={tab !== 'subs'}>
-        {selectedIds.length > 0 ? (
+        {selectMode || selectedIds.length > 0 ? (
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--color-accent)]/30 bg-[var(--color-accent)]/10 px-4 py-2.5">
-            <span className="text-sm font-medium">已选择 {selectedIds.length} 项</span>
-            <div className="flex flex-wrap gap-2">
-              <Button size="sm" variant="outline" onClick={() => batchMutation.mutate('check')}>
-                批量巡检
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  setSelectedIds(allVisibleSelected ? [] : visibleSubs.map((s) => s.id))
+                }
+              >
+                {allVisibleSelected ? '反选清空' : '全选当前'}
               </Button>
-              <Button size="sm" variant="outline" onClick={() => batchMutation.mutate('enable')}>
-                批量启用
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => batchMutation.mutate('disable')}>
-                批量暂停
+              <span className="text-sm font-medium">已选 {selectedIds.length} 项</span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={selectedIds.length === 0 || batchMutation.isPending}
+                onClick={() => batchMutation.mutate('enable')}
+              >
+                订阅和下载
               </Button>
               <Button
                 size="sm"
                 variant="outline"
+                disabled={selectedIds.length === 0 || batchMutation.isPending}
+                onClick={() => batchMutation.mutate('disable')}
+              >
+                仅订阅
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={selectedIds.length === 0 || batchMutation.isPending}
+                onClick={() => batchMutation.mutate('hide')}
+              >
+                隐藏
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={selectedIds.length === 0 || batchMutation.isPending}
+                onClick={() => batchMutation.mutate('unhide')}
+              >
+                取消隐藏
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={selectedIds.length === 0 || batchMutation.isPending}
+                onClick={() => batchMutation.mutate('disable_offset')}
+              >
+                禁用偏移
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={selectedIds.length === 0 || batchMutation.isPending}
+                onClick={() => batchMutation.mutate('enable_offset')}
+              >
+                启用偏移
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={selectedIds.length === 0 || batchMutation.isPending}
+                onClick={() => batchMutation.mutate('check')}
+              >
+                立即检查
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={selectedIds.length === 0 || batchMutation.isPending}
                 className="border-rose-500/40 text-rose-500 hover:bg-rose-500/10"
                 onClick={() => batchMutation.mutate('delete')}
               >
@@ -483,15 +844,17 @@ export function MikanPage() {
           </div>
         ) : null}
 
-        {subs.length === 0 ? (
+        {visibleSubs.length === 0 ? (
           <Card>
             <CardContent className="py-12 text-center text-sm text-[var(--color-muted)]">
-              暂无 Mikan 订阅。可点击右上角「添加订阅」或安装「油猴脚本」在蜜柑网站一键推送。
+              {subs.length > 0
+                ? `当前共有 ${hiddenCount} 条订阅处于隐藏状态，点击右上角「小灯泡」即可查看。`
+                : '暂无 Mikan 订阅。可点击右上角「添加订阅」或安装「油猴脚本」在蜜柑网站点击「+ nastool-R」一键推送。'}
             </CardContent>
           </Card>
         ) : (
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            {subs.map((sub) => {
+            {visibleSubs.map((sub) => {
               const checked = selectedIds.includes(sub.id)
               const dlCount = sub.downloadedEpisodes?.length ?? 0
               const pct =
@@ -502,21 +865,37 @@ export function MikanPage() {
                   className={cn(
                     'media-card flex gap-4 rounded-2xl border bg-[var(--color-surface)] p-4 transition-colors',
                     checked ? 'border-[var(--color-accent)]' : 'border-[var(--color-border)]',
+                    sub.hidden && 'border-dashed opacity-85',
                   )}
                 >
                   <div className="relative w-24 shrink-0">
-                    {sub.posterUrl ? (
-                      <img
-                        src={sub.posterUrl}
-                        alt={sub.name}
-                        className="aspect-[2/3] w-full rounded-xl bg-[var(--color-elevated)] object-cover"
-                        loading="lazy"
-                      />
-                    ) : (
-                      <div className="flex aspect-[2/3] w-full items-center justify-center rounded-xl bg-[var(--color-elevated)] text-xs text-[var(--color-muted)]">
-                        暂无海报
-                      </div>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => openDetail(sub, 'preview')}
+                      className="block w-full cursor-pointer text-left"
+                      title="点击打开过滤预览与详情"
+                    >
+                      {sub.posterUrl ? (
+                        <img
+                          src={sub.posterUrl}
+                          alt={sub.name}
+                          className={cn(
+                            'aspect-[2/3] w-full rounded-xl bg-[var(--color-elevated)] object-cover transition-all',
+                            !sub.enabled && 'grayscale opacity-75',
+                          )}
+                          loading="lazy"
+                        />
+                      ) : (
+                        <div
+                          className={cn(
+                            'flex aspect-[2/3] w-full items-center justify-center rounded-xl bg-[var(--color-elevated)] text-xs text-[var(--color-muted)]',
+                            !sub.enabled && 'grayscale opacity-75',
+                          )}
+                        >
+                          暂无海报
+                        </div>
+                      )}
+                    </button>
                     <label className="absolute top-1.5 left-1.5 flex h-5 w-5 cursor-pointer items-center justify-center rounded-md bg-black/55 text-white">
                       <input
                         type="checkbox"
@@ -540,10 +919,12 @@ export function MikanPage() {
                             <Badge variant="outline">S{String(sub.season || 1).padStart(2, '0')}</Badge>
                             {sub.subgroupName ? <Badge>{sub.subgroupName}</Badge> : null}
                             {sub.enabled ? (
-                              <Badge variant="success">追更中</Badge>
+                              <Badge variant="success">订阅和下载</Badge>
                             ) : (
-                              <Badge variant="warning">已暂停</Badge>
+                              <Badge variant="outline">仅订阅</Badge>
                             )}
+                            {sub.hidden ? <Badge variant="warning">已隐藏</Badge> : null}
+                            {sub.disableOffset ? <Badge variant="outline">禁用偏移</Badge> : null}
                             {sub.tmdbId > 0 ? <Badge variant="outline">TMDB {sub.tmdbId}</Badge> : null}
                           </div>
                         </div>
@@ -555,12 +936,15 @@ export function MikanPage() {
                             已下 {dlCount} / {sub.totalEpisodes > 0 ? `${sub.totalEpisodes} 集` : '未知总集数'}
                           </span>
                           <span>
-                            {sub.lastCheckAt ? `上次巡检 ${formatRelativeTime(sub.lastCheckAt)}` : '尚未巡检'}
+                            {sub.lastCheckAt ? `上次检查 ${formatRelativeTime(sub.lastCheckAt)}` : '尚未检查'}
                           </span>
                         </div>
                         <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--color-elevated)]">
                           <div
-                            className="h-full rounded-full bg-[var(--color-accent)] transition-all"
+                            className={cn(
+                              'h-full rounded-full transition-all',
+                              sub.enabled ? 'bg-[var(--color-accent)]' : 'bg-slate-400',
+                            )}
                             style={{ width: `${pct}%` }}
                           />
                         </div>
@@ -582,17 +966,27 @@ export function MikanPage() {
                         <RefreshCw className="h-3.5 w-3.5" />
                         检查
                       </Button>
-                      <Button size="sm" onClick={() => openDetail(sub, 'missing')}>
-                        <ListChecks className="h-3.5 w-3.5" />
-                        缺集 / 详情
+                      <Button size="sm" onClick={() => openDetail(sub, 'preview')}>
+                        <Filter className="h-3.5 w-3.5" />
+                        过滤 / 详情
                       </Button>
                       <Button
                         size="sm"
                         variant="outline"
-                        onClick={() => toggleSubMutation.mutate(sub)}
-                        aria-label={sub.enabled ? '暂停' : '启用'}
+                        onClick={() => quickUpdateSubMutation.mutate({ ...sub, enabled: !sub.enabled })}
+                        title={sub.enabled ? '切换为「仅订阅」（海报变灰，不自动下载）' : '切换为「订阅和下载」'}
                       >
                         {sub.enabled ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                        <span className="hidden sm:inline">{sub.enabled ? '仅订阅' : '开下载'}</span>
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => quickUpdateSubMutation.mutate({ ...sub, hidden: !sub.hidden })}
+                        title={sub.hidden ? '取消隐藏海报' : '隐藏海报'}
+                        aria-label={sub.hidden ? '取消隐藏' : '隐藏'}
+                      >
+                        {sub.hidden ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
                       </Button>
                       <Button
                         size="sm"
@@ -615,7 +1009,7 @@ export function MikanPage() {
       <div role="tabpanel" hidden={tab !== 'calendar'} className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 py-2.5 text-xs">
           <span className="text-[var(--color-muted)]">
-            按番剧每周更新时间分组展示；完整月历（含电影/电视剧首播日期）请前往「订阅日历」页查看
+            按番剧每周更新时间分组展示（含「仅订阅」与「订阅和下载」）；完整月历请前往「订阅日历」页查看
           </span>
           <Link to="/calendar" className="font-medium text-[var(--color-accent)] hover:underline">
             打开完整订阅日历 →
@@ -641,14 +1035,17 @@ export function MikanPage() {
                       <button
                         key={s.id}
                         type="button"
-                        onClick={() => openDetail(s, 'missing')}
+                        onClick={() => openDetail(s, 'preview')}
                         className="flex w-full items-center gap-2.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/60 p-2 text-left transition-colors hover:border-[var(--color-accent)] cursor-pointer"
                       >
                         {s.posterUrl ? (
                           <img
                             src={s.posterUrl}
                             alt={s.name}
-                            className="h-12 w-9 shrink-0 rounded-md object-cover"
+                            className={cn(
+                              'h-12 w-9 shrink-0 rounded-md object-cover',
+                              !s.enabled && 'grayscale opacity-75',
+                            )}
                           />
                         ) : null}
                         <div className="min-w-0 flex-1">
@@ -702,13 +1099,24 @@ export function MikanPage() {
                     <td data-label="TMDB">{h.tmdbId || '-'}</td>
                     <td data-label="归档时间">{formatRelativeTime(h.finishedAt)}</td>
                     <td data-label="操作">
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => deleteHistoryMutation.mutate(h.id)}
-                      >
-                        <Trash2 className="h-3.5 w-3.5 text-rose-500" />
-                      </Button>
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => resubscribeHistoryMutation.mutate(h.id)}
+                          disabled={resubscribeHistoryMutation.isPending}
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          重新订阅
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => deleteHistoryMutation.mutate(h.id)}
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-rose-500" />
+                        </Button>
+                      </div>
                     </td>
                   </tr>
                 ))
@@ -723,7 +1131,7 @@ export function MikanPage() {
         ref={addDlgRef}
         aria-labelledby={addTitleId}
         closedby="any"
-        className="app-dialog w-[min(94vw,42rem)]"
+        className="app-dialog w-[min(94vw,44rem)]"
       >
         <form
           onSubmit={(e: FormEvent) => {
@@ -754,7 +1162,7 @@ export function MikanPage() {
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div>
                 <label className="mb-1 block text-xs font-medium text-[var(--color-muted)]">
                   番剧名称（留空则自动提取）
@@ -776,21 +1184,12 @@ export function MikanPage() {
               </div>
               <div>
                 <label className="mb-1 block text-xs font-medium text-[var(--color-muted)]">
-                  集数偏移（如 -12）
-                </label>
-                <Input
-                  type="number"
-                  value={addForm.offsetValue}
-                  onChange={(e) => setAddForm({ ...addForm, offsetValue: Number(e.target.value) || 0 })}
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--color-muted)]">
-                  巡检间隔（分钟）
+                  独立检查间隔（分钟）
                 </label>
                 <Input
                   type="number"
                   min={10}
+                  disabled={Boolean(settingsQuery.data?.globalIntervalEnable)}
                   value={addForm.intervalMinutes}
                   onChange={(e) =>
                     setAddForm({ ...addForm, intervalMinutes: Number(e.target.value) || 120 })
@@ -799,9 +1198,26 @@ export function MikanPage() {
               </div>
             </div>
 
+            <div className="flex flex-wrap gap-5 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/40 px-3.5 py-2.5 text-sm">
+              <label className="flex items-center gap-2">
+                <Switch
+                  checked={addForm.enabled}
+                  onCheckedChange={(v) => setAddForm({ ...addForm, enabled: v })}
+                />
+                <span>订阅和下载（关闭则为「仅订阅」）</span>
+              </label>
+              <label className="flex items-center gap-2">
+                <Switch
+                  checked={addForm.disableOffset}
+                  onCheckedChange={(v) => setAddForm({ ...addForm, disableOffset: v })}
+                />
+                <span>禁用自动季集偏移</span>
+              </label>
+            </div>
+
             <div>
               <span className="mb-1.5 block text-xs font-medium text-[var(--color-muted)]">
-                快捷过滤标签
+                快捷包含过滤（选中项须同时命中，与下方实时预览联动）
               </span>
               <div className="flex flex-wrap gap-1.5">
                 {presets.map((p) => {
@@ -814,7 +1230,7 @@ export function MikanPage() {
                         setAddForm({ ...addForm, quickIncludes: togglePreset(addForm.quickIncludes, p.key) })
                       }
                       className={cn(
-                        'rounded-lg border px-2.5 py-1 text-xs transition-colors',
+                        'rounded-lg border px-2.5 py-1 text-xs transition-colors cursor-pointer',
                         active
                           ? 'border-[var(--color-accent)] bg-[var(--color-accent)] text-white'
                           : 'border-[var(--color-border)] bg-[var(--color-elevated)] text-[var(--color-text)]',
@@ -830,37 +1246,37 @@ export function MikanPage() {
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
                 <label className="mb-1 block text-xs font-medium text-[var(--color-muted)]">
-                  包含正则/关键词
+                  自定义包含词
                 </label>
                 <Input
-                  placeholder="例如：1080p|Baha"
+                  placeholder="例如：简日内封 或 CHS|JPSC"
                   value={addForm.customInclude}
                   onChange={(e) => setAddForm({ ...addForm, customInclude: e.target.value })}
                 />
               </div>
               <div>
                 <label className="mb-1 block text-xs font-medium text-[var(--color-muted)]">
-                  排除正则/关键词
+                  自定义排除词
                 </label>
                 <Input
-                  placeholder="例如：BIG5|合集"
+                  placeholder="例如：繁日|BIG5|合集|SP"
                   value={addForm.customExclude}
                   onChange={(e) => setAddForm({ ...addForm, customExclude: e.target.value })}
                 />
               </div>
             </div>
 
-            {addPreview ? (
-              <div className="max-h-44 space-y-1.5 overflow-y-auto rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/60 p-3">
+            {liveAddPreviewRows ? (
+              <div className="max-h-48 space-y-1.5 overflow-y-auto rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/60 p-3">
                 <p className="text-xs font-semibold">
-                  RSS 预览（共 {addPreview.length} 条，命中{' '}
-                  {addPreview.filter((x) => x.filterMatch).length} 条）
+                  RSS 实时预览（共 {liveAddPreviewRows.length} 条，命中{' '}
+                  {liveAddPreviewRows.filter((x) => x.ok).length} 条）
                 </p>
-                {addPreview.slice(0, 12).map((it, idx) => (
+                {liveAddPreviewRows.slice(0, 15).map((row, idx) => (
                   <div key={idx} className="flex items-center justify-between gap-2 text-xs">
-                    <span className="truncate">{it.title}</span>
-                    <Badge variant={it.filterMatch ? 'success' : 'outline'}>
-                      {it.filterMatch ? it.episodeKey || '通过' : it.filterReason}
+                    <span className="truncate">{row.it.title}</span>
+                    <Badge variant={row.ok ? 'success' : 'outline'}>
+                      {row.ok ? row.it.episodeKey || '会下载' : row.reason}
                     </Badge>
                   </div>
                 ))}
@@ -875,7 +1291,7 @@ export function MikanPage() {
               onClick={() => previewRawMutation.mutate()}
               disabled={!addForm.rssUrl || previewRawMutation.isPending}
             >
-              预览 RSS 匹配
+              {previewRawMutation.isPending ? '拉取中...' : '拉取 RSS 实时预览'}
             </Button>
             <div className="flex gap-2">
               <Button type="button" variant="ghost" onClick={() => addDlgRef.current?.close()}>
@@ -889,12 +1305,12 @@ export function MikanPage() {
         </form>
       </dialog>
 
-      {/* Default Settings Dialog */}
+      {/* Global Settings Dialog */}
       <dialog
         ref={settingsDlgRef}
         aria-labelledby={settingsTitleId}
         closedby="any"
-        className="app-dialog w-[min(94vw,38rem)]"
+        className="app-dialog w-[min(94vw,40rem)]"
       >
         {settingsDraft ? (
           <form
@@ -906,7 +1322,7 @@ export function MikanPage() {
           >
             <div className="flex items-center justify-between border-b border-[var(--color-border)] pb-3">
               <h2 id={settingsTitleId} className="text-lg font-semibold">
-                Mikan 全局默认设置
+                Mikan 全局设置
               </h2>
               <Button
                 type="button"
@@ -918,108 +1334,123 @@ export function MikanPage() {
               </Button>
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--color-muted)]">
-                  Mikan 访问域名（镜像可改）
-                </label>
-                <Input
-                  value={settingsDraft.mikanDomain}
-                  onChange={(e) => setSettingsDraft({ ...settingsDraft, mikanDomain: e.target.value })}
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--color-muted)]">
-                  默认自动巡检间隔（分钟）
-                </label>
-                <Input
-                  type="number"
-                  min={10}
-                  value={settingsDraft.intervalMinutes}
-                  onChange={(e) =>
-                    setSettingsDraft({
-                      ...settingsDraft,
-                      intervalMinutes: Number(e.target.value) || 120,
-                    })
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/40 px-3.5 py-2.5">
+                <div>
+                  <p className="text-sm font-medium">新传入订阅默认设为「订阅和下载」</p>
+                  <p className="text-xs text-[var(--color-muted)]">
+                    关闭时，手动添加和油猴脚本推送的新番默认为「仅订阅」（海报变黑白灰，不自动推送下载）
+                  </p>
+                </div>
+                <Switch
+                  checked={Boolean(settingsDraft.defaultEnableDownload)}
+                  onCheckedChange={(v) =>
+                    setSettingsDraft({ ...settingsDraft, defaultEnableDownload: v })
                   }
                 />
               </div>
-            </div>
 
-            <div className="flex flex-wrap gap-6">
-              <label className="flex items-center gap-2 text-sm">
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--color-border)] px-3.5 py-2.5">
+                <div>
+                  <p className="text-sm font-medium">下满总集数后自动移入「完结历史」并删除订阅</p>
+                  <p className="text-xs text-[var(--color-muted)]">
+                    完结后可随时在「完结历史」中一键重新订阅
+                  </p>
+                </div>
                 <Switch
                   checked={settingsDraft.autoComplete}
                   onCheckedChange={(v) => setSettingsDraft({ ...settingsDraft, autoComplete: v })}
                 />
-                追满总集数后自动归档至历史
-              </label>
-              <label className="flex items-center gap-2 text-sm">
-                <Switch
-                  checked={settingsDraft.useProxy}
-                  onCheckedChange={(v) => setSettingsDraft({ ...settingsDraft, useProxy: v })}
-                />
-                抓取 Mikan RSS 走系统代理
-              </label>
-            </div>
+              </div>
 
-            <div>
-              <span className="mb-1.5 block text-xs font-medium text-[var(--color-muted)]">
-                新番默认快捷过滤预设
-              </span>
-              <div className="flex flex-wrap gap-1.5">
-                {presets.map((p) => {
-                  const active = settingsDraft.defaultQuickIncludes?.includes(p.key)
-                  return (
-                    <button
-                      key={p.key}
-                      type="button"
-                      onClick={() =>
-                        setSettingsDraft({
-                          ...settingsDraft,
-                          defaultQuickIncludes: togglePreset(
-                            settingsDraft.defaultQuickIncludes ?? [],
-                            p.key,
-                          ),
-                        })
-                      }
-                      className={cn(
-                        'rounded-lg border px-2.5 py-1 text-xs',
-                        active
-                          ? 'border-[var(--color-accent)] bg-[var(--color-accent)] text-white'
-                          : 'border-[var(--color-border)] bg-[var(--color-elevated)]',
-                      )}
-                    >
-                      {p.label}
-                    </button>
-                  )
-                })}
+              <div className="space-y-2 rounded-xl border border-[var(--color-border)] p-3.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-medium">启用 Mikan 全局统一检查间隔</p>
+                    <p className="text-xs text-[var(--color-muted)]">
+                      开启后所有「订阅和下载」状态的番剧统一按此间隔巡检，独立间隔置灰不生效
+                    </p>
+                  </div>
+                  <Switch
+                    checked={Boolean(settingsDraft.globalIntervalEnable)}
+                    onCheckedChange={(v) =>
+                      setSettingsDraft({ ...settingsDraft, globalIntervalEnable: v })
+                    }
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[var(--color-muted)]">
+                    全局检查间隔（分钟）
+                  </label>
+                  <Input
+                    type="number"
+                    min={5}
+                    disabled={!settingsDraft.globalIntervalEnable}
+                    value={settingsDraft.intervalMinutes}
+                    onChange={(e) =>
+                      setSettingsDraft({
+                        ...settingsDraft,
+                        intervalMinutes: Number(e.target.value) || 120,
+                      })
+                    }
+                  />
+                </div>
               </div>
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
                 <label className="mb-1 block text-xs font-medium text-[var(--color-muted)]">
-                  默认包含正则
+                  默认下载器
                 </label>
-                <Input
-                  value={settingsDraft.defaultCustomInclude}
+                <select
+                  value={settingsDraft.defaultDownloaderId || ''}
                   onChange={(e) =>
-                    setSettingsDraft({ ...settingsDraft, defaultCustomInclude: e.target.value })
+                    setSettingsDraft({ ...settingsDraft, defaultDownloaderId: e.target.value })
                   }
-                />
+                  className="h-9 w-full rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)] px-2.5 text-sm"
+                >
+                  <option value="">跟随系统默认下载器</option>
+                  {dlClients.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
               </div>
               <div>
                 <label className="mb-1 block text-xs font-medium text-[var(--color-muted)]">
-                  默认排除正则
+                  默认下载保存路径（可留空）
                 </label>
                 <Input
-                  value={settingsDraft.defaultCustomExclude}
+                  value={settingsDraft.defaultSavePath || ''}
+                  placeholder="例如：/downloads/anime"
                   onChange={(e) =>
-                    setSettingsDraft({ ...settingsDraft, defaultCustomExclude: e.target.value })
+                    setSettingsDraft({ ...settingsDraft, defaultSavePath: e.target.value })
                   }
                 />
               </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[var(--color-muted)]">
+                自定义 Mikan 镜像域名（可选，留空保持原链接域名，同时同步至油猴脚本）
+              </label>
+              <Input
+                value={settingsDraft.mikanDomain || ''}
+                placeholder="例如：https://mikanime.tv"
+                onChange={(e) => setSettingsDraft({ ...settingsDraft, mikanDomain: e.target.value })}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--color-border)] px-3.5 py-2.5">
+              <div>
+                <p className="text-sm font-medium">访问 Mikan 时使用系统设置中的网络代理</p>
+              </div>
+              <Switch
+                checked={settingsDraft.useProxy}
+                onCheckedChange={(v) => setSettingsDraft({ ...settingsDraft, useProxy: v })}
+              />
             </div>
 
             <div className="flex justify-end gap-2 border-t border-[var(--color-border)] pt-3">
@@ -1039,12 +1470,12 @@ export function MikanPage() {
         ref={scriptDlgRef}
         aria-labelledby={scriptTitleId}
         closedby="any"
-        className="app-dialog w-[min(94vw,44rem)]"
+        className="app-dialog w-[min(94vw,46rem)]"
       >
         <div className="space-y-4 p-5">
           <div className="flex items-center justify-between border-b border-[var(--color-border)] pb-3">
             <h2 id={scriptTitleId} className="text-lg font-semibold">
-              Mikan 油猴脚本（Tampermonkey）
+              Mikan 蜜柑一键订阅油猴脚本
             </h2>
             <Button type="button" variant="ghost" size="sm" onClick={() => scriptDlgRef.current?.close()}>
               <X className="h-4 w-4" />
@@ -1052,9 +1483,20 @@ export function MikanPage() {
           </div>
 
           <p className="text-sm text-[var(--color-muted)]">
-            脚本已内置当前服务地址与专属 API Key。安装后打开蜜柑计划（mikanani.me / mikanime.tv），在任意 RSS
-            按钮旁点击「+ 追番」即可推送到本系统。
+            脚本已内置当前服务地址与专属 API Key。安装后打开蜜柑计划（mikanani.me / mikanime.tv 或自定义镜像域名），在任意
+            RSS 按钮旁点击「+ nastool-R」即可推送至本系统（默认仅订阅）。
           </p>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-[var(--color-muted)]">
+              Nastool Remake 访问地址（自动填入当前浏览器地址，如需外网反代地址可直接修改，脚本与安装链接实时同步）
+            </label>
+            <Input
+              value={scriptOrigin}
+              onChange={(e) => setScriptOrigin(e.target.value)}
+              placeholder="http://192.168.1.10:3000"
+            />
+          </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/70 px-3 py-2 text-xs">
             <span className="font-mono break-all">API Key: {scriptQuery.data?.apiKey || '...'}</span>
@@ -1068,73 +1510,124 @@ export function MikanPage() {
             </Button>
           </div>
 
-          <pre className="max-h-64 overflow-auto rounded-xl border border-[var(--color-border)] bg-black/85 p-3 font-mono text-xs text-slate-200">
-            {scriptQuery.data?.script || '正在生成脚本...'}
-          </pre>
+          <div>
+            <div className="mb-1.5 flex items-center justify-between text-xs">
+              <span className="text-[var(--color-muted)]">
+                脚本代码（也可复制粘贴至 Tampermonkey「添加新脚本」中保存）
+              </span>
+              {copiedScript ? (
+                <span className="font-semibold text-emerald-500">✓ 已复制到剪贴板！</span>
+              ) : copyErr ? (
+                <span className="text-rose-500">{copyErr}</span>
+              ) : null}
+            </div>
+            <pre className="max-h-60 overflow-auto rounded-xl border border-[var(--color-border)] bg-black/85 p-3 font-mono text-xs text-slate-200 select-all">
+              {displayedScript || '正在生成脚本...'}
+            </pre>
+          </div>
 
-          <div className="flex flex-wrap justify-end gap-2">
-            <Button
-              variant="outline"
-              onClick={async () => {
-                if (!scriptQuery.data?.script) return
-                await navigator.clipboard.writeText(scriptQuery.data.script)
-                setCopiedScript(true)
-                setTimeout(() => setCopiedScript(false), 2000)
-              }}
-            >
-              {copiedScript ? <Check className="h-4 w-4 text-emerald-500" /> : <Copy className="h-4 w-4" />}
-              {copiedScript ? '已复制' : '复制脚本'}
-            </Button>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border)] pt-3">
             <a
-              href={`/api/mikan/userscript?download=1&origin=${encodeURIComponent(window.location.origin)}`}
-              className="inline-flex h-9 items-center gap-2 rounded-xl bg-[var(--color-accent)] px-4 text-sm font-medium text-white hover:opacity-90"
+              href={directInstallUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex h-9 items-center gap-2 rounded-xl border border-[var(--color-accent)] bg-[var(--color-accent)]/10 px-4 text-sm font-medium text-[var(--color-accent)] hover:bg-[var(--color-accent)]/20"
             >
-              <Download className="h-4 w-4" />
-              下载 .user.js
+              <ExternalLink className="h-4 w-4" />
+              浏览器直接唤起油猴安装
             </a>
+            <div className="flex flex-wrap gap-2">
+              <a
+                href={downloadUserscriptUrl}
+                className="inline-flex h-9 items-center gap-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)] px-3.5 text-sm font-medium hover:border-[var(--color-accent)]"
+              >
+                <Download className="h-4 w-4" />
+                下载 .user.js 文件
+              </a>
+              <Button
+                type="button"
+                onClick={async () => {
+                  if (!displayedScript) return
+                  setCopyErr('')
+                  const ok = await copyTextWithFallback(displayedScript)
+                  if (ok) {
+                    setCopiedScript(true)
+                    setTimeout(() => setCopiedScript(false), 2500)
+                  } else {
+                    setCopyErr('浏览器拦截了自动复制，请点击上方代码框全选手动复制')
+                  }
+                }}
+              >
+                {copiedScript ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                {copiedScript ? '已复制' : '一键复制脚本代码'}
+              </Button>
+            </div>
           </div>
         </div>
       </dialog>
 
-      {/* Detail Dialog: Missing Episodes / RSS Preview / Edit */}
+      {/* Detail Dialog: Filter & Live RSS Preview / Missing & TMDB Episodes / Basic & TMDB Edit */}
       <dialog
         ref={detailDlgRef}
         aria-labelledby={detailTitleId}
         closedby="any"
-        className="app-dialog w-[min(96vw,54rem)]"
+        className="app-dialog w-[min(96vw,58rem)]"
       >
         {activeSub ? (
           <div className="space-y-4 p-5">
-            <div className="flex items-start justify-between gap-3 border-b border-[var(--color-border)] pb-3">
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--color-border)] pb-3">
               <div className="min-w-0">
                 <h2 id={detailTitleId} className="truncate text-lg font-semibold">
                   {activeSub.name} · S{String(activeSub.season || 1).padStart(2, '0')}
                 </h2>
                 <p className="text-xs text-[var(--color-muted)]">
-                  {activeSub.subgroupName || '默认字幕组'} · TMDB: {activeSub.tmdbId || '未绑定'}
+                  {activeSub.subgroupName || '默认字幕组'} · TMDB: {activeSub.tmdbId || '未绑定'} ·{' '}
+                  {activeSub.enabled ? '订阅和下载' : '仅订阅'}
                 </p>
               </div>
-              <Button type="button" variant="ghost" size="sm" onClick={() => detailDlgRef.current?.close()}>
-                <X className="h-4 w-4" />
-              </Button>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {buildMikanBangumiUrl(activeSub, settingsQuery.data?.mikanDomain) ? (
+                  <a
+                    href={buildMikanBangumiUrl(activeSub, settingsQuery.data?.mikanDomain)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--color-border)] px-2.5 text-xs font-medium hover:border-[var(--color-accent)]"
+                  >
+                    打开蜜柑页 <ExternalLink className="h-3 w-3" />
+                  </a>
+                ) : null}
+                {activeSub.tmdbId > 0 ? (
+                  <a
+                    href={`https://www.themoviedb.org/tv/${activeSub.tmdbId}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--color-border)] px-2.5 text-xs font-medium hover:border-[var(--color-accent)]"
+                  >
+                    打开 TMDB 页 <ExternalLink className="h-3 w-3" />
+                  </a>
+                ) : null}
+                <Button type="button" variant="ghost" size="sm" onClick={() => detailDlgRef.current?.close()}>
+                  <X className="h-4 w-4" />
+                </Button>
+              </div>
             </div>
 
             <div className="tablist-scroll" role="tablist" aria-label="番剧详情页签">
               <button
                 type="button"
                 role="tab"
-                aria-selected={detailTab === 'missing'}
-                onClick={() => setDetailTab('missing')}
+                aria-selected={detailTab === 'preview'}
+                onClick={() => setDetailTab('preview')}
               >
-                缺集检测 ({missingQuery.data?.missingEpisodes.length ?? '-'})
+                过滤与实时预览
               </button>
               <button
                 type="button"
                 role="tab"
-                aria-selected={detailTab === 'preview'}
-                onClick={() => setDetailTab('preview')}
+                aria-selected={detailTab === 'missing'}
+                onClick={() => setDetailTab('missing')}
               >
-                RSS 预览与单集下载
+                缺集与 TMDB 分集 ({missingQuery.data?.missingEpisodes.length ?? '-'})
               </button>
               <button
                 type="button"
@@ -1142,14 +1635,245 @@ export function MikanPage() {
                 aria-selected={detailTab === 'edit'}
                 onClick={() => setDetailTab('edit')}
               >
-                规则与 TMDB 调整
+                基础与 TMDB 设置
               </button>
             </div>
 
-            {/* Missing Episodes Panel */}
-            <div role="tabpanel" hidden={detailTab !== 'missing'}>
+            {/* Tab 1: Combined Filter & Live RSS Preview */}
+            <div role="tabpanel" hidden={detailTab !== 'preview'} className="space-y-3">
+              {editSub ? (
+                <div className="space-y-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/40 p-3.5">
+                  <div>
+                    <span className="mb-1.5 block text-xs font-medium text-[var(--color-muted)]">
+                      快捷包含过滤（点击即时更新下方命中状态，选定后记得点右侧「保存过滤规则」）
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {presets.map((p) => {
+                        const active = editSub.quickIncludes?.includes(p.key)
+                        return (
+                          <button
+                            key={p.key}
+                            type="button"
+                            onClick={() =>
+                              setEditSub({
+                                ...editSub,
+                                quickIncludes: togglePreset(editSub.quickIncludes ?? [], p.key),
+                              })
+                            }
+                            className={cn(
+                              'rounded-lg border px-2.5 py-1 text-xs transition-colors cursor-pointer',
+                              active
+                                ? 'border-[var(--color-accent)] bg-[var(--color-accent)] text-white'
+                                : 'border-[var(--color-border)] bg-[var(--color-surface)]',
+                            )}
+                          >
+                            {p.label}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-xs text-[var(--color-muted)]">自定义包含词</label>
+                      <Input
+                        placeholder="例如：简日内封 或 CHS|JPSC"
+                        value={editSub.customInclude}
+                        onChange={(e) => setEditSub({ ...editSub, customInclude: e.target.value })}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs text-[var(--color-muted)]">自定义排除词</label>
+                      <Input
+                        placeholder="例如：繁日|BIG5|合集|SP"
+                        value={editSub.customExclude}
+                        onChange={(e) => setEditSub({ ...editSub, customExclude: e.target.value })}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                      <Badge variant="success">会下载 {livePreviewStats.will_download}</Badge>
+                      {livePreviewStats.failed > 0 ? (
+                        <Badge variant="warning">失败 {livePreviewStats.failed}</Badge>
+                      ) : null}
+                      <Badge variant="outline">已下载 {livePreviewStats.downloaded}</Badge>
+                      {livePreviewStats.skipped > 0 ? (
+                        <Badge variant="outline">已跳过 {livePreviewStats.skipped}</Badge>
+                      ) : null}
+                      <Badge variant="outline">过滤排除 {livePreviewStats.filtered}</Badge>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          const enclosures = livePreviewRows.map((r) => r.it.enclosure).filter(Boolean)
+                          const episodeKeys = livePreviewRows.map((r) => r.it.episodeKey).filter(Boolean)
+                          markEpisodeMutation.mutate({
+                            action: 'mark_downloaded',
+                            enclosures,
+                            episodeKeys,
+                          })
+                        }}
+                        disabled={livePreviewRows.length === 0 || markEpisodeMutation.isPending}
+                      >
+                        全部标为已下
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          const enclosures = livePreviewRows.map((r) => r.it.enclosure).filter(Boolean)
+                          const episodeKeys = livePreviewRows.map((r) => r.it.episodeKey).filter(Boolean)
+                          markEpisodeMutation.mutate({
+                            action: 'unmark_downloaded',
+                            enclosures,
+                            episodeKeys,
+                          })
+                        }}
+                        disabled={livePreviewRows.length === 0 || markEpisodeMutation.isPending}
+                      >
+                        全部取消已下
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void previewQuery.refetch()}
+                        disabled={previewQuery.isFetching}
+                      >
+                        <RefreshCw className={cn('h-3.5 w-3.5', previewQuery.isFetching && 'animate-spin')} />
+                        重新拉取 RSS
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => updateSubMutation.mutate(editSub)}
+                        disabled={updateSubMutation.isPending}
+                      >
+                        保存过滤规则
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="max-h-72 space-y-2 overflow-y-auto">
+                {previewQuery.isPending ? (
+                  <p className="py-8 text-center text-sm text-[var(--color-muted)]">正在读取 RSS...</p>
+                ) : livePreviewRows.length === 0 ? (
+                  <p className="py-8 text-center text-sm text-[var(--color-muted)]">RSS 列表为空</p>
+                ) : (
+                  livePreviewRows.map(({ it, state, label }, idx) => (
+                    <div
+                      key={idx}
+                      className={cn(
+                        'flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs',
+                        state === 'will_download'
+                          ? 'border-emerald-500/35 bg-emerald-500/5'
+                          : state === 'failed'
+                            ? 'border-rose-500/35 bg-rose-500/5'
+                            : 'border-[var(--color-border)] bg-[var(--color-elevated)]/40',
+                      )}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-medium" title={it.title}>
+                          {it.title}
+                        </p>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--color-muted)]">
+                          {it.episodeKey ? <Badge variant="outline">{it.episodeKey}</Badge> : null}
+                          {it.rawEpisodeKey && it.rawEpisodeKey !== it.episodeKey ? (
+                            <span title="自动季集偏移换算前原集号">原 {it.rawEpisodeKey}</span>
+                          ) : null}
+                          {it.revision > 1 ? <Badge>v{it.revision}</Badge> : null}
+                          <Badge
+                            variant={
+                              state === 'will_download'
+                                ? 'success'
+                                : state === 'failed'
+                                  ? 'warning'
+                                  : 'outline'
+                            }
+                          >
+                            {label}
+                          </Badge>
+                          {it.sizeBytes > 0 ? <span>{formatBytes(it.sizeBytes)}</span> : null}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {state === 'downloaded' ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() =>
+                              markEpisodeMutation.mutate({
+                                action: 'unmark_downloaded',
+                                episodeKey: it.episodeKey,
+                                enclosure: it.enclosure,
+                              })
+                            }
+                            disabled={markEpisodeMutation.isPending}
+                          >
+                            取消已下
+                          </Button>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() =>
+                              markEpisodeMutation.mutate({
+                                action: 'mark_downloaded',
+                                episodeKey: it.episodeKey,
+                                enclosure: it.enclosure,
+                              })
+                            }
+                            disabled={markEpisodeMutation.isPending}
+                          >
+                            标为已下
+                          </Button>
+                        )}
+                        {state === 'failed' ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() =>
+                              markEpisodeMutation.mutate({
+                                action: 'reset_failed',
+                                enclosure: it.enclosure,
+                              })
+                            }
+                            disabled={markEpisodeMutation.isPending}
+                          >
+                            重试
+                          </Button>
+                        ) : null}
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() =>
+                            downloadItemMutation.mutate({ enclosure: it.enclosure, title: it.title })
+                          }
+                          disabled={!it.enclosure || downloadItemMutation.isPending}
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          下载
+                        </Button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+
+            {/* Tab 2: Missing Episodes & Multi-Season TMDB Episode Table */}
+            <div role="tabpanel" hidden={detailTab !== 'missing'} className="space-y-4">
               {missingQuery.isPending ? (
-                <p className="py-8 text-center text-sm text-[var(--color-muted)]">
+                <p className="py-6 text-center text-sm text-[var(--color-muted)]">
                   正在对比 TMDB 总集数、Mikan 下载记录与媒体库...
                 </p>
               ) : missingQuery.data ? (
@@ -1199,7 +1923,7 @@ export function MikanPage() {
                     <span className="ml-auto">点击剧集格子可切换「已下载」状态</span>
                   </div>
 
-                  <div className="grid max-h-64 grid-cols-5 gap-2 overflow-y-auto sm:grid-cols-8">
+                  <div className="grid max-h-48 grid-cols-5 gap-2 overflow-y-auto sm:grid-cols-8">
                     {missingQuery.data.episodes.map((ep) => {
                       const tone = ep.inLibrary
                         ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-500'
@@ -1220,7 +1944,7 @@ export function MikanPage() {
                             })
                           }
                           className={cn(
-                            'rounded-xl border px-2 py-2 text-center text-xs font-semibold transition-opacity hover:opacity-80',
+                            'rounded-xl border px-2 py-2 text-center text-xs font-semibold transition-opacity hover:opacity-80 cursor-pointer',
                             tone,
                           )}
                         >
@@ -1234,51 +1958,105 @@ export function MikanPage() {
                   </div>
                 </div>
               ) : null}
-            </div>
 
-            {/* RSS Preview Panel */}
-            <div role="tabpanel" hidden={detailTab !== 'preview'}>
-              <div className="max-h-80 space-y-2 overflow-y-auto">
-                {previewQuery.isPending ? (
-                  <p className="py-8 text-center text-sm text-[var(--color-muted)]">正在读取 RSS...</p>
-                ) : (previewQuery.data?.items ?? []).length === 0 ? (
-                  <p className="py-8 text-center text-sm text-[var(--color-muted)]">RSS 列表为空</p>
-                ) : (
-                  (previewQuery.data?.items ?? []).map((it, idx) => (
-                    <div
-                      key={idx}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/50 px-3 py-2 text-xs"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate font-medium" title={it.title}>
-                          {it.title}
-                        </p>
-                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--color-muted)]">
-                          {it.episodeKey ? <Badge variant="outline">{it.episodeKey}</Badge> : null}
-                          {it.revision > 1 ? <Badge>v{it.revision}</Badge> : null}
-                          <Badge variant={it.filterMatch ? 'success' : 'outline'}>{it.filterReason}</Badge>
-                          {it.downloaded ? <Badge variant="success">已下载</Badge> : null}
-                          {it.sizeBytes > 0 ? <span>{formatBytes(it.sizeBytes)}</span> : null}
-                        </div>
-                      </div>
+              {/* Multi-season TMDB Episode Table */}
+              {activeSub.tmdbId > 0 ? (
+                <div className="space-y-2.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/35 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-sm font-semibold">
+                      <ListChecks className="h-4 w-4 text-[var(--color-accent)]" />
+                      TMDB 分集表（多季切换）
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {tmdbEpisodesQuery.data &&
+                      tmdbEpisodesQuery.data.viewedSeason !== activeSub.season &&
+                      tmdbEpisodesQuery.data.viewedSeason > 0 ? (
+                        <Button
+                          size="sm"
+                          onClick={() =>
+                            rescrapeMutation.mutate({
+                              tmdbId: activeSub.tmdbId,
+                              season: tmdbEpisodesQuery.data.viewedSeason,
+                            })
+                          }
+                          disabled={rescrapeMutation.isPending}
+                        >
+                          设为订阅季（S{String(tmdbEpisodesQuery.data.viewedSeason).padStart(2, '0')}）
+                        </Button>
+                      ) : null}
                       <Button
                         size="sm"
                         variant="outline"
-                        onClick={() =>
-                          downloadItemMutation.mutate({ enclosure: it.enclosure, title: it.title })
-                        }
-                        disabled={!it.enclosure || downloadItemMutation.isPending}
+                        onClick={() => refreshTMDBEpisodesMutation.mutate()}
+                        disabled={refreshTMDBEpisodesMutation.isPending}
                       >
-                        <Download className="h-3.5 w-3.5" />
-                        推送下载
+                        <RefreshCw
+                          className={cn('h-3.5 w-3.5', refreshTMDBEpisodesMutation.isPending && 'animate-spin')}
+                        />
+                        刷新分集
                       </Button>
                     </div>
-                  ))
-                )}
-              </div>
+                  </div>
+
+                  {tmdbEpisodesQuery.data?.seasons && tmdbEpisodesQuery.data.seasons.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {tmdbEpisodesQuery.data.seasons.map((sea) => {
+                        const active = sea.seasonNumber === viewedTMDBSeason
+                        return (
+                          <button
+                            key={sea.seasonNumber}
+                            type="button"
+                            onClick={() => setViewedTMDBSeason(sea.seasonNumber)}
+                            className={cn(
+                              'rounded-lg border px-2.5 py-1 text-xs transition-colors cursor-pointer',
+                              active
+                                ? 'border-[var(--color-accent)] bg-[var(--color-accent)] text-white'
+                                : 'border-[var(--color-border)] bg-[var(--color-surface)]',
+                            )}
+                          >
+                            {sea.seasonNumber === 0 ? '特别篇 S00' : `第 ${sea.seasonNumber} 季`} (
+                            {sea.episodeCount} 集)
+                          </button>
+                        )
+                      })}
+                    </div>
+                  ) : null}
+
+                  <div className="max-h-48 overflow-y-auto rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)]">
+                    {tmdbEpisodesQuery.isPending ? (
+                      <p className="py-6 text-center text-xs text-[var(--color-muted)]">正在加载 TMDB 分集...</p>
+                    ) : (tmdbEpisodesQuery.data?.episodes ?? []).length === 0 ? (
+                      <p className="py-6 text-center text-xs text-[var(--color-muted)]">该季暂无分集数据</p>
+                    ) : (
+                      <table className="w-full text-left text-xs">
+                        <thead className="border-b border-[var(--color-border)] bg-[var(--color-elevated)]/60 text-[var(--color-muted)]">
+                          <tr>
+                            <th className="px-3 py-1.5 w-16">集号</th>
+                            <th className="px-3 py-1.5">TMDB 分集标题</th>
+                            <th className="px-3 py-1.5 w-28">首播日期</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[var(--color-border)]/60">
+                          {tmdbEpisodesQuery.data?.episodes.map((row) => (
+                            <tr key={row.episodeNumber}>
+                              <td className="px-3 py-1.5 font-mono">
+                                E{String(row.episodeNumber).padStart(2, '0')}
+                              </td>
+                              <td className="px-3 py-1.5">{row.name || '-'}</td>
+                              <td className="px-3 py-1.5 text-[var(--color-muted)]">
+                                {row.airDate || '-'}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
+                </div>
+              ) : null}
             </div>
 
-            {/* Edit & TMDB Rescrape Panel */}
+            {/* Tab 3: Basic & TMDB Edit Panel */}
             <div role="tabpanel" hidden={detailTab !== 'edit'}>
               {editSub ? (
                 <div className="space-y-4">
@@ -1305,7 +2083,7 @@ export function MikanPage() {
                     <Button
                       type="button"
                       variant="outline"
-                      onClick={() => rescrapeMutation.mutate()}
+                      onClick={() => rescrapeMutation.mutate(undefined)}
                       disabled={rescrapeMutation.isPending}
                     >
                       <Sparkles className="h-4 w-4" />
@@ -1315,14 +2093,21 @@ export function MikanPage() {
 
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                     <div>
-                      <label className="mb-1 block text-xs text-[var(--color-muted)]">剧名</label>
+                      <label className="mb-1 block text-xs text-[var(--color-muted)]">番剧名称</label>
                       <Input
                         value={editSub.name}
                         onChange={(e) => setEditSub({ ...editSub, name: e.target.value })}
                       />
                     </div>
                     <div>
-                      <label className="mb-1 block text-xs text-[var(--color-muted)]">总集数</label>
+                      <label className="mb-1 block text-xs text-[var(--color-muted)]">字幕组名称</label>
+                      <Input
+                        value={editSub.subgroupName}
+                        onChange={(e) => setEditSub({ ...editSub, subgroupName: e.target.value })}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs text-[var(--color-muted)]">本季总集数</label>
                       <Input
                         type="number"
                         min={0}
@@ -1336,67 +2121,9 @@ export function MikanPage() {
                         }
                       />
                     </div>
-                    <div>
-                      <label className="mb-1 block text-xs text-[var(--color-muted)]">
-                        集数偏移（如 -12）
-                      </label>
-                      <Input
-                        type="number"
-                        value={editSub.offsetValue}
-                        onChange={(e) =>
-                          setEditSub({ ...editSub, offsetValue: Number(e.target.value) || 0 })
-                        }
-                      />
-                    </div>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                      <label className="mb-1 block text-xs text-[var(--color-muted)]">包含规则</label>
-                      <Input
-                        value={editSub.customInclude}
-                        onChange={(e) => setEditSub({ ...editSub, customInclude: e.target.value })}
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-xs text-[var(--color-muted)]">排除规则</label>
-                      <Input
-                        value={editSub.customExclude}
-                        onChange={(e) => setEditSub({ ...editSub, customExclude: e.target.value })}
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <span className="mb-1.5 block text-xs text-[var(--color-muted)]">快捷过滤</span>
-                    <div className="flex flex-wrap gap-1.5">
-                      {presets.map((p) => {
-                        const active = editSub.quickIncludes?.includes(p.key)
-                        return (
-                          <button
-                            key={p.key}
-                            type="button"
-                            onClick={() =>
-                              setEditSub({
-                                ...editSub,
-                                quickIncludes: togglePreset(editSub.quickIncludes ?? [], p.key),
-                              })
-                            }
-                            className={cn(
-                              'rounded-lg border px-2.5 py-1 text-xs',
-                              active
-                                ? 'border-[var(--color-accent)] bg-[var(--color-accent)] text-white'
-                                : 'border-[var(--color-border)] bg-[var(--color-elevated)]',
-                            )}
-                          >
-                            {p.label}
-                          </button>
-                        )
-                      })}
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                     <div>
                       <label className="mb-1 block text-xs text-[var(--color-muted)]">推送下载器</label>
                       <select
@@ -1404,7 +2131,7 @@ export function MikanPage() {
                         onChange={(e) => setEditSub({ ...editSub, downloaderId: e.target.value })}
                         className="h-9 w-full rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)] px-2.5 text-sm"
                       >
-                        <option value="">跟随系统默认下载器</option>
+                        <option value="">跟随 Mikan 全局设置</option>
                         {dlClients.map((c) => (
                           <option key={c.id} value={c.id}>
                             {c.name}
@@ -1417,49 +2144,123 @@ export function MikanPage() {
                       <Input
                         value={editSub.savePath}
                         onChange={(e) => setEditSub({ ...editSub, savePath: e.target.value })}
-                        placeholder="留空用下载器默认"
+                        placeholder="留空跟随全局设置"
                       />
                     </div>
                     <div>
-                      <label className="mb-1 block text-xs text-[var(--color-muted)]">巡检间隔（分钟）</label>
+                      <label className="mb-1 block text-xs text-[var(--color-muted)]">
+                        独立检查间隔（分钟）
+                      </label>
                       <Input
                         type="number"
                         min={10}
+                        disabled={Boolean(settingsQuery.data?.globalIntervalEnable)}
                         value={editSub.intervalMinutes}
                         onChange={(e) =>
                           setEditSub({ ...editSub, intervalMinutes: Number(e.target.value) || 120 })
                         }
                       />
                     </div>
-                    <div className="flex items-end pb-2">
-                      <label className="flex items-center gap-2 text-xs">
-                        <Switch
-                          checked={editSub.autoComplete}
-                          onCheckedChange={(v) => setEditSub({ ...editSub, autoComplete: v })}
-                        />
-                        完结自动归档
-                      </label>
-                    </div>
                   </div>
 
-                  <div className="flex justify-end gap-2 pt-2">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() =>
-                        markEpisodeMutation.mutate({ action: 'reset_failed', episodeKey: '' })
-                      }
-                    >
-                      <SlidersHorizontal className="h-3.5 w-3.5" />
-                      重置失败计数
-                    </Button>
-                    <Button
-                      type="button"
-                      onClick={() => updateSubMutation.mutate(editSub)}
-                      disabled={updateSubMutation.isPending}
-                    >
-                      保存修改
-                    </Button>
+                  <div className="grid grid-cols-1 gap-2.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/35 p-3.5 sm:grid-cols-2">
+                    <label className="flex items-center justify-between gap-2 text-xs">
+                      <span>订阅和下载（关闭为「仅订阅」）</span>
+                      <Switch
+                        checked={editSub.enabled}
+                        onCheckedChange={(v) => setEditSub({ ...editSub, enabled: v })}
+                      />
+                    </label>
+                    <label className="flex items-center justify-between gap-2 text-xs">
+                      <span>完结后自动移入历史并删除</span>
+                      <Switch
+                        checked={editSub.autoComplete}
+                        onCheckedChange={(v) => setEditSub({ ...editSub, autoComplete: v })}
+                      />
+                    </label>
+                    <label className="flex items-center justify-between gap-2 text-xs">
+                      <span>隐藏此番剧海报</span>
+                      <Switch
+                        checked={Boolean(editSub.hidden)}
+                        onCheckedChange={(v) => setEditSub({ ...editSub, hidden: v })}
+                      />
+                    </label>
+                    <label className="flex items-center justify-between gap-2 text-xs">
+                      <span>
+                        禁用自动季集偏移
+                        {!editSub.disableOffset && editSub.cachedEpOffset?.offset ? (
+                          <span className="ml-1 text-[var(--color-muted)]">
+                            （当前自动偏移 {editSub.cachedEpOffset.offset > 0 ? '+' : ''}
+                            {editSub.cachedEpOffset.offset}）
+                          </span>
+                        ) : null}
+                      </span>
+                      <Switch
+                        checked={editSub.disableOffset}
+                        onCheckedChange={(v) => setEditSub({ ...editSub, disableOffset: v })}
+                      />
+                    </label>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border)] pt-3">
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="border-rose-500/40 text-rose-500 hover:bg-rose-500/10"
+                        onClick={() => {
+                          if (window.confirm(`确定删除《${editSub.name}》吗？`)) {
+                            deleteSubMutation.mutate(editSub.id)
+                          }
+                        }}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        删除订阅
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          if (window.confirm('清空该订阅已记录的下载集数以便重新下载？')) {
+                            markEpisodeMutation.mutate({ action: 'clear_history' })
+                          }
+                        }}
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        重置已下记录
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => markEpisodeMutation.mutate({ action: 'reset_failed' })}
+                      >
+                        <SlidersHorizontal className="h-3.5 w-3.5" />
+                        重置失败计数
+                      </Button>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => checkOneMutation.mutate(editSub.id)}
+                        disabled={checkOneMutation.isPending}
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        立即检查下载
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => updateSubMutation.mutate(editSub)}
+                        disabled={updateSubMutation.isPending}
+                      >
+                        保存修改
+                      </Button>
+                    </div>
                   </div>
                 </div>
               ) : null}

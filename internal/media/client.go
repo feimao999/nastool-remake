@@ -211,7 +211,7 @@ func (c *embyJellyfinClient) GetResume(ctx context.Context, limit int) ([]MediaC
 			if it.ParentIndexNumber <= 1 {
 				title = fmt.Sprintf("%s 第%d集", it.SeriesName, it.IndexNumber)
 			} else {
-				title = fmt.Sprintf("%s 第%d季第%d集", it.SeriesName, it.ParentIndexNumber, it.IndexNumber)
+				title = fmt.Sprintf("%s 第%d季 第%d集", it.SeriesName, it.ParentIndexNumber, it.IndexNumber)
 			}
 			if c.cfg.Type == ServerTypeEmby && it.SeriesID != "" {
 				if it.SeriesPrimaryImageTag != "" {

@@ -54,6 +54,41 @@ func (c *TMDBClient) ClearCache() {
 	c.mu.Unlock()
 }
 
+// ClearSeasonCache evicts cached season details for a specific TMDB TV show.
+func (c *TMDBClient) ClearSeasonCache(tvID int) {
+	prefix := fmt.Sprintf("tv:%d:", tvID)
+	c.mu.Lock()
+	for k := range c.seasonCache {
+		if strings.HasPrefix(k, prefix) {
+			delete(c.seasonCache, k)
+		}
+	}
+	delete(c.cache, fmt.Sprintf("tv:%d", tvID))
+	c.mu.Unlock()
+}
+
+// TestAPIKey verifies TMDB v3 API key validity via /configuration.
+func (c *TMDBClient) TestAPIKey(ctx context.Context, apiKey, proxyURL string) (string, error) {
+	apiKey = strings.TrimSpace(apiKey)
+	if apiKey == "" {
+		return "", fmt.Errorf("请先填写 TMDB API Key")
+	}
+	params := url.Values{}
+	params.Set("api_key", apiKey)
+	var resp struct {
+		Images struct {
+			SecureBaseURL string `json:"secure_base_url"`
+		} `json:"images"`
+	}
+	if err := c.getJSON(ctx, proxyURL, "/configuration", params, &resp); err != nil {
+		return "", err
+	}
+	if resp.Images.SecureBaseURL == "" {
+		return "TMDB API Key 验证通过", nil
+	}
+	return fmt.Sprintf("TMDB API Key 有效，接口连通正常（图片源：%s）", resp.Images.SecureBaseURL), nil
+}
+
 // SearchMovies searches TMDB movies in zh-CN.
 func (c *TMDBClient) SearchMovies(ctx context.Context, apiKey, proxyURL, query, year string) ([]TMDBCandidate, error) {
 	if strings.TrimSpace(apiKey) == "" || strings.TrimSpace(query) == "" {

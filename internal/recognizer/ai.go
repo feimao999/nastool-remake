@@ -144,6 +144,7 @@ func (c AIConfig) ToView() AIConfigView {
 	norm := NormalizeAIConfig(c)
 	return AIConfigView{
 		Enabled:            norm.Enabled,
+		Priority:           norm.Priority,
 		Provider:           norm.Provider,
 		BaseURL:            norm.BaseURL,
 		HasAPIKey:          norm.APIKey != "",
