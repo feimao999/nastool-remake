@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import { ArchiveRestore, Bell, Server } from 'lucide-react'
-import { BackupInfo, HealthResponse, SystemSettingsResponse, apiRequest } from '@/lib/api'
+import { ArchiveRestore, Bell, ExternalLink, Server } from 'lucide-react'
+import { BackupInfo, GITHUB_REPO_URL, HealthResponse, SystemSettingsResponse, apiRequest } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
 import { Card, CardContent } from '@/components/ui/card'
 import { SchedulerPanel } from '@/components/settings/SystemOpsSettings'
@@ -51,10 +51,17 @@ export function ServicePage() {
         <Card>
           <CardContent className="p-4">
             <p className="text-xs text-[var(--color-muted)]">服务版本</p>
-            <p className="mt-1 flex items-center gap-1.5 font-mono text-sm font-semibold">
+            <a
+              href={GITHUB_REPO_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="前往 GitHub 项目主页"
+              className="mt-1 inline-flex items-center gap-1.5 font-mono text-sm font-semibold transition-colors hover:text-[var(--color-accent)]"
+            >
               <Server className="h-3.5 w-3.5 text-[var(--color-accent)]" />
               {healthQuery.data?.version || '-'}
-            </p>
+              <ExternalLink className="h-3 w-3 text-[var(--color-muted)]" />
+            </a>
           </CardContent>
         </Card>
         <Card>

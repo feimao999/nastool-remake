@@ -106,11 +106,23 @@ func TestPhase5NotifyBackupLogsAndSchedulerAPI(t *testing.T) {
 		t.Fatalf("logs list failed: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// 5. WebPort setting validation & persistence
-	if rec = doReq(http.MethodPut, "/api/settings/system", `{"siteTitle":"PortTest","webPort":99999}`); rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for invalid port, got %d %s", rec.Code, rec.Body.String())
+	// 5. StoragePath persistence, Transfer TMDB key + on-demand secret reveal, log export & TMDB cache API
+	if rec = doReq(http.MethodPut, "/api/settings/system", `{"siteTitle":"StorageTest","storagePath":".","logLevel":"info"}`); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"storagePath":"."`) {
+		t.Fatalf("expected storagePath saved, got %d %s", rec.Code, rec.Body.String())
 	}
-	if rec = doReq(http.MethodPut, "/api/settings/system", `{"siteTitle":"PortTest","webPort":8088,"logLevel":"info"}`); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"restartRequired":true`) {
-		t.Fatalf("expected restartRequired=true for changed webPort, got %d %s", rec.Code, rec.Body.String())
+	if rec = doReq(http.MethodGet, "/api/system/storage", ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"customPath":true`) {
+		t.Fatalf("expected customPath=true in storage endpoint, got %d %s", rec.Code, rec.Body.String())
+	}
+	if rec = doReq(http.MethodPut, "/api/settings/transfer", `{"tmdbKey":"my-tmdb-secret-999","tmdbCacheExpireEnabled":true,"tmdbCacheExpireDays":10,"mediaRefreshMode":"scheduled","mediaRefreshTime":"20:00"}`); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "my-tmdb-secret-999") {
+		t.Fatalf("expected transfer settings saved & redacted, got %d %s", rec.Code, rec.Body.String())
+	}
+	if rec = doReq(http.MethodPost, "/api/settings/secret/reveal", `{"target":"tmdb"}`); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "my-tmdb-secret-999") {
+		t.Fatalf("expected reveal secret to return tmdb key, got %d %s", rec.Code, rec.Body.String())
+	}
+	if rec = doReq(http.MethodGet, "/api/logs/export?source=all", ""); rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Disposition"), "nastool-remake-logs-") {
+		t.Fatalf("expected log export download, got %d %v", rec.Code, rec.Header())
+	}
+	if rec = doReq(http.MethodGet, "/api/tmdb-cache", ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"expireDays":10`) {
+		t.Fatalf("expected tmdb cache list with default 10 days, got %d %s", rec.Code, rec.Body.String())
 	}
 }

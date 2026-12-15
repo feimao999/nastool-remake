@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { Pause, Play, Terminal, Trash2, X } from 'lucide-react'
+import { Download, Pause, Play, Terminal, Trash2, X } from 'lucide-react'
 import { LogEntry, apiRequest } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -29,7 +29,7 @@ export function LogDrawer() {
         setEntries((prev) => {
           if (prev.some((x) => x.id === parsed.id)) return prev
           const next = [...prev, parsed]
-          return next.length > 300 ? next.slice(next.length - 300) : next
+          return next.length > 1000 ? next.slice(next.length - 1000) : next
         })
       } catch {
         // Ignore malformed SSE payload
@@ -53,6 +53,18 @@ export function LogDrawer() {
   const closePanel = () => {
     dlgRef.current?.close()
     setOpen(false)
+  }
+
+  const exportLogs = () => {
+    const params = new URLSearchParams()
+    if (levelFilter !== 'ALL') params.set('level', levelFilter)
+    if (sourceFilter !== 'all') params.set('source', sourceFilter)
+    const a = document.createElement('a')
+    a.href = `/api/logs/export?${params.toString()}`
+    a.download = ''
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
   }
 
   return (
@@ -79,7 +91,7 @@ export function LogDrawer() {
             <div className="flex items-center gap-2">
               <Terminal className="h-4 w-4 text-[var(--color-accent)]" />
               <h2 id={titleId} className="text-base font-semibold">
-                系统实时日志流 (SSE)
+                实时日志控制台
               </h2>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
@@ -101,6 +113,7 @@ export function LogDrawer() {
                 className="h-8 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-2 text-xs"
               >
                 <option value="all">全部模块</option>
+                <option value="ai">AI 搜索</option>
                 <option value="mikan">Mikan</option>
                 <option value="subscribe">订阅 / RSS</option>
                 <option value="transfer">整理 / 同步</option>
@@ -108,6 +121,16 @@ export function LogDrawer() {
                 <option value="notify">消息通知</option>
                 <option value="backup">备份恢复</option>
               </select>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={exportLogs}
+                title="导出当前筛选范围的日志为文本文件"
+              >
+                <Download className="h-3.5 w-3.5" />
+                导出日志
+              </Button>
               <Button
                 type="button"
                 size="sm"
@@ -157,7 +180,14 @@ export function LogDrawer() {
                   >
                     {e.level}
                   </span>
-                  <span className="w-20 shrink-0 truncate text-indigo-300">[{e.source}]</span>
+                  <span
+                    className={cn(
+                      'w-20 shrink-0 truncate',
+                      e.source === 'ai' ? 'text-cyan-300 font-semibold' : 'text-indigo-300',
+                    )}
+                  >
+                    [{e.source}]
+                  </span>
                   <span className="min-w-0 break-all whitespace-pre-wrap">{e.message}</span>
                 </div>
               ))

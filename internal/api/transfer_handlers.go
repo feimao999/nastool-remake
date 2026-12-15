@@ -181,12 +181,12 @@ func (s *Server) handleListAIModels(w http.ResponseWriter, r *http.Request, _ *a
 }
 
 func (s *Server) handleGetTransferSettings(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
-	cfg, err := s.transfer.GetSettings(r.Context())
+	view, err := s.transfer.GetSettingsView(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "db_error", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, cfg)
+	writeJSON(w, http.StatusOK, view)
 }
 
 func (s *Server) handleUpdateTransferSettings(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
@@ -195,16 +195,82 @@ func (s *Server) handleUpdateTransferSettings(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusBadRequest, "invalid_json", "请求格式无效")
 		return
 	}
-	saved, err := s.transfer.SaveSettings(r.Context(), body)
-	if err != nil {
+	if _, err := s.transfer.SaveSettings(r.Context(), body); err != nil {
 		writeError(w, http.StatusBadRequest, "save_failed", err.Error())
 		return
 	}
+	view, _ := s.transfer.GetSettingsView(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,
 		"message": "整理与刮削配置已保存",
-		"config":  saved,
+		"config":  view,
 	})
+}
+
+func (s *Server) handleListTMDBCache(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	search := strings.TrimSpace(r.URL.Query().Get("search"))
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	pageSize, _ := strconv.Atoi(r.URL.Query().Get("pageSize"))
+	if page < 1 {
+		page = 1
+	}
+	if pageSize <= 0 || pageSize > 100 {
+		pageSize = 30
+	}
+	items, total, err := s.recognizer.ListTMDBCache(r.Context(), search, page, pageSize)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "db_error", err.Error())
+		return
+	}
+	if items == nil {
+		items = []recognizer.TMDBCacheEntry{}
+	}
+	policy := s.recognizer.LoadTMDBCachePolicy(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items":         items,
+		"total":         total,
+		"page":          page,
+		"pageSize":      pageSize,
+		"expireEnabled": policy.ExpireEnabled,
+		"expireDays":    policy.ExpireDays,
+	})
+}
+
+func (s *Server) handleUpdateTMDBCacheTitle(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	var body struct {
+		CacheKey string `json:"cacheKey"`
+		Title    string `json:"title"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "请求格式无效")
+		return
+	}
+	if err := s.recognizer.UpdateTMDBCacheTitle(r.Context(), body.CacheKey, body.Title); err != nil {
+		writeError(w, http.StatusBadRequest, "update_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "TMDB 缓存标题已更新"})
+}
+
+func (s *Server) handleDeleteTMDBCacheItem(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	key := strings.TrimSpace(r.URL.Query().Get("key"))
+	if key == "" {
+		writeError(w, http.StatusBadRequest, "missing_key", "缺少缓存键")
+		return
+	}
+	if err := s.recognizer.DeleteTMDBCache(r.Context(), key); err != nil {
+		writeError(w, http.StatusInternalServerError, "delete_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "已删除该条 TMDB 缓存"})
+}
+
+func (s *Server) handleClearTMDBCache(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	if err := s.recognizer.ClearTMDBCache(r.Context()); err != nil {
+		writeError(w, http.StatusInternalServerError, "clear_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "已清空所有 TMDB 与搜索缓存"})
 }
 
 func (s *Server) handleGetCategorySettings(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {

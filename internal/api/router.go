@@ -144,6 +144,7 @@ func NewRouter(deps Dependencies) http.Handler {
 
 	mux.HandleFunc("GET /api/settings/system", s.requireAuth(s.handleGetSystemSettings))
 	mux.HandleFunc("PUT /api/settings/system", s.requireAuth(s.handleUpdateSystemSettings))
+	mux.HandleFunc("POST /api/settings/secret/reveal", s.requireAuth(s.handleRevealSecret))
 	mux.HandleFunc("GET /api/settings/dashboard", s.requireAuth(s.handleGetDashboardDisplay))
 	mux.HandleFunc("PUT /api/settings/dashboard", s.requireAuth(s.handleUpdateDashboardDisplay))
 	mux.HandleFunc("GET /api/settings/authentik", s.requireAuth(s.handleGetAuthentikSettings))
@@ -195,6 +196,11 @@ func NewRouter(deps Dependencies) http.Handler {
 	mux.HandleFunc("GET /api/settings/categories", s.requireAuth(s.handleGetCategorySettings))
 	mux.HandleFunc("PUT /api/settings/categories", s.requireAuth(s.handleUpdateCategorySettings))
 	mux.HandleFunc("POST /api/settings/categories/reset", s.requireAuth(s.handleResetCategorySettings))
+
+	mux.HandleFunc("GET /api/tmdb-cache", s.requireAuth(s.handleListTMDBCache))
+	mux.HandleFunc("PUT /api/tmdb-cache", s.requireAuth(s.handleUpdateTMDBCacheTitle))
+	mux.HandleFunc("DELETE /api/tmdb-cache/item", s.requireAuth(s.handleDeleteTMDBCacheItem))
+	mux.HandleFunc("DELETE /api/tmdb-cache", s.requireAuth(s.handleClearTMDBCache))
 
 	mux.HandleFunc("POST /api/transfer/run", s.requireAuth(s.handleRunTransfer))
 	mux.HandleFunc("GET /api/transfer/history", s.requireAuth(s.handleListTransferHistory))
@@ -274,6 +280,7 @@ func NewRouter(deps Dependencies) http.Handler {
 
 	mux.HandleFunc("GET /api/logs", s.requireAuth(s.handleListLogs))
 	mux.HandleFunc("GET /api/logs/stream", s.requireAuth(s.handleStreamLogs))
+	mux.HandleFunc("GET /api/logs/export", s.requireAuth(s.handleExportLogs))
 	mux.HandleFunc("DELETE /api/logs", s.requireAuth(s.handleClearLogs))
 
 	mux.HandleFunc("GET /api/scheduler/tasks", s.requireAuth(s.handleListSchedulerTasks))

@@ -18,7 +18,11 @@ import (
 	"github.com/feimao999/nastool-remake/internal/recognizer"
 )
 
-const configKeyTransferSettings = "transfer.settings"
+const (
+	configKeyTransferSettings     = "transfer.settings"
+	configKeyPendingMediaRefresh  = "transfer.pending_media_refresh"
+	secretUnchangedSentinel       = "__UNCHANGED__"
+)
 
 // Service coordinates media recognition, file transfer, NFO scraping, history/unmatched queues, and sync dirs.
 type Service struct {
@@ -27,9 +31,10 @@ type Service struct {
 	media   *media.Service
 	scraper *Scraper
 
-	mu       sync.Mutex
-	watcher  *Watcher
-	notifyFn func(ctx context.Context, event, title, text string)
+	mu                 sync.Mutex
+	watcher            *Watcher
+	notifyFn           func(ctx context.Context, event, title, text string)
+	lastRefreshFailAt  time.Time
 }
 
 // SetNotifier registers an optional notification callback for transfer completions.
@@ -68,7 +73,20 @@ func (s *Service) GetSettings(ctx context.Context) (Settings, error) {
 	if s.db == nil {
 		return cfg, nil
 	}
-	_, err := s.db.GetConfig(ctx, configKeyTransferSettings, &cfg)
+	var raw Settings
+	ok, err := s.db.GetConfig(ctx, configKeyTransferSettings, &raw)
+	if ok {
+		cfg = raw
+	}
+	if cfg.TMDBCacheExpireEnabled == nil {
+		cfg.TMDBCacheExpireEnabled = boolPtr(true)
+	}
+	if cfg.TMDBCacheExpireDays <= 0 {
+		cfg.TMDBCacheExpireDays = 10
+	}
+	if cfg.TMDBCacheExpireDays > 365 {
+		cfg.TMDBCacheExpireDays = 365
+	}
 	if cfg.DefaultMode == "" {
 		cfg.DefaultMode = ModeLink
 	} else {
@@ -83,11 +101,72 @@ func (s *Service) GetSettings(ctx context.Context) (Settings, error) {
 	if strings.TrimSpace(cfg.TVFormat) == "" {
 		cfg.TVFormat = DefaultTVFormat
 	}
+	cfg.MediaRefreshMode = normalizeRefreshMode(cfg.MediaRefreshMode, cfg.RefreshMediaServer)
+	cfg.MediaRefreshTime = normalizeRefreshTime(cfg.MediaRefreshTime)
+	cfg.RefreshMediaServer = cfg.MediaRefreshMode == MediaRefreshImmediate
 	return cfg, err
 }
 
-// SaveSettings validates and stores transfer settings.
+// GetSettingsView returns the redacted settings view together with scheduled refresh pending status.
+func (s *Service) GetSettingsView(ctx context.Context) (SettingsView, error) {
+	cfg, err := s.GetSettings(ctx)
+	if err != nil {
+		return SettingsView{}, err
+	}
+	hasKey := strings.TrimSpace(cfg.TMDBKey) != ""
+	if !hasKey && s.rec != nil {
+		k, _ := s.rec.LoadTMDBAndProxy(ctx)
+		hasKey = strings.TrimSpace(k) != ""
+	}
+	expireOn := true
+	if cfg.TMDBCacheExpireEnabled != nil {
+		expireOn = *cfg.TMDBCacheExpireEnabled
+	}
+	return SettingsView{
+		HasTMDBKey:             hasKey,
+		TMDBCacheExpireEnabled: expireOn,
+		TMDBCacheExpireDays:    cfg.TMDBCacheExpireDays,
+		DefaultMode:            cfg.DefaultMode,
+		OverwriteMode:          cfg.OverwriteMode,
+		MinFileSizeMB:          cfg.MinFileSizeMB,
+		MovieTargetDir:         cfg.MovieTargetDir,
+		TVTargetDir:            cfg.TVTargetDir,
+		AnimeTargetDir:         cfg.AnimeTargetDir,
+		UnknownDir:             cfg.UnknownDir,
+		MovieFormat:            cfg.MovieFormat,
+		TVFormat:               cfg.TVFormat,
+		SecondaryCategory:      cfg.SecondaryCategory,
+		ScrapeNFO:              cfg.ScrapeNFO,
+		ScrapeImages:           cfg.ScrapeImages,
+		CollectionGuideTxt:     cfg.CollectionGuideTxt,
+		RefreshMediaServer:     cfg.RefreshMediaServer,
+		MediaRefreshMode:       cfg.MediaRefreshMode,
+		MediaRefreshTime:       cfg.MediaRefreshTime,
+		PendingRefresh:         s.GetPendingMediaRefresh(ctx),
+	}, nil
+}
+
+// SaveSettings validates and stores transfer settings (preserving TMDBKey on sentinel).
 func (s *Service) SaveSettings(ctx context.Context, next Settings) (Settings, error) {
+	existing, _ := s.GetSettings(ctx)
+	trimmedKey := strings.TrimSpace(next.TMDBKey)
+	if trimmedKey == secretUnchangedSentinel {
+		next.TMDBKey = existing.TMDBKey
+		if next.TMDBKey == "" && s.rec != nil {
+			next.TMDBKey, _ = s.rec.LoadTMDBAndProxy(ctx)
+		}
+	} else {
+		next.TMDBKey = trimmedKey
+	}
+	if next.TMDBCacheExpireEnabled == nil {
+		next.TMDBCacheExpireEnabled = boolPtr(true)
+	}
+	if next.TMDBCacheExpireDays < 1 {
+		next.TMDBCacheExpireDays = 10
+	}
+	if next.TMDBCacheExpireDays > 365 {
+		next.TMDBCacheExpireDays = 365
+	}
 	next.DefaultMode = NormalizeMode(next.DefaultMode)
 	switch next.OverwriteMode {
 	case OverwriteNever, OverwriteAlways, OverwriteSize:
@@ -107,10 +186,162 @@ func (s *Service) SaveSettings(ctx context.Context, next Settings) (Settings, er
 	if strings.TrimSpace(next.TVFormat) == "" {
 		next.TVFormat = DefaultTVFormat
 	}
+	next.MediaRefreshMode = normalizeRefreshMode(next.MediaRefreshMode, next.RefreshMediaServer)
+	next.MediaRefreshTime = normalizeRefreshTime(next.MediaRefreshTime)
+	next.RefreshMediaServer = next.MediaRefreshMode == MediaRefreshImmediate
 	if err := s.db.SetConfig(ctx, configKeyTransferSettings, next); err != nil {
 		return next, err
 	}
 	return next, nil
+}
+
+func normalizeRefreshMode(mode string, legacyBool bool) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case MediaRefreshOff:
+		return MediaRefreshOff
+	case MediaRefreshImmediate:
+		return MediaRefreshImmediate
+	case MediaRefreshScheduled:
+		return MediaRefreshScheduled
+	default:
+		if legacyBool {
+			return MediaRefreshImmediate
+		}
+		return MediaRefreshOff
+	}
+}
+
+func normalizeRefreshTime(raw string) string {
+	raw = strings.TrimSpace(raw)
+	parts := strings.Split(raw, ":")
+	if len(parts) != 2 {
+		return "20:00"
+	}
+	var hh, mm int
+	if _, err := fmt.Sscanf(parts[0], "%d", &hh); err != nil || hh < 0 || hh > 23 {
+		return "20:00"
+	}
+	if _, err := fmt.Sscanf(parts[1], "%d", &mm); err != nil || mm < 0 || mm > 59 {
+		return "20:00"
+	}
+	return fmt.Sprintf("%02d:%02d", hh, mm)
+}
+
+// GetPendingMediaRefresh reads the persisted scheduled-refresh pending flag.
+func (s *Service) GetPendingMediaRefresh(ctx context.Context) PendingMediaRefresh {
+	var state PendingMediaRefresh
+	if s.db == nil {
+		return state
+	}
+	_, _ = s.db.GetConfig(ctx, configKeyPendingMediaRefresh, &state)
+	return state
+}
+
+func (s *Service) savePendingMediaRefresh(ctx context.Context, state PendingMediaRefresh) {
+	if s.db == nil {
+		return
+	}
+	_ = s.db.SetConfig(ctx, configKeyPendingMediaRefresh, state)
+}
+
+func (s *Service) handlePostTransferMediaRefresh(ctx context.Context, settings Settings, succeeded int) {
+	if succeeded <= 0 || s.media == nil {
+		return
+	}
+	switch normalizeRefreshMode(settings.MediaRefreshMode, settings.RefreshMediaServer) {
+	case MediaRefreshImmediate:
+		_ = s.media.RefreshLibrary(ctx)
+	case MediaRefreshScheduled:
+		state := s.GetPendingMediaRefresh(ctx)
+		state.Dirty = true
+		state.PendingCount += succeeded
+		state.LastTransferAt = time.Now().Format(time.RFC3339)
+		s.savePendingMediaRefresh(ctx, state)
+	}
+}
+
+// StartMediaRefreshScheduler runs a lightweight minute-level loop triggering daily scheduled refresh when transfers occurred.
+func (s *Service) StartMediaRefreshScheduler(ctx context.Context) {
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-ticker.C:
+				_, _ = s.CheckScheduledMediaRefresh(ctx, now)
+			}
+		}
+	}()
+}
+
+// CheckScheduledMediaRefresh triggers a media server refresh if scheduled mode is active, transfers occurred, and today's target time is reached.
+func (s *Service) CheckScheduledMediaRefresh(ctx context.Context, now time.Time) (bool, error) {
+	if s.media == nil {
+		return false, nil
+	}
+	settings, err := s.GetSettings(ctx)
+	if err != nil || settings.MediaRefreshMode != MediaRefreshScheduled {
+		return false, nil
+	}
+	state := s.GetPendingMediaRefresh(ctx)
+	if !state.Dirty {
+		return false, nil
+	}
+
+	todayStr := now.Format("2006-01-02")
+	if state.LastRefreshDate == todayStr {
+		return false, nil
+	}
+	var hh, mm int
+	_, _ = fmt.Sscanf(normalizeRefreshTime(settings.MediaRefreshTime), "%d:%d", &hh, &mm)
+	target := time.Date(now.Year(), now.Month(), now.Day(), hh, mm, 0, 0, now.Location())
+	if now.Before(target) {
+		return false, nil
+	}
+
+	s.mu.Lock()
+	if !s.lastRefreshFailAt.IsZero() && time.Since(s.lastRefreshFailAt) < 5*time.Minute {
+		s.mu.Unlock()
+		return false, nil
+	}
+	s.mu.Unlock()
+
+	if err := s.media.RefreshLibrary(ctx); err != nil {
+		s.mu.Lock()
+		s.lastRefreshFailAt = time.Now()
+		s.mu.Unlock()
+		slog.Warn("scheduled media server refresh failed", "time", settings.MediaRefreshTime, "err", err)
+		return false, err
+	}
+
+	count := state.PendingCount
+	state.Dirty = false
+	state.PendingCount = 0
+	state.LastRefreshDate = todayStr
+	state.LastRefreshAt = now.Format(time.RFC3339)
+	s.savePendingMediaRefresh(ctx, state)
+	slog.Info("scheduled media server refresh triggered", "time", settings.MediaRefreshTime, "transferredFiles", count)
+	return true, nil
+}
+
+// TriggerScheduledMediaRefreshNow immediately flushes a pending (or forced) media server refresh and clears the pending marker.
+func (s *Service) TriggerScheduledMediaRefreshNow(ctx context.Context) error {
+	if s.media == nil {
+		return errors.New("未配置媒体服务器")
+	}
+	if err := s.media.RefreshLibrary(ctx); err != nil {
+		return err
+	}
+	state := s.GetPendingMediaRefresh(ctx)
+	now := time.Now()
+	state.Dirty = false
+	state.PendingCount = 0
+	state.LastRefreshDate = now.Format("2006-01-02")
+	state.LastRefreshAt = now.Format(time.RFC3339)
+	s.savePendingMediaRefresh(ctx, state)
+	return nil
 }
 
 // TransferPath recognizes and transfers either a single video file or a directory of files.
@@ -144,8 +375,8 @@ func (s *Service) TransferPath(ctx context.Context, req TransferRequest) (BatchT
 		report.TotalFiles = 1
 		report.Items = append(report.Items, item)
 		accumulateReport(&report, item.Status)
-		if report.Succeeded > 0 && settings.RefreshMediaServer && s.media != nil {
-			_ = s.media.RefreshLibrary(ctx)
+		if report.Succeeded > 0 {
+			s.handlePostTransferMediaRefresh(ctx, settings, report.Succeeded)
 		}
 		return report, nil
 	}
@@ -237,8 +468,8 @@ func (s *Service) TransferPath(ctx context.Context, req TransferRequest) (BatchT
 		}
 	}
 
-	if report.Succeeded > 0 && settings.RefreshMediaServer && s.media != nil {
-		_ = s.media.RefreshLibrary(ctx)
+	if report.Succeeded > 0 {
+		s.handlePostTransferMediaRefresh(ctx, settings, report.Succeeded)
 	}
 	s.emitTransferNotice(ctx, report)
 	return report, nil

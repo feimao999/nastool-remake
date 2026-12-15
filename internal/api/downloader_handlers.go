@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/feimao999/nastool-remake/internal/auth"
 	"github.com/feimao999/nastool-remake/internal/downloader"
@@ -245,10 +246,17 @@ func (s *Server) handleSetDefaultDownloaderClient(w http.ResponseWriter, r *http
 	})
 }
 
-func (s *Server) handleSystemStorage(w http.ResponseWriter, _ *http.Request, _ *auth.SessionInfo) {
-	freeBytes, totalBytes := queryDiskSpace(s.cfg.DataDir)
+func (s *Server) handleSystemStorage(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	targetPath := s.cfg.DataDir
+	customPath := false
+	if basic, err := s.loadSystemBasic(r.Context()); err == nil && strings.TrimSpace(basic.StoragePath) != "" {
+		targetPath = strings.TrimSpace(basic.StoragePath)
+		customPath = true
+	}
+	freeBytes, totalBytes := queryDiskSpace(targetPath)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"path":       s.cfg.DataDir,
+		"path":       targetPath,
+		"customPath": customPath,
 		"freeBytes":  freeBytes,
 		"totalBytes": totalBytes,
 	})

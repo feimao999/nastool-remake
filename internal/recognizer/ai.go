@@ -75,12 +75,13 @@ type tavilyCacheEntry struct {
 
 // AIClient handles multi-provider AI recognition, optional web search/Tavily, and collection summaries.
 type AIClient struct {
-	mu               sync.Mutex
-	searchCooldowns  map[string]time.Time
-	tavilyCache      map[string]tavilyCacheEntry
-	tavilyOrder      []string
-	tavilyEndpoint   string
-	requestTimeout   time.Duration
+	mu              sync.Mutex
+	searchCooldowns map[string]time.Time
+	tavilyCache     map[string]tavilyCacheEntry
+	tavilyOrder     []string
+	tavilyEndpoint  string
+	requestTimeout  time.Duration
+	logFn           func(level, msg string)
 }
 
 // NewAIClient constructs a reusable AI client.
@@ -91,6 +92,31 @@ func NewAIClient() *AIClient {
 		tavilyEndpoint:  defaultTavilySearchURL,
 		requestTimeout:  45 * time.Second,
 	}
+}
+
+// SetLogger installs an optional logger callback receiving AI & Tavily trace entries.
+func (a *AIClient) SetLogger(fn func(level, msg string)) {
+	a.mu.Lock()
+	a.logFn = fn
+	a.mu.Unlock()
+}
+
+// ClearTavilyCache wipes the 2-hour in-memory Tavily result cache.
+func (a *AIClient) ClearTavilyCache() {
+	a.mu.Lock()
+	a.tavilyCache = make(map[string]tavilyCacheEntry)
+	a.tavilyOrder = nil
+	a.mu.Unlock()
+}
+
+func (a *AIClient) emitLog(level, format string, args ...any) {
+	a.mu.Lock()
+	fn := a.logFn
+	a.mu.Unlock()
+	if fn == nil {
+		return
+	}
+	fn(level, fmt.Sprintf(format, args...))
 }
 
 // NormalizeAIConfig applies provider defaults and sanitizes fields.
@@ -342,11 +368,22 @@ func (a *AIClient) ExtractMediaName(ctx context.Context, cfg AIConfig, proxyURL,
 	var raw string
 	var err error
 
-	if useNativeSearch && !a.isSearchCooledDown(norm) {
-		raw, err = a.complete(ctx, norm, proxyURL, prompt, userMsg, true, true, 0)
-		if err != nil {
-			a.markSearchCooldown(norm)
-			raw = ""
+	if useNativeSearch {
+		if a.isSearchCooledDown(norm) {
+			a.emitLog("INFO", "[AI Stage1] 模型原生联网搜索处于 600s 冷却期内，将回退至 Tavily/离线模式")
+		} else {
+			a.emitLog("INFO", "[AI Stage1 发送提示词 (原生联网)] provider=%s model=%s\n--- System Prompt ---\n%s\n--- User Prompt ---\n%s",
+				norm.Provider, norm.Model, prompt, userMsg)
+			start := time.Now()
+			raw, err = a.complete(ctx, norm, proxyURL, prompt, userMsg, true, true, 0)
+			elapsed := time.Since(start).Round(time.Millisecond)
+			if err != nil {
+				a.emitLog("WARN", "[AI Stage1 原生联网调用失败] 耗时 %s | 错误: %v（已触发 600s 冷却并尝试降级）", elapsed, err)
+				a.markSearchCooldown(norm)
+				raw = ""
+			} else {
+				a.emitLog("INFO", "[AI Stage1 返回结果 (原生联网)] 耗时 %s\n%s", elapsed, raw)
+			}
 		}
 	}
 
@@ -355,19 +392,29 @@ func (a *AIClient) ExtractMediaName(ctx context.Context, cfg AIConfig, proxyURL,
 			if ctxText := a.searchTavilyContext(ctx, norm.TavilyAPIKey, proxyURL, filename); ctxText != "" {
 				userMsg += "\n\nWeb search reference results (for verifying official Chinese/original title & release year):\n" + ctxText
 			}
+		} else {
+			a.emitLog("INFO", "[Tavily] 未启用或未配置 Tavily API Key，跳过 Tavily 联网搜索")
 		}
+		a.emitLog("INFO", "[AI Stage1 发送提示词] provider=%s model=%s webSearch=false\n--- System Prompt ---\n%s\n--- User Prompt ---\n%s",
+			norm.Provider, norm.Model, prompt, userMsg)
+		start := time.Now()
 		raw, err = a.complete(ctx, norm, proxyURL, prompt, userMsg, true, false, 0)
+		elapsed := time.Since(start).Round(time.Millisecond)
 		if err != nil {
+			a.emitLog("ERROR", "[AI Stage1 调用失败] 耗时 %s | 错误: %v", elapsed, err)
 			return nil, err
 		}
+		a.emitLog("INFO", "[AI Stage1 返回结果] 耗时 %s\n%s", elapsed, raw)
 	}
 
 	jsonStr, ok := extractJSON(raw)
 	if !ok {
+		a.emitLog("WARN", "[AI Stage1 解析异常] 未从回复中提取到有效 JSON")
 		return nil, fmt.Errorf("AI 未返回有效 JSON")
 	}
 	var out AIExtractResult
 	if err := json.Unmarshal([]byte(jsonStr), &out); err != nil {
+		a.emitLog("WARN", "[AI Stage1 JSON 反序列化失败] %v", err)
 		return nil, err
 	}
 	return &out, nil
@@ -394,12 +441,19 @@ func (a *AIClient) SelectTMDBCandidate(ctx context.Context, cfg AIConfig, proxyU
 		"tmdb_candidates": candidates,
 	}
 	encoded, _ := json.Marshal(payload)
+	a.emitLog("INFO", "[AI Stage2 候选匹配发送提示词] provider=%s model=%s | 候选数=%d\n--- System Prompt ---\n%s\n--- User Payload ---\n%s",
+		norm.Provider, norm.Model, len(candidates), prompt, string(encoded))
+	start := time.Now()
 	raw, err := a.complete(ctx, norm, proxyURL, prompt, string(encoded), true, false, 0)
+	elapsed := time.Since(start).Round(time.Millisecond)
 	if err != nil {
+		a.emitLog("ERROR", "[AI Stage2 候选匹配调用失败] 耗时 %s | 错误: %v", elapsed, err)
 		return nil, err
 	}
+	a.emitLog("INFO", "[AI Stage2 候选匹配返回结果] 耗时 %s\n%s", elapsed, raw)
 	jsonStr, ok := extractJSON(raw)
 	if !ok {
+		a.emitLog("WARN", "[AI Stage2 解析异常] 未返回有效 JSON")
 		return nil, fmt.Errorf("AI 候选匹配未返回有效 JSON")
 	}
 	var out AITMDBSelectResult
@@ -498,10 +552,17 @@ func (a *AIClient) ResolveCourEpisodeOffset(
 	var raw string
 	var err error
 	if useNative && !a.isSearchCooledDown(norm) {
+		a.emitLog("INFO", "[AI 季集偏移推算 (原生联网)] 剧名=%s S%02d | model=%s\n--- User Prompt ---\n%s",
+			showTitle, subSeason, norm.Model, userMsg)
+		start := time.Now()
 		raw, err = a.complete(ctx, norm, proxyURL, systemPrompt, userMsg, true, true, 0)
+		elapsed := time.Since(start).Round(time.Millisecond)
 		if err != nil {
+			a.emitLog("WARN", "[AI 季集偏移原生联网失败] 耗时 %s | %v", elapsed, err)
 			a.markSearchCooldown(norm)
 			raw = ""
+		} else {
+			a.emitLog("INFO", "[AI 季集偏移返回] 耗时 %s\n%s", elapsed, raw)
 		}
 	}
 	if raw == "" {
@@ -511,10 +572,16 @@ func (a *AIClient) ResolveCourEpisodeOffset(
 				userMsg += "\n\nWeb search context:\n" + ctxText
 			}
 		}
+		a.emitLog("INFO", "[AI 季集偏移推算发送提示词] 剧名=%s S%02d | model=%s\n--- System Prompt ---\n%s\n--- User Prompt ---\n%s",
+			showTitle, subSeason, norm.Model, systemPrompt, userMsg)
+		start := time.Now()
 		raw, err = a.complete(ctx, norm, proxyURL, systemPrompt, userMsg, true, false, 0)
+		elapsed := time.Since(start).Round(time.Millisecond)
 		if err != nil {
+			a.emitLog("ERROR", "[AI 季集偏移调用失败] 耗时 %s | %v", elapsed, err)
 			return 0
 		}
+		a.emitLog("INFO", "[AI 季集偏移返回] 耗时 %s\n%s", elapsed, raw)
 	}
 
 	jsonStr, ok := extractJSON(raw)
@@ -715,16 +782,20 @@ func (a *AIClient) callGemini(ctx context.Context, client *http.Client, cfg AICo
 func (a *AIClient) searchTavilyContext(ctx context.Context, apiKey, proxyURL, source string) string {
 	query := buildTavilyQuery(source)
 	if query == "" {
+		a.emitLog("INFO", "[Tavily] 清洗后的搜索词为空，跳过搜索")
 		return ""
 	}
 
 	a.mu.Lock()
 	if entry, ok := a.tavilyCache[query]; ok && time.Since(entry.at) < 2*time.Hour {
 		a.mu.Unlock()
+		a.emitLog("INFO", "[Tavily 命中 2 小时内存缓存] 搜索词: %q\n--- 缓存摘要 ---\n%s", query, entry.text)
 		return entry.text
 	}
 	a.mu.Unlock()
 
+	a.emitLog("INFO", "[Tavily 发起实时联网搜索] 搜索词: %q", query)
+	start := time.Now()
 	client := buildHTTPClient(a.tavilyEndpoint, proxyURL, 15*time.Second)
 	payload := map[string]any{
 		"query":          query,
@@ -735,13 +806,16 @@ func (a *AIClient) searchTavilyContext(ctx context.Context, apiKey, proxyURL, so
 	raw, _ := json.Marshal(payload)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.tavilyEndpoint, bytes.NewReader(raw))
 	if err != nil {
+		a.emitLog("WARN", "[Tavily 请求构造失败] %v", err)
 		return ""
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 
 	respBody, err := doAIRequest(client, req)
+	elapsed := time.Since(start).Round(time.Millisecond)
 	if err != nil {
+		a.emitLog("WARN", "[Tavily 搜索失败] 搜索词: %q | 耗时 %s | 错误: %v", query, elapsed, err)
 		return ""
 	}
 	var res struct {
@@ -753,6 +827,7 @@ func (a *AIClient) searchTavilyContext(ctx context.Context, apiKey, proxyURL, so
 		} `json:"results"`
 	}
 	if err := json.Unmarshal(respBody, &res); err != nil {
+		a.emitLog("WARN", "[Tavily 响应 JSON 解析失败] 耗时 %s | %v", elapsed, err)
 		return ""
 	}
 
@@ -765,8 +840,10 @@ func (a *AIClient) searchTavilyContext(ctx context.Context, apiKey, proxyURL, so
 	}
 	joined := strings.Join(lines, "\n")
 	if joined == "" {
+		a.emitLog("INFO", "[Tavily 搜索返回空结果] 搜索词: %q | 耗时 %s", query, elapsed)
 		return ""
 	}
+	a.emitLog("INFO", "[Tavily 搜索返回] 搜索词: %q | 耗时 %s | 返回 %d 条结果\n%s", query, elapsed, len(res.Results), joined)
 
 	a.mu.Lock()
 	if len(a.tavilyOrder) >= maxTavilyCacheEntries {

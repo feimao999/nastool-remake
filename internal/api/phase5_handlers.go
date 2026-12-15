@@ -214,6 +214,38 @@ func (s *Server) handleClearLogs(w http.ResponseWriter, _ *http.Request, _ *auth
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func (s *Server) handleExportLogs(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	level := r.URL.Query().Get("level")
+	source := r.URL.Query().Get("source")
+	entries := s.logBus.Recent(level, source, 2000)
+
+	var sb strings.Builder
+	sb.WriteString("# Nastool Remake 诊断日志导出\n")
+	sb.WriteString(fmt.Sprintf("# 版本: %s | 导出时间: %s\n", s.cfg.Version, time.Now().Format("2006-01-02 15:04:05")))
+	sb.WriteString(fmt.Sprintf("# 筛选条件: level=%s source=%s | 共 %d 条\n",
+		defaultIfEmpty(strings.TrimSpace(level), "ALL"),
+		defaultIfEmpty(strings.TrimSpace(source), "all"),
+		len(entries),
+	))
+	sb.WriteString("# ============================================================\n\n")
+	for _, e := range entries {
+		sb.WriteString(fmt.Sprintf("%s [%s] [%s] %s\n", e.Time, e.Level, e.Source, e.Message))
+	}
+
+	filename := fmt.Sprintf("nastool-remake-logs-%s.txt", time.Now().Format("20060102-150405"))
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write([]byte(sb.String()))
+}
+
+func defaultIfEmpty(v, fallback string) string {
+	if v == "" {
+		return fallback
+	}
+	return v
+}
+
 func (s *Server) handleStreamLogs(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -233,7 +265,7 @@ func (s *Server) handleStreamLogs(w http.ResponseWriter, r *http.Request, _ *aut
 	ch, unsub := s.logBus.Subscribe()
 	defer unsub()
 
-	recent := s.logBus.Recent(levelFilter, sourceFilter, 120)
+	recent := s.logBus.Recent(levelFilter, sourceFilter, 250)
 	var lastSentID int64
 	for _, entry := range recent {
 		if encoded, err := json.Marshal(entry); err == nil {
@@ -341,11 +373,27 @@ func (s *Server) handleListSchedulerTasks(w http.ResponseWriter, r *http.Request
 		{
 			ID:          "sync_scan",
 			Name:        fmt.Sprintf("媒体目录同步扫描（已启用 %d 条规则）", enabledSync),
-			Description: "实时 fsnotify 监控生效中；可随时手动全量扫描已启用的监控目录",
+			Description: "实时监控已启用目录；可随时手动全量扫描已启用的监控目录",
 			Interval:    "实时监听 + 30 秒兼容轮询",
 			LastRunAt:   "",
 			NextRunAt:   "",
 		},
+	}
+
+	if xferCfg, err := s.transfer.GetSettings(r.Context()); err == nil && xferCfg.MediaRefreshMode == "scheduled" {
+		pending := s.transfer.GetPendingMediaRefresh(r.Context())
+		desc := fmt.Sprintf("每天 %s 检查：当日有整理入库记录时自动刷新 Emby / Jellyfin，无入库则跳过（当前暂无待刷新记录）", xferCfg.MediaRefreshTime)
+		if pending.Dirty {
+			desc = fmt.Sprintf("每天 %s 检查：当前已累计 %d 个新整理文件等待刷新", xferCfg.MediaRefreshTime, pending.PendingCount)
+		}
+		tasks = append(tasks, schedulerTaskView{
+			ID:          "media_refresh",
+			Name:        "媒体库定时集中刷新",
+			Description: desc,
+			Interval:    fmt.Sprintf("每日 %s（有入库才触发）", xferCfg.MediaRefreshTime),
+			LastRunAt:   pending.LastRefreshAt,
+			NextRunAt:   "",
+		})
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{"tasks": tasks})
@@ -385,6 +433,14 @@ func (s *Server) handleRunSchedulerTask(w http.ResponseWriter, r *http.Request, 
 		}
 		msg := fmt.Sprintf("目录同步扫描完成：共 %d 个文件，成功 %d，跳过 %d，未匹配 %d",
 			rep.TotalFiles, rep.Succeeded, rep.Skipped, rep.Unmatched)
+		s.logBus.Info("transfer", msg)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": msg})
+	case "media_refresh":
+		if err := s.transfer.TriggerScheduledMediaRefreshNow(ctx); err != nil {
+			writeError(w, http.StatusBadRequest, "media_refresh_failed", err.Error())
+			return
+		}
+		msg := "已向 Emby / Jellyfin 发送媒体库刷新指令，并清空待刷新标记"
 		s.logBus.Info("transfer", msg)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": msg})
 	default:

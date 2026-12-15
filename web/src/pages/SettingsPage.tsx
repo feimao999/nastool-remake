@@ -10,6 +10,7 @@ import {
   CheckCircle2,
   Copy,
   Download,
+  ExternalLink,
   FolderCog,
   KeyRound,
   Link2,
@@ -29,6 +30,7 @@ import {
   AdminMeResponse,
   ApiError,
   AuthentikSettingsResponse,
+  GITHUB_REPO_URL,
   HealthResponse,
   MediaServerType,
   MediaSettingsResponse,
@@ -47,6 +49,7 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
+import { SecretInput } from '@/components/ui/secret-input'
 import { Switch } from '@/components/ui/switch'
 import { AISettingsPanel, TransferSettingsPanel } from '@/components/settings/TransferAndAISettings'
 import { DownloaderSettingsPanel } from '@/components/settings/DownloaderSettingsPanel'
@@ -192,19 +195,17 @@ function BasicSettingsPanel() {
   })
 
   const [siteTitle, setSiteTitle] = useState('Nastool Remake')
-  const [tmdbKey, setTmdbKey] = useState('')
   const [httpProxy, setHttpProxy] = useState('')
   const [logLevel, setLogLevel] = useState('info')
-  const [webPort, setWebPort] = useState('3000')
+  const [storagePath, setStoragePath] = useState('')
   const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null)
 
   useEffect(() => {
     if (systemQuery.data) {
       setSiteTitle(systemQuery.data.siteTitle)
-      setTmdbKey(systemQuery.data.hasTmdbKey ? SECRET_UNCHANGED : '')
       setHttpProxy(systemQuery.data.httpProxy)
       setLogLevel(systemQuery.data.logLevel || 'info')
-      setWebPort(String(systemQuery.data.webPort || systemQuery.data.port || '3000'))
+      setStoragePath(systemQuery.data.storagePath || '')
     }
   }, [systemQuery.data])
 
@@ -214,15 +215,15 @@ function BasicSettingsPanel() {
         method: 'PUT',
         body: JSON.stringify({
           siteTitle,
-          tmdbKey,
           httpProxy,
           logLevel,
-          webPort: Number.parseInt(webPort, 10) || 3000,
+          storagePath,
         }),
       }),
     onSuccess: async (res) => {
       setFeedback({ ok: true, msg: res.message || '基础设置已保存' })
       await queryClient.invalidateQueries({ queryKey: ['settings-system'] })
+      await queryClient.invalidateQueries({ queryKey: ['system-storage'] })
     },
     onError: (err) => {
       setFeedback({ ok: false, msg: err instanceof ApiError ? err.message : '保存失败' })
@@ -239,7 +240,7 @@ function BasicSettingsPanel() {
     <Card>
       <CardHeader>
         <CardTitle>基础设置</CardTitle>
-        <CardDescription>配置站点名称、TMDB API Key、外网代理与日志级别</CardDescription>
+        <CardDescription>配置站点名称、外网代理、看板存储统计路径与日志级别</CardDescription>
       </CardHeader>
       <CardContent>
         <form onSubmit={onSubmit} className="flex max-w-2xl flex-col gap-4">
@@ -253,35 +254,6 @@ function BasicSettingsPanel() {
               onChange={(e) => setSiteTitle(e.target.value)}
               placeholder="Nastool Remake"
             />
-          </div>
-
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor="sys-tmdb" className="text-sm font-medium">
-              TMDB API Key（可选）
-            </label>
-            <Input
-              id="sys-tmdb"
-              type="password"
-              value={tmdbKey === SECRET_UNCHANGED ? '' : tmdbKey}
-              onChange={(e) => setTmdbKey(e.target.value)}
-              placeholder={
-                systemQuery.data?.hasTmdbKey
-                  ? '已保存（留空保持不变，输入新值则覆盖）'
-                  : '后续 Phase 3/4 媒体刮削与探索使用'
-              }
-            />
-            {systemQuery.data?.hasTmdbKey && tmdbKey !== SECRET_UNCHANGED && tmdbKey === '' ? (
-              <div className="flex items-center justify-between text-xs text-[var(--color-muted)]">
-                <span>留空保存将清空当前已保存的 TMDB Key</span>
-                <button
-                  type="button"
-                  onClick={() => setTmdbKey(SECRET_UNCHANGED)}
-                  className="text-[var(--color-accent)] hover:underline cursor-pointer"
-                >
-                  恢复保持原值
-                </button>
-              </div>
-            ) : null}
           </div>
 
           <div className="flex flex-col gap-1.5">
@@ -299,20 +271,18 @@ function BasicSettingsPanel() {
 
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
-              <label htmlFor="sys-port" className="text-sm font-medium">
-                WEB 服务端口
+              <label htmlFor="sys-storage-path" className="text-sm font-medium">
+                看板存储统计路径（可选）
               </label>
               <Input
-                id="sys-port"
-                type="number"
-                min={1}
-                max={65535}
-                value={webPort}
-                onChange={(e) => setWebPort(e.target.value)}
-                placeholder="3000"
+                id="sys-storage-path"
+                value={storagePath}
+                onChange={(e) => setStoragePath(e.target.value)}
+                placeholder="例如 /media（留空沿用默认逻辑）"
+                spellCheck={false}
               />
               <p className="text-xs text-[var(--color-muted)]">
-                当前运行端口：{systemQuery.data?.port || '3000'}（修改后重启服务或容器生效）
+                填写后首页「可用存储空间」优先统计该路径；留空则优先读 qBittorrent 剩余空间
               </p>
             </div>
             <div className="flex flex-col gap-1.5">
@@ -337,8 +307,8 @@ function BasicSettingsPanel() {
               <div>
                 数据目录：<span className="font-mono">{systemQuery.data.dataDir}</span>
               </div>
-              <div>
-                服务端口：<span className="font-mono">{systemQuery.data.port}</span>
+              <div title="如需修改监听端口，请在 docker-compose.yml 中调整 PORT 与端口映射">
+                监听端口：<span className="font-mono">{systemQuery.data.port}</span>（Docker 配置）
               </div>
               <div>
                 本地登录：
@@ -466,13 +436,12 @@ function SecuritySettingsPanel() {
               <label htmlFor="sec-current-pass" className="text-sm font-medium">
                 当前密码
               </label>
-              <Input
+              <SecretInput
                 id="sec-current-pass"
-                type="password"
                 autoComplete="current-password"
                 value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
-                required
+                onChange={setCurrentPassword}
+                showCopy={false}
               />
             </div>
 
@@ -480,13 +449,13 @@ function SecuritySettingsPanel() {
               <label htmlFor="sec-new-pass" className="text-sm font-medium">
                 新密码（不改密码请留空）
               </label>
-              <Input
+              <SecretInput
                 id="sec-new-pass"
-                type="password"
                 autoComplete="new-password"
                 value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
+                onChange={setNewPassword}
                 placeholder="至少 6 位"
+                showCopy={false}
               />
             </div>
 
@@ -719,14 +688,13 @@ function AuthentikSettingsPanel() {
                 <label htmlFor="ak-client-secret" className="text-sm font-medium">
                   Client Secret（可选）
                 </label>
-                <Input
+                <SecretInput
                   id="ak-client-secret"
-                  type="password"
-                  value={clientSecret === SECRET_UNCHANGED ? '' : clientSecret}
-                  onChange={(e) => setClientSecret(e.target.value)}
-                  placeholder={
-                    akQuery.data?.config.hasClientSecret ? '已保存（留空不修改）' : 'Public 客户端可留空'
-                  }
+                  value={clientSecret}
+                  onChange={setClientSecret}
+                  hasSaved={Boolean(akQuery.data?.config.hasClientSecret)}
+                  revealTarget="authentik"
+                  placeholder="Public 客户端可留空"
                 />
               </div>
             </div>
@@ -941,7 +909,16 @@ function AppearanceSettingsPanel() {
         <CardContent className="flex flex-col gap-2 text-sm">
           <div className="flex justify-between">
             <span className="text-[var(--color-muted)]">程序版本</span>
-            <span className="font-mono">{healthQuery.data?.version || '-'}</span>
+            <a
+              href={GITHUB_REPO_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="前往 GitHub 项目主页"
+              className="inline-flex items-center gap-1 font-mono text-[var(--color-accent)] hover:underline"
+            >
+              {healthQuery.data?.version || '-'}
+              <ExternalLink className="h-3 w-3" />
+            </a>
           </div>
           <div className="flex justify-between">
             <span className="text-[var(--color-muted)]">Go 运行时</span>
@@ -1039,7 +1016,7 @@ function MediaSettingsPanel() {
       <CardHeader>
         <CardTitle>Emby / Jellyfin 媒体服务器</CardTitle>
         <CardDescription>
-          连接后首页将展示媒体库、正在观看与最新入库，海报通过内置内存缓存中转不写入磁盘
+          连接后首页可展示「正在观看」与「最新入库」，并支持整理后自动刷新媒体库
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -1119,16 +1096,13 @@ function MediaSettingsPanel() {
             <label htmlFor="media-apikey" className="text-sm font-medium">
               API Key
             </label>
-            <Input
+            <SecretInput
               id="media-apikey"
-              type="password"
-              value={apiKey === SECRET_UNCHANGED ? '' : apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-              placeholder={
-                mediaQuery.data?.config.hasApiKey
-                  ? '已保存（留空不修改，输入新值则覆盖）'
-                  : '在 Emby / Jellyfin 控制台「API 密钥」生成'
-              }
+              value={apiKey}
+              onChange={setApiKey}
+              hasSaved={Boolean(mediaQuery.data?.config.hasApiKey)}
+              revealTarget="media"
+              placeholder="在 Emby / Jellyfin 控制台「API 密钥」生成"
             />
           </div>
 

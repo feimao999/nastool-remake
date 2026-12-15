@@ -46,6 +46,14 @@ func NewTMDBClient() *TMDBClient {
 	}
 }
 
+// ClearCache flushes all in-memory TMDB detail and season caches.
+func (c *TMDBClient) ClearCache() {
+	c.mu.Lock()
+	c.cache = make(map[string]cachedTMDBDetail)
+	c.seasonCache = make(map[string]cachedSeasonDetail)
+	c.mu.Unlock()
+}
+
 // SearchMovies searches TMDB movies in zh-CN.
 func (c *TMDBClient) SearchMovies(ctx context.Context, apiKey, proxyURL, query, year string) ([]TMDBCandidate, error) {
 	if strings.TrimSpace(apiKey) == "" || strings.TrimSpace(query) == "" {

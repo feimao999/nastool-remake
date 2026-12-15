@@ -546,6 +546,15 @@ func (s *Service) listRawChannels(ctx context.Context) ([]Channel, error) {
 	return out, rows.Err()
 }
 
+// RevealChannelToken returns the stored unredacted token for a notification channel.
+func (s *Service) RevealChannelToken(ctx context.Context, id string) (string, error) {
+	ch, err := s.getRawChannel(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	return ch.Config["token"], nil
+}
+
 func (s *Service) getRawChannel(ctx context.Context, id string) (Channel, error) {
 	row := s.db.SQL().QueryRowContext(ctx, `
 		SELECT id, name, type, enabled, events_json, config_json, created_at, updated_at

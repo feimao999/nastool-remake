@@ -327,6 +327,29 @@ ALTER TABLE media_subscriptions ADD COLUMN downloader_id TEXT NOT NULL DEFAULT '
 ALTER TABLE rss_tasks ADD COLUMN downloader_id TEXT NOT NULL DEFAULT '';
 `,
 	},
+	{
+		version: 7,
+		name:    "tmdb_persistent_cache",
+		upSQL: `
+CREATE TABLE IF NOT EXISTS tmdb_cache (
+	cache_key TEXT PRIMARY KEY,
+	display_name TEXT NOT NULL DEFAULT '',
+	media_type TEXT NOT NULL DEFAULT 'tv',
+	tmdb_id INTEGER NOT NULL DEFAULT 0,
+	title TEXT NOT NULL DEFAULT '',
+	original_title TEXT NOT NULL DEFAULT '',
+	year TEXT NOT NULL DEFAULT '',
+	poster_path TEXT NOT NULL DEFAULT '',
+	backdrop_path TEXT NOT NULL DEFAULT '',
+	source TEXT NOT NULL DEFAULT 'tmdb',
+	expires_at TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tmdb_cache_tmdb_id ON tmdb_cache(tmdb_id);
+CREATE INDEX IF NOT EXISTS idx_tmdb_cache_updated ON tmdb_cache(updated_at DESC);
+`,
+	},
 }
 
 func openSQLite(dbPath string) (*sql.DB, error) {

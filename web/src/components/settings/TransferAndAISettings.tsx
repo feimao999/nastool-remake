@@ -4,6 +4,7 @@ import { Bot, FolderCog, RefreshCw, RotateCcw, Save, Sparkles } from 'lucide-rea
 import {
   AIConfigView,
   CategoryConfig,
+  MediaRefreshMode,
   OverwriteMode,
   SECRET_UNCHANGED,
   TransferMode,
@@ -19,6 +20,7 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
+import { SecretInput } from '@/components/ui/secret-input'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
 
@@ -44,12 +46,16 @@ export function TransferSettingsPanel() {
   })
 
   const [form, setForm] = useState<TransferSettings | null>(null)
+  const [tmdbKey, setTmdbKey] = useState('')
   const [catJson, setCatJson] = useState('')
   const [catEnabled, setCatEnabled] = useState(true)
   const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null)
 
   useEffect(() => {
-    if (settingsQuery.data) setForm(settingsQuery.data)
+    if (settingsQuery.data) {
+      setForm(settingsQuery.data)
+      setTmdbKey(settingsQuery.data.hasTmdbKey ? SECRET_UNCHANGED : '')
+    }
   }, [settingsQuery.data])
 
   useEffect(() => {
@@ -74,7 +80,11 @@ export function TransferSettingsPanel() {
       if (!form) return
       await apiRequest('/api/settings/transfer', {
         method: 'PUT',
-        body: JSON.stringify(form),
+        body: JSON.stringify({
+          ...form,
+          tmdbKey,
+          refreshMediaServer: form.mediaRefreshMode === 'immediate',
+        }),
       })
       if (catJson.trim()) {
         const parsed = JSON.parse(catJson) as Pick<CategoryConfig, 'movie' | 'tv' | 'anime'>
@@ -85,9 +95,11 @@ export function TransferSettingsPanel() {
       }
     },
     onSuccess: () => {
-      setFeedback({ ok: true, msg: '媒体库路径、重命名格式与二级分类策略已保存' })
+      setFeedback({ ok: true, msg: 'TMDB 配置、媒体库路径、缓存策略与刷新规则已保存' })
       queryClient.invalidateQueries({ queryKey: ['settings-transfer'] })
       queryClient.invalidateQueries({ queryKey: ['settings-categories'] })
+      queryClient.invalidateQueries({ queryKey: ['tmdb-cache'] })
+      queryClient.invalidateQueries({ queryKey: ['scheduler-tasks'] })
     },
     onError: (err: Error) => setFeedback({ ok: false, msg: err.message }),
   })
@@ -141,6 +153,70 @@ export function TransferSettingsPanel() {
           }}
           className="space-y-5"
         >
+          {/* TMDB API Key & Persistent Cache Policy */}
+          <div className="space-y-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/40 p-4">
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="xfer-tmdb-key" className="text-sm font-medium">
+                TMDB API Key
+              </label>
+              <SecretInput
+                id="xfer-tmdb-key"
+                value={tmdbKey}
+                onChange={setTmdbKey}
+                hasSaved={Boolean(form.hasTmdbKey)}
+                revealTarget="tmdb"
+                placeholder="用于媒体识别、剧集匹配与海报信息刮削"
+              />
+              {form.hasTmdbKey && tmdbKey !== SECRET_UNCHANGED && tmdbKey === '' ? (
+                <div className="flex items-center justify-between text-xs text-[var(--color-muted)]">
+                  <span>留空保存将清空当前已保存的 TMDB API Key</span>
+                  <button
+                    type="button"
+                    onClick={() => setTmdbKey(SECRET_UNCHANGED)}
+                    className="text-[var(--color-accent)] hover:underline cursor-pointer"
+                  >
+                    恢复保持原值
+                  </button>
+                </div>
+              ) : null}
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="flex items-center justify-between rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 py-2.5">
+                <div>
+                  <p className="text-sm font-medium">TMDB 缓存自动过期</p>
+                  <p className="text-xs text-[var(--color-muted)]">
+                    每次命中缓存自动顺延有效期，超时未访问自动清理
+                  </p>
+                </div>
+                <Switch
+                  checked={form.tmdbCacheExpireEnabled}
+                  onCheckedChange={(v) => setForm({ ...form, tmdbCacheExpireEnabled: v })}
+                  label="TMDB 缓存自动过期"
+                />
+              </div>
+              <div className="flex flex-col justify-center gap-1 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 py-2.5">
+                <label htmlFor="xfer-cache-days" className="text-xs font-medium text-[var(--color-muted)]">
+                  缓存过期天数（默认 10 天，范围 1~365）
+                </label>
+                <Input
+                  id="xfer-cache-days"
+                  type="number"
+                  min={1}
+                  max={365}
+                  disabled={!form.tmdbCacheExpireEnabled}
+                  value={form.tmdbCacheExpireDays || 10}
+                  onChange={(e) =>
+                    setForm({
+                      ...form,
+                      tmdbCacheExpireDays: Math.max(1, Math.min(365, Number.parseInt(e.target.value, 10) || 10)),
+                    })
+                  }
+                />
+              </div>
+            </div>
+          </div>
+
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
               <label className="text-sm font-medium">电影媒体库目录</label>
@@ -260,13 +336,53 @@ export function TransferSettingsPanel() {
                 label="下载海报"
               />
             </div>
-            <div className="flex items-center justify-between rounded-xl border border-[var(--color-border)] px-3.5 py-2.5 sm:col-span-2">
-              <span className="text-sm">整理成功后自动通知 Emby / Jellyfin 刷新媒体库</span>
-              <Switch
-                checked={form.refreshMediaServer}
-                onCheckedChange={(v) => setForm({ ...form, refreshMediaServer: v })}
-                label="自动刷新媒体库"
-              />
+            <div className="space-y-3 rounded-xl border border-[var(--color-border)] px-3.5 py-3 sm:col-span-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-sm font-medium">整理成功后通知 Emby / Jellyfin 刷新媒体库</p>
+                  <p className="text-xs text-[var(--color-muted)]">
+                    可选择每次整理立即刷新，或仅在当天有过整理入库时按固定时间集中刷新一次
+                  </p>
+                </div>
+                <select
+                  aria-label="媒体库刷新策略"
+                  value={form.mediaRefreshMode || (form.refreshMediaServer ? 'immediate' : 'off')}
+                  onChange={(e) => {
+                    const nextMode = e.target.value as MediaRefreshMode
+                    setForm({
+                      ...form,
+                      mediaRefreshMode: nextMode,
+                      refreshMediaServer: nextMode === 'immediate',
+                    })
+                  }}
+                  className="h-9 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)] px-3 text-sm"
+                >
+                  <option value="immediate">每次整理成功后立即刷新</option>
+                  <option value="scheduled">当日有整理入库时定时刷新</option>
+                  <option value="off">关闭自动刷新</option>
+                </select>
+              </div>
+              {form.mediaRefreshMode === 'scheduled' ? (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-[var(--color-elevated)]/60 px-3 py-2 text-xs">
+                  <div className="flex items-center gap-2">
+                    <label htmlFor="xfer-refresh-time" className="font-medium">
+                      每日集中刷新时间：
+                    </label>
+                    <input
+                      id="xfer-refresh-time"
+                      type="time"
+                      value={form.mediaRefreshTime || '20:00'}
+                      onChange={(e) => setForm({ ...form, mediaRefreshTime: e.target.value || '20:00' })}
+                      className="h-8 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-2 font-mono text-xs"
+                    />
+                  </div>
+                  <span className="text-[var(--color-muted)]">
+                    {form.pendingRefresh?.dirty
+                      ? `当前有 ${form.pendingRefresh.pendingCount} 个新整理文件等待于 ${form.mediaRefreshTime || '20:00'} 刷新`
+                      : '今日暂无新整理入库，到点将自动跳过不打扰媒体服务器'}
+                  </span>
+                </div>
+              ) : null}
             </div>
           </div>
 
@@ -565,11 +681,12 @@ export function AISettingsPanel() {
               <label className="text-sm font-medium">
                 API Key {provider === 'local' ? '（本地模型可留空）' : ''}
               </label>
-              <Input
-                type="password"
+              <SecretInput
                 value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
-                placeholder={aiQuery.data?.hasApiKey ? '已保存（保持不变）' : '输入 API Key'}
+                onChange={setApiKey}
+                hasSaved={Boolean(aiQuery.data?.hasApiKey)}
+                revealTarget="ai"
+                placeholder="输入 API Key"
               />
             </div>
           </div>
@@ -624,11 +741,12 @@ export function AISettingsPanel() {
           {tavilyEnabled ? (
             <div className="flex flex-col gap-1.5">
               <label className="text-sm font-medium">Tavily API Key</label>
-              <Input
-                type="password"
+              <SecretInput
                 value={tavilyApiKey}
-                onChange={(e) => setTavilyApiKey(e.target.value)}
-                placeholder={aiQuery.data?.hasTavilyKey ? '已保存（保持不变）' : 'tvly-...'}
+                onChange={setTavilyApiKey}
+                hasSaved={Boolean(aiQuery.data?.hasTavilyKey)}
+                revealTarget="tavily"
+                placeholder="tvly-..."
               />
             </div>
           ) : null}

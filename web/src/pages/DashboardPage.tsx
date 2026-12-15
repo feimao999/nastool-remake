@@ -155,8 +155,10 @@ export function DashboardPage({ authStatus }: DashboardPageProps) {
         error: dl.status.error,
       }
     : undefined)
-  const diskFree =
-    dl?.status.online && dl.status.freeDiskBytes > 0
+  const customDiskActive = Boolean(storageQuery.data?.customPath && (storageQuery.data?.freeBytes || 0) > 0)
+  const diskFree = customDiskActive
+    ? storageQuery.data?.freeBytes || 0
+    : dl?.status.online && dl.status.freeDiskBytes > 0
       ? dl.status.freeDiskBytes
       : storageQuery.data?.freeBytes || 0
 
@@ -169,7 +171,7 @@ export function DashboardPage({ authStatus }: DashboardPageProps) {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">首页看板</h1>
           <p className="text-sm text-[var(--color-muted)]">
-            各模块异步独立加载；可通过「显示管理」自由开关首页模块
+            可通过「显示管理」自由开关首页展示模块
           </p>
         </div>
 
@@ -194,9 +196,13 @@ export function DashboardPage({ authStatus }: DashboardPageProps) {
           <Button
             variant="outline"
             size="sm"
+            title="仅重新拉取本页显示的看板统计、海报与下载器状态（不会触发 Emby / Jellyfin 扫盘）"
             onClick={() => {
               if (needMedia) void mediaQuery.refetch()
-              if (disp.showTopStats) void statsQuery.refetch()
+              if (disp.showTopStats) {
+                void statsQuery.refetch()
+                void storageQuery.refetch()
+              }
               if (disp.showDownloader) void dlOverviewQuery.refetch()
             }}
           >
@@ -251,7 +257,7 @@ export function DashboardPage({ authStatus }: DashboardPageProps) {
               {speedPollSec === 0
                 ? '速率自动刷新已关闭'
                 : liveStats?.online
-                  ? `${liveStats.name || 'qBittorrent'} · 每 ${speedPollSec}s 轻量刷新`
+                  ? `${liveStats.name || 'qBittorrent'} · 每 ${speedPollSec}s 刷新`
                   : liveStats?.inCooldown
                     ? '离线冷却中'
                     : '未连接下载器'}
@@ -266,10 +272,12 @@ export function DashboardPage({ authStatus }: DashboardPageProps) {
             <p className="mt-1.5 font-mono text-xl font-bold">
               {diskFree > 0 ? formatBytes(diskFree) : '-'}
             </p>
-            <p className="mt-1 text-xs text-[var(--color-muted)]">
-              {dl?.status.online && dl.status.freeDiskBytes > 0
-                ? '来自 qBittorrent 磁盘统计'
-                : '来自服务数据目录磁盘'}
+            <p className="mt-1 truncate text-xs text-[var(--color-muted)]" title={storageQuery.data?.path || ''}>
+              {customDiskActive
+                ? `来自自定义路径 (${storageQuery.data?.path})`
+                : dl?.status.online && dl.status.freeDiskBytes > 0
+                  ? '来自 qBittorrent 磁盘统计'
+                  : '来自服务数据目录磁盘'}
             </p>
           </Card>
 
@@ -307,7 +315,7 @@ export function DashboardPage({ authStatus }: DashboardPageProps) {
                   尚未连接 Emby / Jellyfin
                 </CardTitle>
                 <CardDescription>
-                  配置后可在首页查看「正在观看」和「最新入库」海报墙（海报仅内存缓存不写盘）。
+                  配置后可在首页查看「正在观看」和「最新入库」海报墙。
                 </CardDescription>
               </CardHeader>
               <CardContent>

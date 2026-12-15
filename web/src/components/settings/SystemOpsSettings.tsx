@@ -31,6 +31,7 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
+import { SecretInput } from '@/components/ui/secret-input'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
 
@@ -85,7 +86,10 @@ export function NotificationsPanel() {
     setDraftFeedback(null)
     setForm({
       ...ch,
-      config: { ...ch.config },
+      config: {
+        ...ch.config,
+        token: ch.hasToken ? SECRET_UNCHANGED : ch.config.token || '',
+      },
     })
     dlgRef.current?.showModal()
   }
@@ -380,13 +384,15 @@ export function NotificationsPanel() {
                 <label className="mb-1 block text-xs font-medium text-[var(--color-muted)]">
                   Access Token（可选）
                 </label>
-                <Input
-                  type="password"
+                <SecretInput
                   value={form.config.token || ''}
-                  onChange={(e) =>
-                    setForm({ ...form, config: { ...form.config, token: e.target.value } })
+                  onChange={(next) =>
+                    setForm({ ...form, config: { ...form.config, token: next } })
                   }
-                  placeholder={form.hasToken ? SECRET_UNCHANGED : 'tk_...'}
+                  hasSaved={Boolean(form.hasToken)}
+                  revealTarget={form.id ? 'notify' : undefined}
+                  revealId={form.id}
+                  placeholder="tk_..."
                 />
               </div>
               <div>
@@ -417,13 +423,15 @@ export function NotificationsPanel() {
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
                 <label className="mb-1 block text-xs font-medium text-[var(--color-muted)]">Bot Token</label>
-                <Input
-                  type="password"
+                <SecretInput
                   value={form.config.token || ''}
-                  onChange={(e) =>
-                    setForm({ ...form, config: { ...form.config, token: e.target.value } })
+                  onChange={(next) =>
+                    setForm({ ...form, config: { ...form.config, token: next } })
                   }
-                  placeholder={form.hasToken ? SECRET_UNCHANGED : '123456:ABC...'}
+                  hasSaved={Boolean(form.hasToken)}
+                  revealTarget={form.id ? 'notify' : undefined}
+                  revealId={form.id}
+                  placeholder="123456:ABC..."
                 />
               </div>
               <div>
@@ -494,13 +502,15 @@ export function NotificationsPanel() {
                   <label className="mb-1 block text-xs font-medium text-[var(--color-muted)]">
                     Authorization 请求头（可选）
                   </label>
-                  <Input
-                    type="password"
+                  <SecretInput
                     value={form.config.token || ''}
-                    onChange={(e) =>
-                      setForm({ ...form, config: { ...form.config, token: e.target.value } })
+                    onChange={(next) =>
+                      setForm({ ...form, config: { ...form.config, token: next } })
                     }
-                    placeholder={form.hasToken ? SECRET_UNCHANGED : 'Bearer ...'}
+                    hasSaved={Boolean(form.hasToken)}
+                    revealTarget={form.id ? 'notify' : undefined}
+                    revealId={form.id}
+                    placeholder="Bearer ..."
                   />
                 </div>
                 <div>

@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertCircle,
   CheckCircle2,
+  Database,
   FolderCog,
   FolderInput,
   History,
@@ -39,9 +40,10 @@ import {
 } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
+import { TMDBCacheTab } from '@/components/transfer/TMDBCacheTab'
 import { cn } from '@/lib/utils'
 
-type TransferTabId = 'recognize' | 'unmatched' | 'sync' | 'history' | 'words'
+type TransferTabId = 'recognize' | 'unmatched' | 'sync' | 'history' | 'words' | 'tmdbcache'
 
 const MODE_LABELS: Record<TransferMode, string> = {
   link: '硬链接 (link)',
@@ -78,6 +80,7 @@ export function TransferPage() {
     { id: 'sync', label: '目录监控同步', icon: FolderCog },
     { id: 'history', label: '整理历史', icon: History },
     { id: 'words', label: '自定义识别词', icon: Tag },
+    { id: 'tmdbcache', label: 'TMDB 缓存', icon: Database },
   ]
 
   return (
@@ -86,7 +89,7 @@ export function TransferPage() {
         <div>
           <h1 className="text-xl font-semibold tracking-tight">媒体识别与文件整理</h1>
           <p className="mt-1 text-sm text-[var(--color-muted)]">
-            本地规则与中文数字解析、AI 辅助兜底、硬链接/移动整理、NFO 海报刮削与 fsnotify 目录实时同步
+            本地规则解析、AI 辅助识别、硬链接/移动整理、NFO 海报刮削与目录自动同步
           </p>
         </div>
       </div>
@@ -130,6 +133,7 @@ export function TransferPage() {
       {activeTab === 'sync' ? <SyncDirsPanel /> : null}
       {activeTab === 'history' ? <HistoryPanel /> : null}
       {activeTab === 'words' ? <CustomWordsPanel /> : null}
+      {activeTab === 'tmdbcache' ? <TMDBCacheTab /> : null}
     </div>
   )
 }

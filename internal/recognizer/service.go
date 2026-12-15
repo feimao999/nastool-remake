@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 	"unicode"
@@ -23,9 +24,10 @@ type systemBasicSlice struct {
 
 // Service coordinates custom words, local parsing, TMDB lookup, AI fallback, and secondary categories.
 type Service struct {
-	db   *db.DB
-	tmdb *TMDBClient
-	ai   *AIClient
+	db      *db.DB
+	tmdb    *TMDBClient
+	ai      *AIClient
+	aiLogFn func(level, msg string)
 }
 
 // NewService constructs a recognition service backed by SQLite config.
@@ -34,6 +36,20 @@ func NewService(database *db.DB) *Service {
 		db:   database,
 		tmdb: NewTMDBClient(),
 		ai:   NewAIClient(),
+	}
+}
+
+// SetAILogger wires a trace logger for AI & Tavily recognition steps.
+func (s *Service) SetAILogger(fn func(level, msg string)) {
+	s.aiLogFn = fn
+	if s.ai != nil {
+		s.ai.SetLogger(fn)
+	}
+}
+
+func (s *Service) logAI(level, format string, args ...any) {
+	if s.aiLogFn != nil {
+		s.aiLogFn(level, fmt.Sprintf(format, args...))
 	}
 }
 
@@ -54,14 +70,20 @@ func (s *Service) AI() *AIClient {
 	return s.ai
 }
 
-// LoadTMDBAndProxy reads TMDB API key & HTTP proxy from system.basic.
+// LoadTMDBAndProxy reads TMDB API key from transfer.settings (fallback system.basic) & HTTP proxy from system.basic.
 func (s *Service) LoadTMDBAndProxy(ctx context.Context) (tmdbKey, proxyURL string) {
 	if s.db == nil {
 		return "", ""
 	}
-	var cfg systemBasicSlice
-	_, _ = s.db.GetConfig(ctx, configKeySystemBasic, &cfg)
-	return strings.TrimSpace(cfg.TMDBKey), strings.TrimSpace(cfg.HTTPProxy)
+	var basic systemBasicSlice
+	_, _ = s.db.GetConfig(ctx, configKeySystemBasic, &basic)
+	var xfer transferSettingsSlice
+	_, _ = s.db.GetConfig(ctx, configKeyTransferSettings, &xfer)
+	key := strings.TrimSpace(xfer.TMDBKey)
+	if key == "" {
+		key = strings.TrimSpace(basic.TMDBKey)
+	}
+	return key, strings.TrimSpace(basic.HTTPProxy)
 }
 
 // GetAIConfig reads the raw AI config (including keys) from SQLite.
@@ -295,6 +317,18 @@ func (s *Service) RecognizeWithBatch(ctx context.Context, input string, hintTMDB
 		return res
 	}
 
+	// Stage 0: Check persistent TMDB recognition cache (rolling TTL, supports user-edited title override).
+	if cacheKey, _ := BuildTMDBCacheKey(parsed); cacheKey != "" {
+		if entry, ok := s.LookupTMDBCache(ctx, cacheKey); ok {
+			if info, err := s.tmdb.GetDetail(ctx, tmdbKey, proxy, entry.MediaType, entry.TMDBID); err == nil {
+				if strings.TrimSpace(entry.Title) != "" {
+					info.Title = entry.Title
+				}
+				return s.buildMatchedResult(ctx, tmdbKey, proxy, aiCfg, cats, info, parsed, batch, input, "cache", 0.98)
+			}
+		}
+	}
+
 	// Stage 1: Rule-based TMDB matching across parsed queries.
 	var collectedCandidates []TMDBCandidate
 	seenCand := make(map[string]struct{})
@@ -332,6 +366,7 @@ func (s *Service) RecognizeWithBatch(ctx context.Context, input string, hintTMDB
 		if best, conf := pickExactCandidate(ctx, s.tmdb, tmdbKey, proxy, parsed, q, cands); best != nil {
 			info, err := s.tmdb.GetDetail(ctx, tmdbKey, proxy, best.Type, best.ID)
 			if err == nil {
+				s.SaveTMDBCache(ctx, parsed, info, "tmdb")
 				return s.buildMatchedResult(ctx, tmdbKey, proxy, aiCfg, cats, info, parsed, batch, input, "tmdb", conf)
 			}
 		}
@@ -343,6 +378,7 @@ func (s *Service) RecognizeWithBatch(ctx context.Context, input string, hintTMDB
 			addCands(multi)
 			if best, conf := pickExactCandidate(ctx, s.tmdb, tmdbKey, proxy, parsed, parsed.SearchQueries[0], multi); best != nil {
 				if info, err := s.tmdb.GetDetail(ctx, tmdbKey, proxy, best.Type, best.ID); err == nil {
+					s.SaveTMDBCache(ctx, parsed, info, "tmdb")
 					return s.buildMatchedResult(ctx, tmdbKey, proxy, aiCfg, cats, info, parsed, batch, input, "tmdb", conf)
 				}
 			}
@@ -351,6 +387,10 @@ func (s *Service) RecognizeWithBatch(ctx context.Context, input string, hintTMDB
 
 	// Stage 2: Two-phase AI fallback (extract clean queries -> multi TMDB search -> AI pick).
 	if aiCfg.isReady() {
+		normAI := NormalizeAIConfig(aiCfg)
+		s.logAI("INFO", "[触发 AI 识别] 输入: %q | 规则预解析: title=%q year=%q type=%s queries=%v | 模型: %s/%s | 原生联网=%v Tavily=%v",
+			input, parsed.Title, parsed.Year, parsed.Type, parsed.SearchQueries,
+			normAI.Provider, normAI.Model, normAI.WebSearch && normAI.Provider != "local", normAI.TavilyEnabled && normAI.TavilyAPIKey != "")
 		extracted, err := s.ai.ExtractMediaName(ctx, aiCfg, proxy, input)
 		if err != nil {
 			res.Warnings = append(res.Warnings, "AI 第一阶段解析失败: "+err.Error())
@@ -389,12 +429,16 @@ func (s *Service) RecognizeWithBatch(ctx context.Context, input string, hintTMDB
 				}
 				addCands(cands)
 			}
+			s.logAI("INFO", "[AI 关键词查 TMDB] 提取片名=%q 英文名=%q 关键词=%v | 汇总候选=%d 条",
+				extracted.Title, extracted.EnTitle, aiQueries, len(collectedCandidates))
 
 			if len(collectedCandidates) > 0 {
 				// First check deterministic match on AI-cleaned titles.
 				for _, aq := range aiQueries {
 					if best, conf := pickExactCandidate(ctx, s.tmdb, tmdbKey, proxy, parsed, aq, collectedCandidates); best != nil {
 						if info, err := s.tmdb.GetDetail(ctx, tmdbKey, proxy, best.Type, best.ID); err == nil {
+							s.logAI("INFO", "[AI 最终匹配成功 (精确命中)] TMDB #%d 《%s》(%s) [%s]", info.ID, info.Title, info.Year, info.Type)
+							s.SaveTMDBCache(ctx, parsed, info, "ai+tmdb")
 							return s.buildMatchedResult(ctx, tmdbKey, proxy, aiCfg, cats, info, parsed, batch, input, "ai+tmdb", conf)
 						}
 					}
@@ -413,9 +457,15 @@ func (s *Service) RecognizeWithBatch(ctx context.Context, input string, hintTMDB
 						mtype = MediaTypeMovie
 					}
 					if info, err := s.tmdb.GetDetail(ctx, tmdbKey, proxy, mtype, *sel.TMDBID); err == nil {
+						s.logAI("INFO", "[AI 最终匹配成功 (AI 优选)] TMDB #%d 《%s》(%s) [%s]", info.ID, info.Title, info.Year, info.Type)
+						s.SaveTMDBCache(ctx, parsed, info, "ai+tmdb")
 						return s.buildMatchedResult(ctx, tmdbKey, proxy, aiCfg, cats, info, parsed, batch, input, "ai+tmdb", 0.85)
 					}
+				} else {
+					s.logAI("WARN", "[AI 识别未匹配] AI 判断候选列表中无匹配项")
 				}
+			} else {
+				s.logAI("WARN", "[AI 识别未匹配] TMDB 未返回任何候选结果")
 			}
 		}
 	}
@@ -425,6 +475,7 @@ func (s *Service) RecognizeWithBatch(ctx context.Context, input string, hintTMDB
 		c := collectedCandidates[0]
 		if parsed.Year == "" || c.Year == "" || parsed.Year == c.Year {
 			if info, err := s.tmdb.GetDetail(ctx, tmdbKey, proxy, c.Type, c.ID); err == nil {
+				s.SaveTMDBCache(ctx, parsed, info, "tmdb")
 				return s.buildMatchedResult(ctx, tmdbKey, proxy, aiCfg, cats, info, parsed, batch, input, "tmdb", 0.72)
 			}
 		}

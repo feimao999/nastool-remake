@@ -1,4 +1,22 @@
 export const SECRET_UNCHANGED = '__UNCHANGED__'
+export const GITHUB_REPO_URL = 'https://github.com/feimao999/nastool-remake'
+
+export type SecretRevealTarget =
+  | 'tmdb'
+  | 'media'
+  | 'downloader'
+  | 'ai'
+  | 'tavily'
+  | 'authentik'
+  | 'notify'
+
+export async function revealSecret(target: SecretRevealTarget, id?: string): Promise<string> {
+  const res = await apiRequest<{ value: string }>('/api/settings/secret/reveal', {
+    method: 'POST',
+    body: JSON.stringify({ target, id: id || '' }),
+  })
+  return res.value ?? ''
+}
 
 export interface AuthStatusResponse {
   needsSetup: boolean
@@ -32,7 +50,7 @@ export interface SystemSettingsResponse {
   hasTmdbKey: boolean
   httpProxy: string
   logLevel: string
-  webPort: number
+  storagePath: string
   dataDir: string
   port: string
   disableLocal: boolean
@@ -223,6 +241,7 @@ export interface DownloaderDashboardData {
 
 export interface StorageInfoResponse {
   path: string
+  customPath?: boolean
   freeBytes: number
   totalBytes: number
 }
@@ -316,7 +335,21 @@ export interface AIConfigView {
   smartEpisodeOffset: boolean
 }
 
+export type MediaRefreshMode = 'off' | 'immediate' | 'scheduled'
+
+export interface PendingMediaRefresh {
+  dirty: boolean
+  pendingCount: number
+  lastTransferAt: string
+  lastRefreshDate: string
+  lastRefreshAt: string
+}
+
 export interface TransferSettings {
+  hasTmdbKey?: boolean
+  tmdbKey?: string
+  tmdbCacheExpireEnabled: boolean
+  tmdbCacheExpireDays: number
   defaultMode: TransferMode
   overwriteMode: OverwriteMode
   minFileSizeMb: number
@@ -331,6 +364,34 @@ export interface TransferSettings {
   scrapeImages: boolean
   collectionGuideTxt: boolean
   refreshMediaServer: boolean
+  mediaRefreshMode: MediaRefreshMode
+  mediaRefreshTime: string
+  pendingRefresh?: PendingMediaRefresh
+}
+
+export interface TMDBCacheEntry {
+  cacheKey: string
+  displayName: string
+  mediaType: MediaCategoryType
+  tmdbId: number
+  title: string
+  originalTitle: string
+  year: string
+  posterPath: string
+  backdropPath: string
+  source: string
+  expiresAt: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface TMDBCacheListResponse {
+  items: TMDBCacheEntry[]
+  total: number
+  page: number
+  pageSize: number
+  expireEnabled: boolean
+  expireDays: number
 }
 
 export interface CategoryRule {

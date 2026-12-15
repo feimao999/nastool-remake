@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strconv"
 	"syscall"
 	"time"
 
@@ -33,7 +32,7 @@ func main() {
 	cfg := config.Load()
 	startedAt := time.Now()
 
-	bus := logbus.New(500)
+	bus := logbus.New(2000)
 	log.SetOutput(io.MultiWriter(os.Stderr, bus.StdLogWriter("system")))
 	slog.SetDefault(slog.New(logbus.NewSlogHandler(bus, slog.NewTextHandler(os.Stderr, nil))))
 
@@ -47,13 +46,6 @@ func main() {
 		}
 	}()
 
-	var basicPort struct {
-		WebPort int `json:"webPort"`
-	}
-	if ok, _ := database.GetConfig(context.Background(), "system.basic", &basicPort); ok && basicPort.WebPort >= 1 && basicPort.WebPort <= 65535 {
-		cfg.Port = strconv.Itoa(basicPort.WebPort)
-	}
-
 	authSvc := auth.NewService(database, cfg.DisableLocalLogin)
 	if err := authSvc.BootstrapFromEnv(context.Background()); err != nil {
 		log.Fatalf("failed to bootstrap admin account: %v", err)
@@ -61,6 +53,9 @@ func main() {
 	mediaSvc := media.NewService(database)
 	dlSvc := downloader.NewService(database)
 	recSvc := recognizer.NewService(database)
+	recSvc.SetAILogger(func(level, msg string) {
+		bus.Log(level, "ai", msg)
+	})
 	xferSvc := transfer.NewService(database, recSvc, mediaSvc)
 	mikanSvc := mikan.NewService(database, recSvc, dlSvc, mediaSvc)
 	subSvc := subscribe.NewService(database, recSvc, dlSvc, mediaSvc)
@@ -82,6 +77,7 @@ func main() {
 	watchCtx, watchCancel := context.WithCancel(context.Background())
 	defer watchCancel()
 	xferSvc.StartWatcher(watchCtx)
+	xferSvc.StartMediaRefreshScheduler(watchCtx)
 	dlSvc.StartMonitor(watchCtx, api.NewDownloaderMonitorHandler(xferSvc, bus))
 	mikanSvc.StartScheduler(watchCtx)
 	subSvc.StartScheduler(watchCtx)

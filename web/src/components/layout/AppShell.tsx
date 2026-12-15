@@ -4,6 +4,7 @@ import {
   BookmarkPlus,
   Calendar,
   Download,
+  ExternalLink,
   Film,
   FolderSync,
   LayoutDashboard,
@@ -17,6 +18,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AuthStatusResponse,
   DownloaderSpeedStats,
+  GITHUB_REPO_URL,
+  HealthResponse,
   MediaDashboardData,
   MultiDownloadersResponse,
   apiRequest,
@@ -47,6 +50,13 @@ const NAV_ITEMS = [
 export function AppShell({ authStatus, siteTitle = 'Nastool Remake', children }: AppShellProps) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
+
+  const healthQuery = useQuery({
+    queryKey: ['health'],
+    queryFn: () => apiRequest<HealthResponse>('/api/health'),
+    staleTime: Infinity,
+  })
+  const appVersion = healthQuery.data?.version || ''
 
   const mediaQuery = useQuery({
     queryKey: ['media-dashboard'],
@@ -90,7 +100,16 @@ export function AppShell({ authStatus, siteTitle = 'Nastool Remake', children }:
             </div>
             <div className="min-w-0">
               <p className="truncate text-base font-bold tracking-tight">{siteTitle}</p>
-              <p className="text-xs text-[var(--color-muted)]">Go + React 重构版</p>
+              <a
+                href={GITHUB_REPO_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                title="前往 GitHub 项目主页"
+                className="inline-flex items-center gap-1 font-mono text-xs text-[var(--color-muted)] transition-colors hover:text-[var(--color-accent)]"
+              >
+                <span>{appVersion || 'GitHub'}</span>
+                <ExternalLink className="h-3 w-3" aria-hidden="true" />
+              </a>
             </div>
           </div>
 
@@ -195,6 +214,18 @@ export function AppShell({ authStatus, siteTitle = 'Nastool Remake', children }:
               <Film className="h-4 w-4" />
             </div>
             <span className="text-sm font-bold">{siteTitle}</span>
+            {appVersion ? (
+              <a
+                href={GITHUB_REPO_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                title="前往 GitHub 项目主页"
+                className="inline-flex items-center gap-0.5 rounded-md border border-[var(--color-border)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--color-muted)] hover:text-[var(--color-accent)]"
+              >
+                {appVersion}
+                <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
+              </a>
+            ) : null}
           </div>
           <div className="flex items-center gap-2">
             <span

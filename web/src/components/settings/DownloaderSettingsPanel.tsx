@@ -30,6 +30,7 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
+import { SecretInput } from '@/components/ui/secret-input'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
 
@@ -296,7 +297,7 @@ export function DownloaderSettingsPanel() {
                   value={monitorSec}
                   onChange={(e) => setMonitorSec(Number(e.target.value))}
                 />
-                <p className="text-xs text-[var(--color-muted)]">与旧版一致默认 300 秒（5 分钟）</p>
+                <p className="text-xs text-[var(--color-muted)]">默认 300 秒（5 分钟）</p>
               </div>
               <div className="flex flex-col gap-1.5">
                 <label htmlFor="dl-speed-sec" className="text-sm font-medium">
@@ -353,7 +354,7 @@ export function DownloaderSettingsPanel() {
           <div>
             <CardTitle>下载器列表（qBittorrent v4 / v5）</CardTitle>
             <CardDescription>
-              支持多下载器管理、下载完成自动监控转移、标签隔离与目录隔离；断线自动进入 15 分钟冷却
+              支持多下载器管理、自动监控转移、标签隔离与目录隔离
             </CardDescription>
           </div>
           <Button size="sm" onClick={openCreateModal}>
@@ -538,12 +539,14 @@ export function DownloaderSettingsPanel() {
                 <label htmlFor="dl-pass" className="mb-1 block text-xs font-medium">
                   密码
                 </label>
-                <Input
+                <SecretInput
                   id="dl-pass"
-                  type="password"
-                  value={draft.password === SECRET_UNCHANGED ? '' : draft.password}
-                  onChange={(e) => setDraft({ ...draft, password: e.target.value })}
-                  placeholder={draft.hasPassword ? '已保存（留空不修改）' : '输入 WebUI 密码'}
+                  value={draft.password}
+                  onChange={(next) => setDraft({ ...draft, password: next })}
+                  hasSaved={draft.hasPassword}
+                  revealTarget={draft.id ? 'downloader' : undefined}
+                  revealId={draft.id}
+                  placeholder="输入 WebUI 密码"
                 />
               </div>
               <div className="flex items-end pb-1">
@@ -597,7 +600,7 @@ export function DownloaderSettingsPanel() {
             {/* Monitoring, Transfer Mode, Tag & Directory Isolation */}
             <div className="space-y-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/30 p-3.5">
               <p className="text-xs font-semibold text-[var(--color-muted)]">
-                自动监控转移与隔离设置（参考旧版逻辑）
+                自动监控转移与隔离设置
               </p>
 
               <div className="grid gap-3 sm:grid-cols-2">

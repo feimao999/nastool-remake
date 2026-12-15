@@ -26,37 +26,87 @@ const (
 	DefaultTVFormat    = "{title} ({year})/Season {season}/{title} - {season_episode}-{part} - 第 {episode} 集"
 )
 
-// Settings persists transfer, naming, scraping, and directory rules in SQLite.
-type Settings struct {
-	DefaultMode        Mode          `json:"defaultMode"`
-	OverwriteMode      OverwriteMode `json:"overwriteMode"`
-	MinFileSizeMB      int           `json:"minFileSizeMb"`
-	MovieTargetDir     string        `json:"movieTargetDir"`
-	TVTargetDir        string        `json:"tvTargetDir"`
-	AnimeTargetDir     string        `json:"animeTargetDir"`
-	UnknownDir         string        `json:"unknownDir"`
-	MovieFormat        string        `json:"movieFormat"`
-	TVFormat           string        `json:"tvFormat"`
-	SecondaryCategory  bool          `json:"secondaryCategory"`
-	ScrapeNFO          bool          `json:"scrapeNfo"`
-	ScrapeImages       bool          `json:"scrapeImages"`
-	CollectionGuideTxt bool          `json:"collectionGuideTxt"`
-	RefreshMediaServer bool          `json:"refreshMediaServer"`
+const (
+	MediaRefreshOff       = "off"
+	MediaRefreshImmediate = "immediate"
+	MediaRefreshScheduled = "scheduled"
+)
+
+// PendingMediaRefresh tracks whether any transfer succeeded and awaits the daily scheduled media refresh.
+type PendingMediaRefresh struct {
+	Dirty           bool   `json:"dirty"`
+	PendingCount    int    `json:"pendingCount"`
+	LastTransferAt  string `json:"lastTransferAt"`
+	LastRefreshDate string `json:"lastRefreshDate"`
+	LastRefreshAt   string `json:"lastRefreshAt"`
 }
 
-// DefaultSettings returns legacy-aligned defaults.
+// Settings persists transfer, naming, scraping, TMDB key/cache, and media refresh rules in SQLite.
+type Settings struct {
+	TMDBKey                string        `json:"tmdbKey,omitempty"`
+	TMDBCacheExpireEnabled *bool         `json:"tmdbCacheExpireEnabled,omitempty"`
+	TMDBCacheExpireDays    int           `json:"tmdbCacheExpireDays"`
+	DefaultMode            Mode          `json:"defaultMode"`
+	OverwriteMode          OverwriteMode `json:"overwriteMode"`
+	MinFileSizeMB          int           `json:"minFileSizeMb"`
+	MovieTargetDir         string        `json:"movieTargetDir"`
+	TVTargetDir            string        `json:"tvTargetDir"`
+	AnimeTargetDir         string        `json:"animeTargetDir"`
+	UnknownDir             string        `json:"unknownDir"`
+	MovieFormat            string        `json:"movieFormat"`
+	TVFormat               string        `json:"tvFormat"`
+	SecondaryCategory      bool          `json:"secondaryCategory"`
+	ScrapeNFO              bool          `json:"scrapeNfo"`
+	ScrapeImages           bool          `json:"scrapeImages"`
+	CollectionGuideTxt     bool          `json:"collectionGuideTxt"`
+	RefreshMediaServer     bool          `json:"refreshMediaServer"`
+	MediaRefreshMode       string        `json:"mediaRefreshMode"`
+	MediaRefreshTime       string        `json:"mediaRefreshTime"`
+}
+
+// SettingsView is the redacted API view returned by GET /api/settings/transfer (never exposes raw TMDBKey).
+type SettingsView struct {
+	HasTMDBKey             bool                `json:"hasTmdbKey"`
+	TMDBCacheExpireEnabled bool                `json:"tmdbCacheExpireEnabled"`
+	TMDBCacheExpireDays    int                 `json:"tmdbCacheExpireDays"`
+	DefaultMode            Mode                `json:"defaultMode"`
+	OverwriteMode          OverwriteMode       `json:"overwriteMode"`
+	MinFileSizeMB          int                 `json:"minFileSizeMb"`
+	MovieTargetDir         string              `json:"movieTargetDir"`
+	TVTargetDir            string              `json:"tvTargetDir"`
+	AnimeTargetDir         string              `json:"animeTargetDir"`
+	UnknownDir             string              `json:"unknownDir"`
+	MovieFormat            string              `json:"movieFormat"`
+	TVFormat               string              `json:"tvFormat"`
+	SecondaryCategory      bool                `json:"secondaryCategory"`
+	ScrapeNFO              bool                `json:"scrapeNfo"`
+	ScrapeImages           bool                `json:"scrapeImages"`
+	CollectionGuideTxt     bool                `json:"collectionGuideTxt"`
+	RefreshMediaServer     bool                `json:"refreshMediaServer"`
+	MediaRefreshMode       string              `json:"mediaRefreshMode"`
+	MediaRefreshTime       string              `json:"mediaRefreshTime"`
+	PendingRefresh         PendingMediaRefresh `json:"pendingRefresh"`
+}
+
+func boolPtr(v bool) *bool { return &v }
+
+// DefaultSettings returns sensible defaults.
 func DefaultSettings() Settings {
 	return Settings{
-		DefaultMode:        ModeLink,
-		OverwriteMode:      OverwriteSize,
-		MinFileSizeMB:      150,
-		MovieFormat:        DefaultMovieFormat,
-		TVFormat:           DefaultTVFormat,
-		SecondaryCategory:  true,
-		ScrapeNFO:          true,
-		ScrapeImages:       true,
-		CollectionGuideTxt: true,
-		RefreshMediaServer: true,
+		TMDBCacheExpireEnabled: boolPtr(true),
+		TMDBCacheExpireDays:    10,
+		DefaultMode:            ModeLink,
+		OverwriteMode:          OverwriteSize,
+		MinFileSizeMB:          150,
+		MovieFormat:            DefaultMovieFormat,
+		TVFormat:               DefaultTVFormat,
+		SecondaryCategory:      true,
+		ScrapeNFO:              true,
+		ScrapeImages:           true,
+		CollectionGuideTxt:     true,
+		RefreshMediaServer:     true,
+		MediaRefreshMode:       MediaRefreshImmediate,
+		MediaRefreshTime:       "20:00",
 	}
 }
 

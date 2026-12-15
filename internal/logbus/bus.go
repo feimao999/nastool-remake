@@ -11,14 +11,14 @@ import (
 	"time"
 )
 
-const defaultCapacity = 500
+const defaultCapacity = 2000
 
 // Entry represents a single structured log line exposed to /api/logs & /api/logs/stream.
 type Entry struct {
 	ID      int64  `json:"id"`
 	Time    string `json:"time"`
 	Level   string `json:"level"`  // "INFO" | "WARN" | "ERROR"
-	Source  string `json:"source"` // "system" | "mikan" | "subscribe" | "transfer" | "downloader" | "notify" | "backup"
+	Source  string `json:"source"` // "system" | "ai" | "mikan" | "subscribe" | "transfer" | "downloader" | "notify" | "backup"
 	Message string `json:"message"`
 }
 
@@ -287,6 +287,8 @@ func normalizeLevel(level string) string {
 func classifySource(text string) string {
 	lower := strings.ToLower(text)
 	switch {
+	case strings.Contains(lower, "[ai") || strings.Contains(lower, "【ai】") || strings.Contains(lower, "tavily"):
+		return "ai"
 	case strings.Contains(lower, "mikan"):
 		return "mikan"
 	case strings.Contains(lower, "subscribe") || strings.Contains(lower, "rss"):

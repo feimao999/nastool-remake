@@ -177,8 +177,8 @@ export function DownloadsPage() {
           </div>
           <p className="text-sm text-[var(--color-muted)]">
             {torrentPollSec > 0
-              ? `每 ${torrentPollSec} 秒自动同步任务 · 断线后自动进入 15 分钟冷却，避免无意义重试`
-              : '已关闭任务列表自动轮询，点击右侧「立即刷新」手动拉取最新进度 · 断线 15 分钟冷却生效中'}
+              ? `每 ${torrentPollSec} 秒自动同步下载任务`
+              : '已关闭自动轮询，可点击右侧「立即刷新」手动更新'}
           </p>
         </div>
 
