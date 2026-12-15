@@ -37,6 +37,9 @@ func TestParserAndFilters(t *testing.T) {
 	if ok2, _ := MatchFilter("[ANi] 葬送的芙莉莲 - 08 [1080P][繁体]", []string{"chs_jpn"}, "", ""); ok2 {
 		t.Fatalf("expected filter reject for missing chs_jpn")
 	}
+	if clean := SanitizeSubgroupName("LoliHouse 已订阅订阅订阅设置订阅语言繁中简中全部注：仅会显示订阅/时适用"); clean != "LoliHouse" {
+		t.Fatalf("expected sanitized subgroup 'LoliHouse', got %q", clean)
+	}
 }
 
 func TestMikanPushPollRevisionAndMissingReport(t *testing.T) {

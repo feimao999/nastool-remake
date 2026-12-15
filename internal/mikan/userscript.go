@@ -30,7 +30,7 @@ func BuildUserscript(serverOrigin, apiKey, customDomain string) string {
 	return fmt.Sprintf(`// ==UserScript==
 // @name         Nastool Remake - Mikan 一键订阅
 // @namespace    https://github.com/feimao999/nastool-remake
-// @version      1.1.0
+// @version      1.2.0
 // @description  在 Mikan（蜜柑计划）的 RSS 链接旁添加「+ nastool-R」按钮，一键推送至 Nastool Remake
 // @match        https://mikanani.me/*
 // @match        https://*.mikanani.me/*
@@ -94,18 +94,32 @@ func BuildUserscript(serverOrigin, apiKey, customDomain string) string {
 
     const detailTitle = document.querySelector('.bangumi-title, p.bangumi-title');
     if (detailTitle) {
-      name = detailTitle.textContent.trim();
+      const cloneT = detailTitle.cloneNode(true);
+      cloneT.querySelectorAll('a, button, span.nastool-mikan-btn').forEach((n) => n.remove());
+      name = (cloneT.textContent || detailTitle.textContent || '').trim();
       const posterEl = document.querySelector('.bangumi-poster');
       posterUrl = extractPoster(posterEl);
-      const subBar = rssAnchor.closest('.subgroup-text, .m-detail-subgroup-title');
-      if (subBar) {
-        subgroupName = subBar.textContent
-          .replace('RSS', '')
-          .replace('+ nastool-R', '')
-          .replace('✓ 已订阅', '')
-          .replace('✓ 已在订阅', '')
+    }
+
+    const container = rssAnchor.closest('.subgroup-text, .m-detail-subgroup-title, .table-header, div, li, td, p');
+    if (container) {
+      const sgLink = container.querySelector('a[href*="/Home/PublishGroup/"]');
+      if (sgLink && sgLink.textContent.trim()) {
+        subgroupName = sgLink.textContent.trim();
+      } else {
+        const clone = container.cloneNode(true);
+        clone.querySelectorAll('a, button, ul, ol, .dropdown-menu, .popover, .tooltip, script, style').forEach((n) => n.remove());
+        const raw = (clone.textContent || '')
+          .replace(/(已订阅|订阅设置|订阅语言|仅会显示|不再提示)[\s\S]*$/g, '')
+          .replace(/[\[\]【】]/g, '')
+          .replace(/\s+/g, ' ')
           .trim();
+        if (raw && raw.length < 36) subgroupName = raw;
       }
+    }
+    if (!subgroupName && subgroupId) {
+      const tab = document.querySelector('.subgroup-name[data-anchor*="' + subgroupId + '"], a[data-anchor*="' + subgroupId + '"]');
+      if (tab) subgroupName = tab.textContent.trim();
     }
 
     if (!name) {

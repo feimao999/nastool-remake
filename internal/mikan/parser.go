@@ -158,6 +158,26 @@ func ExtractSubgroupHint(title string) string {
 	return ""
 }
 
+// SanitizeSubgroupName strips accidentally scraped Mikan dropdown UI text from subgroup names.
+func SanitizeSubgroupName(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	noiseMarkers := []string{"已订阅", "订阅设置", "订阅语言", "仅会显示", "下方一览", "不再提示"}
+	for _, marker := range noiseMarkers {
+		if idx := strings.Index(s, marker); idx >= 0 {
+			s = strings.TrimSpace(s[:idx])
+		}
+	}
+	s = strings.Join(strings.Fields(s), " ")
+	s = strings.Trim(s, "[]【】 ")
+	if len([]rune(s)) > 40 {
+		s = string([]rune(s)[:40])
+	}
+	return strings.TrimSpace(s)
+}
+
 // MatchFilter evaluates Mikan quick presets, custom include, and custom exclude rules against a release title.
 func MatchFilter(title string, quickIncludes []string, customInclude, customExclude string) (bool, string) {
 	presetMap := make(map[string]QuickPreset, len(DefaultQuickPresets))

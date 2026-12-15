@@ -222,6 +222,7 @@ func (s *Service) CreateOrPush(ctx context.Context, input Subscription) (sub Sub
 
 	now := time.Now().Format(time.RFC3339)
 	sub = input
+	sub.SubgroupName = SanitizeSubgroupName(sub.SubgroupName)
 	if strings.TrimSpace(sub.ID) == "" {
 		sub.ID = "mk_" + randomHex(6)
 	}
@@ -357,7 +358,7 @@ func (s *Service) UpdateSubscription(ctx context.Context, id string, patch Subsc
 	cur.Tags = strings.TrimSpace(patch.Tags)
 	cur.DownloaderID = strings.TrimSpace(patch.DownloaderID)
 	if patch.SubgroupName != "" {
-		cur.SubgroupName = strings.TrimSpace(patch.SubgroupName)
+		cur.SubgroupName = SanitizeSubgroupName(patch.SubgroupName)
 	}
 	cur.UpdatedAt = time.Now().Format(time.RFC3339)
 
@@ -1488,6 +1489,7 @@ func scanSubscription(r rowScanner) (Subscription, error) {
 	sub.DisableOffset = disableOffset == 1
 	sub.Hidden = hidden == 1
 	sub.Enabled = enabled == 1
+	sub.SubgroupName = SanitizeSubgroupName(sub.SubgroupName)
 	if strings.TrimSpace(cachedOffJSON) != "" {
 		var co CachedEpOffset
 		if json.Unmarshal([]byte(cachedOffJSON), &co) == nil {
