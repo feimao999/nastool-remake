@@ -1,4 +1,4 @@
-import { FormEvent, useMemo, useState } from 'react'
+import { FormEvent, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -15,7 +15,13 @@ import {
   Trash2,
   Wifi,
 } from 'lucide-react'
-import { ApiError, DownloaderDashboardData, TorrentItem, apiRequest } from '@/lib/api'
+import {
+  ApiError,
+  DownloaderDashboardData,
+  MultiDownloadersResponse,
+  TorrentItem,
+  apiRequest,
+} from '@/lib/api'
 import { formatBytes, formatETA, formatSpeed } from '@/lib/format'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -34,7 +40,9 @@ const FILTERS = [
 
 export function DownloadsPage() {
   const queryClient = useQueryClient()
+  const [selectedClientId, setSelectedClientId] = useState('')
   const [filter, setFilter] = useState<string>('all')
+  const [ignoreIsolation, setIgnoreIsolation] = useState(false)
   const [searchText, setSearchText] = useState('')
   const [showAddForm, setShowAddForm] = useState(false)
   const [addUrl, setAddUrl] = useState('')
@@ -44,18 +52,45 @@ export function DownloadsPage() {
   const [deleteFiles, setDeleteFiles] = useState(false)
   const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null)
 
+  const dlSettingsQuery = useQuery({
+    queryKey: ['settings-downloaders'],
+    queryFn: () => apiRequest<MultiDownloadersResponse>('/api/settings/downloaders'),
+  })
+  const multiCfg = dlSettingsQuery.data
+  const clients = multiCfg?.clients || []
+  const torrentPollSec = multiCfg?.torrentPollSeconds ?? 120
+
+  useEffect(() => {
+    if (!selectedClientId && multiCfg?.defaultId) {
+      setSelectedClientId(multiCfg.defaultId)
+    }
+  }, [multiCfg?.defaultId, selectedClientId])
+
+  const activeClientId = selectedClientId || multiCfg?.defaultId || ''
+  const activeClient = clients.find((c) => c.id === activeClientId) || clients[0]
+
   const dlQuery = useQuery({
-    queryKey: ['downloader-overview', filter],
-    queryFn: () =>
-      apiRequest<DownloaderDashboardData>(`/api/downloader/overview?filter=${encodeURIComponent(filter)}`),
-    refetchInterval: 5000,
+    queryKey: ['downloader-overview', activeClientId, filter, ignoreIsolation],
+    queryFn: () => {
+      const qs = new URLSearchParams()
+      if (activeClientId) qs.set('id', activeClientId)
+      qs.set('filter', filter)
+      if (ignoreIsolation) qs.set('ignoreIsolation', '1')
+      return apiRequest<DownloaderDashboardData>(`/api/downloader/overview?${qs.toString()}`)
+    },
+    refetchInterval: torrentPollSec > 0 ? torrentPollSec * 1000 : false,
   })
 
   const reconnectMutation = useMutation({
-    mutationFn: () => apiRequest<{ ok: boolean; message: string }>('/api/downloader/reconnect', { method: 'POST' }),
+    mutationFn: () =>
+      apiRequest<{ ok: boolean; message: string }>('/api/downloader/reconnect', {
+        method: 'POST',
+        body: JSON.stringify({ id: activeClientId }),
+      }),
     onSuccess: async (res) => {
       setFeedback({ ok: true, msg: res.message || '下载器已重新连接' })
       await queryClient.invalidateQueries({ queryKey: ['downloader-overview'] })
+      await queryClient.invalidateQueries({ queryKey: ['downloader-stats'] })
     },
     onError: (err) => {
       setFeedback({ ok: false, msg: err instanceof ApiError ? err.message : '重连失败' })
@@ -64,13 +99,19 @@ export function DownloadsPage() {
   })
 
   const actionMutation = useMutation({
-    mutationFn: (payload: { action: 'pause' | 'resume' | 'delete'; hashes: string[]; deleteFiles?: boolean }) =>
+    mutationFn: (payload: {
+      downloaderId: string
+      action: 'pause' | 'resume' | 'delete'
+      hashes: string[]
+      deleteFiles?: boolean
+    }) =>
       apiRequest('/api/downloader/torrents/action', {
         method: 'POST',
         body: JSON.stringify(payload),
       }),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['downloader-overview'] })
+      await queryClient.invalidateQueries({ queryKey: ['downloader-stats'] })
     },
     onError: (err) => {
       setFeedback({ ok: false, msg: err instanceof ApiError ? err.message : '操作失败' })
@@ -82,6 +123,7 @@ export function DownloadsPage() {
       apiRequest<{ ok: boolean; message: string }>('/api/downloader/torrents/add', {
         method: 'POST',
         body: JSON.stringify({
+          downloaderId: activeClientId,
           urls: addUrl,
           savePath: addSavePath,
           category: addCategory,
@@ -93,6 +135,7 @@ export function DownloadsPage() {
       setShowAddForm(false)
       setFeedback({ ok: true, msg: res.message || '已添加下载任务' })
       await queryClient.invalidateQueries({ queryKey: ['downloader-overview'] })
+      await queryClient.invalidateQueries({ queryKey: ['downloader-stats'] })
     },
     onError: (err) => {
       setFeedback({ ok: false, msg: err instanceof ApiError ? err.message : '推送失败' })
@@ -122,13 +165,49 @@ export function DownloadsPage() {
     <div className="flex flex-col gap-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">下载任务</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-2xl font-bold tracking-tight">下载任务</h1>
+            {activeClient?.onlyNastool ? (
+              <Badge variant="outline">
+                标签隔离: {activeClient.isolationTag || activeClient.defaultTags || 'nastool_R'}
+              </Badge>
+            ) : null}
+            {activeClient?.matchPath ? <Badge variant="outline">目录隔离</Badge> : null}
+            {activeClient?.monitor ? <Badge variant="success">监控转移中</Badge> : null}
+          </div>
           <p className="text-sm text-[var(--color-muted)]">
-            qBittorrent 实时队列 · 断线后自动进入 15 分钟冷却，避免无意义重试
+            {torrentPollSec > 0
+              ? `每 ${torrentPollSec} 秒自动同步任务 · 断线后自动进入 15 分钟冷却，避免无意义重试`
+              : '已关闭任务列表自动轮询，点击右侧「立即刷新」手动拉取最新进度 · 断线 15 分钟冷却生效中'}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {clients.length > 1 ? (
+            <select
+              aria-label="选择下载器"
+              value={activeClientId}
+              onChange={(e) => setSelectedClientId(e.target.value)}
+              className="h-8 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 text-xs font-medium"
+            >
+              {clients.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                  {c.id === multiCfg?.defaultId ? '（默认）' : ''}
+                  {!c.enable ? ' [停用]' : ''}
+                </option>
+              ))}
+            </select>
+          ) : null}
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void dlQuery.refetch()}
+            disabled={dlQuery.isFetching}
+          >
+            <RefreshCw className={`h-4 w-4 ${dlQuery.isFetching ? 'animate-spin' : ''}`} />
+            立即刷新
+          </Button>
           <Button variant="outline" size="sm" onClick={() => setShowAddForm((v) => !v)}>
             <Plus className="h-4 w-4" />
             添加种子/磁力
@@ -190,7 +269,7 @@ export function DownloadsPage() {
           <div className="flex items-start gap-2.5">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
             <div>
-              <p className="font-medium">qBittorrent 当前离线</p>
+              <p className="font-medium">{status.name || 'qBittorrent'} 当前离线</p>
               <p className="text-xs opacity-90">{status.error || '连接失败'}</p>
             </div>
           </div>
@@ -237,8 +316,8 @@ export function DownloadsPage() {
       {showAddForm ? (
         <Card>
           <CardHeader>
-            <CardTitle>推送下载任务</CardTitle>
-            <CardDescription>留空目录和分类时自动使用设置中的默认模板</CardDescription>
+            <CardTitle>推送下载任务到「{activeClient?.name || 'qBittorrent'}」</CardTitle>
+            <CardDescription>留空目录、分类和标签时自动使用该下载器的默认模板</CardDescription>
           </CardHeader>
           <CardContent>
             <form onSubmit={handleAddSubmit} className="grid gap-3 sm:grid-cols-2">
@@ -291,8 +370,19 @@ export function DownloadsPage() {
           ))}
         </div>
 
-        <div className="flex items-center gap-3">
-          <label className="flex items-center gap-2 text-xs text-[var(--color-muted)] cursor-pointer">
+        <div className="flex flex-wrap items-center gap-3">
+          {activeClient?.onlyNastool || activeClient?.matchPath ? (
+            <label className="flex cursor-pointer items-center gap-1.5 text-xs text-[var(--color-muted)]">
+              <input
+                type="checkbox"
+                checked={ignoreIsolation}
+                onChange={(e) => setIgnoreIsolation(e.target.checked)}
+                className="rounded"
+              />
+              显示全部任务（忽略隔离）
+            </label>
+          ) : null}
+          <label className="flex cursor-pointer items-center gap-1.5 text-xs text-[var(--color-muted)]">
             <input
               type="checkbox"
               checked={deleteFiles}
@@ -327,7 +417,12 @@ export function DownloadsPage() {
               torrent={t}
               busy={actionMutation.isPending}
               onAction={(action) =>
-                actionMutation.mutate({ action, hashes: [t.hash], deleteFiles })
+                actionMutation.mutate({
+                  downloaderId: activeClientId,
+                  action,
+                  hashes: [t.hash],
+                  deleteFiles,
+                })
               }
             />
           ))
@@ -358,6 +453,11 @@ function TorrentRow({
               {torrent.name}
             </p>
             {torrent.category ? <Badge variant="outline">{torrent.category}</Badge> : null}
+            {torrent.tags ? (
+              <Badge variant="outline" className="text-[11px]">
+                {torrent.tags}
+              </Badge>
+            ) : null}
             <Badge variant={isPaused ? 'warning' : pct >= 100 ? 'success' : 'default'}>
               {torrent.state}
             </Badge>

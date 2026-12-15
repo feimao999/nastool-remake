@@ -82,6 +82,7 @@ func main() {
 	watchCtx, watchCancel := context.WithCancel(context.Background())
 	defer watchCancel()
 	xferSvc.StartWatcher(watchCtx)
+	dlSvc.StartMonitor(watchCtx, api.NewDownloaderMonitorHandler(xferSvc, bus))
 	mikanSvc.StartScheduler(watchCtx)
 	subSvc.StartScheduler(watchCtx)
 

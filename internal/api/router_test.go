@@ -317,6 +317,29 @@ func TestPhase4MikanAndSubscribeAPI(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"intervalMinutes":120`) {
 		t.Fatalf("create rss task failed: %d %s", rec.Code, rec.Body.String())
 	}
+
+	// Dashboard visibility settings + multi-downloader + scheduler tasks
+	rec = doJSON(http.MethodGet, "/api/settings/dashboard", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"showResume":true`) {
+		t.Fatalf("get dashboard settings failed: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(http.MethodPut, "/api/settings/dashboard", `{"showTopStats":true,"showResume":false,"showLatest":true,"showDownloader":false}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update dashboard settings failed: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(http.MethodGet, "/api/settings/dashboard", "")
+	if !strings.Contains(rec.Body.String(), `"showResume":false`) || !strings.Contains(rec.Body.String(), `"showDownloader":false`) {
+		t.Fatalf("persisted dashboard settings mismatch: %s", rec.Body.String())
+	}
+
+	rec = doJSON(http.MethodPost, "/api/settings/downloaders/clients", `{"name":"主下载器","enable":true,"host":"http://127.0.0.1:8080","defaultTags":"nastool_R","monitor":true,"onlyNastool":true,"transferMode":"link"}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"nastool_R"`) {
+		t.Fatalf("save multi-downloader client failed: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(http.MethodGet, "/api/scheduler/tasks", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"downloader_monitor"`) {
+		t.Fatalf("expected downloader_monitor in scheduler tasks, got %d %s", rec.Code, rec.Body.String())
+	}
 }
 
 func mustJSONString(s string) string {

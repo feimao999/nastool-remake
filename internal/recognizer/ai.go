@@ -117,14 +117,15 @@ func NormalizeAIConfig(cfg AIConfig) AIConfig {
 func (c AIConfig) ToView() AIConfigView {
 	norm := NormalizeAIConfig(c)
 	return AIConfigView{
-		Enabled:       norm.Enabled,
-		Provider:      norm.Provider,
-		BaseURL:       norm.BaseURL,
-		HasAPIKey:     norm.APIKey != "",
-		Model:         norm.Model,
-		WebSearch:     norm.WebSearch,
-		TavilyEnabled: norm.TavilyEnabled,
-		HasTavilyKey:  norm.TavilyAPIKey != "",
+		Enabled:            norm.Enabled,
+		Provider:           norm.Provider,
+		BaseURL:            norm.BaseURL,
+		HasAPIKey:          norm.APIKey != "",
+		Model:              norm.Model,
+		WebSearch:          norm.WebSearch,
+		TavilyEnabled:      norm.TavilyEnabled,
+		HasTavilyKey:       norm.TavilyAPIKey != "",
+		SmartEpisodeOffset: norm.SmartEpisodeOffset,
 	}
 }
 
@@ -442,6 +443,91 @@ func (a *AIClient) GenerateFolderSummary(ctx context.Context, cfg AIConfig, prox
 		return "", err
 	}
 	return strings.TrimSpace(thinkTagRe.ReplaceAllString(res, "")), nil
+}
+
+// ResolveCourEpisodeOffset uses AI (and optional web search/Tavily) to locate the starting TMDB S01 episode
+// for a fansub-split multi-cour release (subSeason >= 2), returning the positive offset (startEpisode - 1).
+func (a *AIClient) ResolveCourEpisodeOffset(
+	ctx context.Context,
+	cfg AIConfig,
+	proxyURL, showTitle, originalTitle string,
+	subSeason int,
+	sampleFilename string,
+	s1Episodes []SeasonEpisodeInfo,
+) int {
+	if !cfg.isReady() || subSeason < 2 || len(s1Episodes) == 0 {
+		return 0
+	}
+	norm := NormalizeAIConfig(cfg)
+
+	type compactEp struct {
+		Ep      int    `json:"ep"`
+		AirDate string `json:"air_date,omitempty"`
+		Name    string `json:"name,omitempty"`
+	}
+	limit := len(s1Episodes)
+	if limit > 120 {
+		limit = 120
+	}
+	epList := make([]compactEp, 0, limit)
+	for i := 0; i < limit; i++ {
+		ep := s1Episodes[i]
+		if ep.EpisodeNumber <= 0 {
+			continue
+		}
+		epList = append(epList, compactEp{
+			Ep:      ep.EpisodeNumber,
+			AirDate: ep.AirDate,
+			Name:    truncateRunes(ep.Name, 36),
+		})
+	}
+	if len(epList) == 0 {
+		return 0
+	}
+
+	epJSON, _ := json.Marshal(epList)
+	systemPrompt := "You are an anime & TV episode-mapping assistant. " +
+		"TMDB merged multiple cours/parts into Season 1, whereas fansubs or users labeled this release as Season " + fmt.Sprintf("%d", subSeason) + ". " +
+		"Using the TMDB Season 1 episode air dates (look for multi-month cour breaks) and optional web search results, find which TMDB Season 1 episode number corresponds to Season " + fmt.Sprintf("%d", subSeason) + " Episode 1.\n" +
+		"Return ONLY JSON: {\"start_episode\": int_or_null}"
+
+	userMsg := fmt.Sprintf("Show: %s (%s)\nFansub Season: %d\nSample: %s\nTMDB S01 Episodes:\n%s",
+		showTitle, originalTitle, subSeason, sampleFilename, string(epJSON))
+
+	useNative := norm.WebSearch && norm.Provider != "local"
+	var raw string
+	var err error
+	if useNative && !a.isSearchCooledDown(norm) {
+		raw, err = a.complete(ctx, norm, proxyURL, systemPrompt, userMsg, true, true, 0)
+		if err != nil {
+			a.markSearchCooldown(norm)
+			raw = ""
+		}
+	}
+	if raw == "" {
+		if norm.TavilyEnabled && norm.TavilyAPIKey != "" {
+			q := strings.TrimSpace(showTitle + " season " + fmt.Sprintf("%d", subSeason) + " episodes")
+			if ctxText := a.searchTavilyContext(ctx, norm.TavilyAPIKey, proxyURL, q); ctxText != "" {
+				userMsg += "\n\nWeb search context:\n" + ctxText
+			}
+		}
+		raw, err = a.complete(ctx, norm, proxyURL, systemPrompt, userMsg, true, false, 0)
+		if err != nil {
+			return 0
+		}
+	}
+
+	jsonStr, ok := extractJSON(raw)
+	if !ok {
+		return 0
+	}
+	var parsed struct {
+		StartEpisode *int `json:"start_episode"`
+	}
+	if err := json.Unmarshal([]byte(jsonStr), &parsed); err != nil || parsed.StartEpisode == nil || *parsed.StartEpisode <= 1 {
+		return 0
+	}
+	return *parsed.StartEpisode - 1
 }
 
 func (a *AIClient) complete(ctx context.Context, cfg AIConfig, proxyURL, systemPrompt, userMessage string, jsonMode, webSearch bool, temperature float64) (string, error) {

@@ -290,6 +290,12 @@ func (c *TMDBClient) GetDetail(ctx context.Context, apiKey, proxyURL string, mty
 				IMDBID string `json:"imdb_id"`
 				TVDBID int    `json:"tvdb_id"`
 			} `json:"external_ids"`
+			Seasons []struct {
+				SeasonNumber int    `json:"season_number"`
+				EpisodeCount int    `json:"episode_count"`
+				AirDate      string `json:"air_date"`
+				Name         string `json:"name"`
+			} `json:"seasons"`
 		}
 		if err := c.getJSON(ctx, proxyURL, fmt.Sprintf("/tv/%d", id), params, &r); err != nil {
 			return nil, err
@@ -314,6 +320,14 @@ func (c *TMDBClient) GetDetail(ctx context.Context, apiKey, proxyURL string, mty
 		for _, g := range r.Genres {
 			info.GenreIDs = append(info.GenreIDs, g.ID)
 			info.Genres = append(info.Genres, g.Name)
+		}
+		for _, ss := range r.Seasons {
+			info.Seasons = append(info.Seasons, SeasonSummary{
+				SeasonNumber: ss.SeasonNumber,
+				EpisodeCount: ss.EpisodeCount,
+				AirDate:      ss.AirDate,
+				Name:         ss.Name,
+			})
 		}
 	}
 

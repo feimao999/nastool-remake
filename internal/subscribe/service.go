@@ -152,7 +152,7 @@ func (s *Service) ListSubscriptions(ctx context.Context, mediaType string) ([]Me
 	query := `
 		SELECT id, media_type, name, year, tmdb_id, season, poster_url, overview, keyword,
 		       include_rule, exclude_rule, min_size_mb, max_size_mb, total_episodes,
-		       lack_episodes_json, downloaded_episodes_json, save_path, category, tags,
+		       lack_episodes_json, downloaded_episodes_json, save_path, category, tags, downloader_id,
 		       over_edition, interval_minutes, state, note, last_check_at, created_at, updated_at
 		FROM media_subscriptions`
 	var args []any
@@ -184,7 +184,7 @@ func (s *Service) GetSubscription(ctx context.Context, id int64) (MediaSubscript
 	row := s.db.SQL().QueryRowContext(ctx, `
 		SELECT id, media_type, name, year, tmdb_id, season, poster_url, overview, keyword,
 		       include_rule, exclude_rule, min_size_mb, max_size_mb, total_episodes,
-		       lack_episodes_json, downloaded_episodes_json, save_path, category, tags,
+		       lack_episodes_json, downloaded_episodes_json, save_path, category, tags, downloader_id,
 		       over_edition, interval_minutes, state, note, last_check_at, created_at, updated_at
 		FROM media_subscriptions WHERE id = ?`, id)
 	return scanMediaSub(row)
@@ -292,13 +292,13 @@ func (s *Service) CreateSubscription(ctx context.Context, input MediaSubscriptio
 		INSERT INTO media_subscriptions (
 			media_type, name, year, tmdb_id, season, poster_url, overview, keyword,
 			include_rule, exclude_rule, min_size_mb, max_size_mb, total_episodes,
-			lack_episodes_json, downloaded_episodes_json, save_path, category, tags,
+			lack_episodes_json, downloaded_episodes_json, save_path, category, tags, downloader_id,
 			over_edition, interval_minutes, state, note, last_check_at, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)`,
 		input.MediaType, input.Name, input.Year, input.TMDBID, input.Season, input.PosterURL, input.Overview,
 		strings.TrimSpace(input.Keyword), strings.TrimSpace(input.IncludeRule), strings.TrimSpace(input.ExcludeRule),
 		input.MinSizeMB, input.MaxSizeMB, input.TotalEpisodes, string(lackJSON), string(dlJSON),
-		strings.TrimSpace(input.SavePath), strings.TrimSpace(input.Category), strings.TrimSpace(input.Tags),
+		strings.TrimSpace(input.SavePath), strings.TrimSpace(input.Category), strings.TrimSpace(input.Tags), strings.TrimSpace(input.DownloaderID),
 		boolToInt(input.OverEdition), input.IntervalMinutes, input.State, strings.TrimSpace(input.Note), input.CreatedAt, input.UpdatedAt,
 	)
 	if err != nil {
@@ -334,6 +334,7 @@ func (s *Service) UpdateSubscription(ctx context.Context, id int64, patch MediaS
 	cur.SavePath = strings.TrimSpace(patch.SavePath)
 	cur.Category = strings.TrimSpace(patch.Category)
 	cur.Tags = strings.TrimSpace(patch.Tags)
+	cur.DownloaderID = strings.TrimSpace(patch.DownloaderID)
 	cur.OverEdition = patch.OverEdition
 	if patch.IntervalMinutes > 0 {
 		cur.IntervalMinutes = patch.IntervalMinutes
@@ -575,7 +576,7 @@ func (s *Service) GetMissingReport(ctx context.Context, id int64) (MissingReport
 func (s *Service) ListRSSTasks(ctx context.Context) ([]RSSTask, error) {
 	rows, err := s.db.SQL().QueryContext(ctx, `
 		SELECT id, name, rss_url, format, mode, recognize_enabled, include_rule, exclude_rule,
-		       min_size_mb, max_size_mb, interval_minutes, save_path, category, tags,
+		       min_size_mb, max_size_mb, interval_minutes, save_path, category, tags, downloader_id,
 		       use_proxy, enabled, last_run_at, last_status, created_at, updated_at
 		FROM rss_tasks ORDER BY id DESC`)
 	if err != nil {
@@ -597,7 +598,7 @@ func (s *Service) ListRSSTasks(ctx context.Context) ([]RSSTask, error) {
 func (s *Service) GetRSSTask(ctx context.Context, id int64) (RSSTask, error) {
 	row := s.db.SQL().QueryRowContext(ctx, `
 		SELECT id, name, rss_url, format, mode, recognize_enabled, include_rule, exclude_rule,
-		       min_size_mb, max_size_mb, interval_minutes, save_path, category, tags,
+		       min_size_mb, max_size_mb, interval_minutes, save_path, category, tags, downloader_id,
 		       use_proxy, enabled, last_run_at, last_status, created_at, updated_at
 		FROM rss_tasks WHERE id = ?`, id)
 	return scanRSSTask(row)
@@ -625,13 +626,13 @@ func (s *Service) SaveRSSTask(ctx context.Context, input RSSTask) (RSSTask, erro
 		_, err := s.db.SQL().ExecContext(ctx, `
 			UPDATE rss_tasks SET
 				name=?, rss_url=?, format=?, mode=?, recognize_enabled=?, include_rule=?, exclude_rule=?,
-				min_size_mb=?, max_size_mb=?, interval_minutes=?, save_path=?, category=?, tags=?,
+				min_size_mb=?, max_size_mb=?, interval_minutes=?, save_path=?, category=?, tags=?, downloader_id=?,
 				use_proxy=?, enabled=?, updated_at=?
 			WHERE id = ?`,
 			input.Name, input.RSSURL, input.Format, input.Mode, boolToInt(input.RecognizeEnabled),
 			strings.TrimSpace(input.IncludeRule), strings.TrimSpace(input.ExcludeRule),
 			input.MinSizeMB, input.MaxSizeMB, input.IntervalMinutes,
-			strings.TrimSpace(input.SavePath), strings.TrimSpace(input.Category), strings.TrimSpace(input.Tags),
+			strings.TrimSpace(input.SavePath), strings.TrimSpace(input.Category), strings.TrimSpace(input.Tags), strings.TrimSpace(input.DownloaderID),
 			boolToInt(input.UseProxy), boolToInt(input.Enabled), now, input.ID,
 		)
 		if err != nil {
@@ -643,13 +644,13 @@ func (s *Service) SaveRSSTask(ctx context.Context, input RSSTask) (RSSTask, erro
 	res, err := s.db.SQL().ExecContext(ctx, `
 		INSERT INTO rss_tasks (
 			name, rss_url, format, mode, recognize_enabled, include_rule, exclude_rule,
-			min_size_mb, max_size_mb, interval_minutes, save_path, category, tags,
+			min_size_mb, max_size_mb, interval_minutes, save_path, category, tags, downloader_id,
 			use_proxy, enabled, last_run_at, last_status, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?)`,
 		input.Name, input.RSSURL, input.Format, input.Mode, boolToInt(input.RecognizeEnabled),
 		strings.TrimSpace(input.IncludeRule), strings.TrimSpace(input.ExcludeRule),
 		input.MinSizeMB, input.MaxSizeMB, input.IntervalMinutes,
-		strings.TrimSpace(input.SavePath), strings.TrimSpace(input.Category), strings.TrimSpace(input.Tags),
+		strings.TrimSpace(input.SavePath), strings.TrimSpace(input.Category), strings.TrimSpace(input.Tags), strings.TrimSpace(input.DownloaderID),
 		boolToInt(input.UseProxy), boolToInt(input.Enabled), now, now,
 	)
 	if err != nil {
@@ -799,11 +800,16 @@ func (s *Service) RunRSSTask(ctx context.Context, id int64) (pushed int, err err
 			}
 		}
 
+		dlID := task.DownloaderID
+		if matchedSub != nil && strings.TrimSpace(matchedSub.DownloaderID) != "" {
+			dlID = matchedSub.DownloaderID
+		}
 		if dlErr := s.downloader.AddWithDefaults(ctx, downloader.AddTorrentRequest{
-			URLs:     it.Enclosure,
-			SavePath: savePath,
-			Category: category,
-			Tags:     tags,
+			DownloaderID: dlID,
+			URLs:         it.Enclosure,
+			SavePath:     savePath,
+			Category:     category,
+			Tags:         tags,
 		}); dlErr != nil {
 			s.updateTaskStatus(ctx, task.ID, fmt.Sprintf("推送部分失败：%v", dlErr))
 			var cdErr *downloader.CooldownError
@@ -1053,12 +1059,12 @@ func (s *Service) saveMediaSub(ctx context.Context, sub MediaSubscription) error
 		UPDATE media_subscriptions SET
 			name=?, year=?, tmdb_id=?, season=?, poster_url=?, overview=?, keyword=?,
 			include_rule=?, exclude_rule=?, min_size_mb=?, max_size_mb=?, total_episodes=?,
-			lack_episodes_json=?, downloaded_episodes_json=?, save_path=?, category=?, tags=?,
+			lack_episodes_json=?, downloaded_episodes_json=?, save_path=?, category=?, tags=?, downloader_id=?,
 			over_edition=?, interval_minutes=?, state=?, note=?, last_check_at=?, updated_at=?
 		WHERE id = ?`,
 		sub.Name, sub.Year, sub.TMDBID, sub.Season, sub.PosterURL, sub.Overview, sub.Keyword,
 		sub.IncludeRule, sub.ExcludeRule, sub.MinSizeMB, sub.MaxSizeMB, sub.TotalEpisodes,
-		string(lackJSON), string(dlJSON), sub.SavePath, sub.Category, sub.Tags,
+		string(lackJSON), string(dlJSON), sub.SavePath, sub.Category, sub.Tags, strings.TrimSpace(sub.DownloaderID),
 		boolToInt(sub.OverEdition), sub.IntervalMinutes, sub.State, sub.Note, sub.LastCheckAt, sub.UpdatedAt, sub.ID,
 	)
 	return err
@@ -1096,7 +1102,7 @@ func scanMediaSub(r rowScanner) (MediaSubscription, error) {
 		&sub.ID, &sub.MediaType, &sub.Name, &sub.Year, &sub.TMDBID, &sub.Season,
 		&sub.PosterURL, &sub.Overview, &sub.Keyword, &sub.IncludeRule, &sub.ExcludeRule,
 		&sub.MinSizeMB, &sub.MaxSizeMB, &sub.TotalEpisodes, &lackJSON, &dlJSON,
-		&sub.SavePath, &sub.Category, &sub.Tags, &over, &sub.IntervalMinutes, &sub.State, &sub.Note,
+		&sub.SavePath, &sub.Category, &sub.Tags, &sub.DownloaderID, &over, &sub.IntervalMinutes, &sub.State, &sub.Note,
 		&sub.LastCheckAt, &sub.CreatedAt, &sub.UpdatedAt,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -1121,7 +1127,7 @@ func scanRSSTask(r rowScanner) (RSSTask, error) {
 	var rec, proxy, enabled int
 	if err := r.Scan(
 		&t.ID, &t.Name, &t.RSSURL, &t.Format, &t.Mode, &rec, &t.IncludeRule, &t.ExcludeRule,
-		&t.MinSizeMB, &t.MaxSizeMB, &t.IntervalMinutes, &t.SavePath, &t.Category, &t.Tags,
+		&t.MinSizeMB, &t.MaxSizeMB, &t.IntervalMinutes, &t.SavePath, &t.Category, &t.Tags, &t.DownloaderID,
 		&proxy, &enabled, &t.LastRunAt, &t.LastStatus, &t.CreatedAt, &t.UpdatedAt,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {

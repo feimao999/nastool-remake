@@ -21,6 +21,7 @@ type MediaSubscription struct {
 	SavePath           string `json:"savePath"`
 	Category           string `json:"category"`
 	Tags               string `json:"tags"`
+	DownloaderID       string `json:"downloaderId"`
 	OverEdition        bool   `json:"overEdition"`
 	IntervalMinutes    int    `json:"intervalMinutes"`
 	State              string `json:"state"` // "active" | "paused" | "completed"
@@ -92,6 +93,7 @@ type RSSTask struct {
 	SavePath         string `json:"savePath"`
 	Category         string `json:"category"`
 	Tags             string `json:"tags"`
+	DownloaderID     string `json:"downloaderId"`
 	UseProxy         bool   `json:"useProxy"`
 	Enabled          bool   `json:"enabled"`
 	LastRunAt        string `json:"lastRunAt"`

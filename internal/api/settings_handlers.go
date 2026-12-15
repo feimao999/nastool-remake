@@ -9,7 +9,58 @@ import (
 	"github.com/feimao999/nastool-remake/internal/auth"
 )
 
-const configKeySystemBasic = "system.basic"
+const (
+	configKeySystemBasic      = "system.basic"
+	configKeyDashboardDisplay = "dashboard.display"
+)
+
+// DashboardDisplaySettings controls which cards render on the home dashboard.
+type DashboardDisplaySettings struct {
+	ShowTopStats   bool `json:"showTopStats"`
+	ShowResume     bool `json:"showResume"`
+	ShowLatest     bool `json:"showLatest"`
+	ShowDownloader bool `json:"showDownloader"`
+}
+
+func (s *Server) loadDashboardDisplay(ctx context.Context) (DashboardDisplaySettings, error) {
+	cfg := DashboardDisplaySettings{
+		ShowTopStats:   true,
+		ShowResume:     true,
+		ShowLatest:     true,
+		ShowDownloader: true,
+	}
+	if s.db == nil {
+		return cfg, nil
+	}
+	_, err := s.db.GetConfig(ctx, configKeyDashboardDisplay, &cfg)
+	return cfg, err
+}
+
+func (s *Server) handleGetDashboardDisplay(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	cfg, err := s.loadDashboardDisplay(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "db_error", "读取首页显示设置失败")
+		return
+	}
+	writeJSON(w, http.StatusOK, cfg)
+}
+
+func (s *Server) handleUpdateDashboardDisplay(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	var body DashboardDisplaySettings
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "请求格式无效")
+		return
+	}
+	if err := s.db.SetConfig(r.Context(), configKeyDashboardDisplay, body); err != nil {
+		writeError(w, http.StatusInternalServerError, "save_failed", "保存首页显示设置失败")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"message":  "首页显示设置已保存",
+		"settings": body,
+	})
+}
 
 // SystemBasicSettings stores basic application preferences.
 type SystemBasicSettings struct {

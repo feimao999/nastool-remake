@@ -190,6 +190,16 @@ func (s *Service) TransferPath(ctx context.Context, req TransferRequest) (BatchT
 	}
 
 	report.TotalFiles = len(videoFiles)
+	if renameEnabled && len(videoFiles) > 1 && req.BatchStats == nil {
+		if aiCfg, err := s.rec.GetAIConfig(ctx); err == nil && aiCfg.SmartEpisodeOffset {
+			words, _ := s.rec.ListCustomWords(ctx)
+			parsedItems := make([]recognizer.ParsedMeta, 0, len(videoFiles))
+			for _, vf := range videoFiles {
+				parsedItems = append(parsedItems, recognizer.ParseFilename(vf, words))
+			}
+			req.BatchStats = recognizer.BuildBatchSeasonStats(parsedItems)
+		}
+	}
 	var transferredSummaryLines []string
 	var primaryRoot string
 	var showTitle string
@@ -307,7 +317,7 @@ func (s *Service) transferSingleFile(ctx context.Context, settings Settings, fil
 	}
 
 	// Recognize file
-	rec := s.rec.Recognize(ctx, filePath, req.TMDBID, req.MediaType)
+	rec := s.rec.RecognizeWithBatch(ctx, filePath, req.TMDBID, req.MediaType, req.BatchStats)
 	if req.SeasonOverride != nil {
 		rec.Parsed.Season = req.SeasonOverride
 		if rec.TMDB != nil {

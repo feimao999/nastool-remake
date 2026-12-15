@@ -128,9 +128,10 @@ type TMDBInfo struct {
 	OriginCountry       []string  `json:"originCountry"`
 	ProductionCountries []string  `json:"productionCountries"`
 	Status              string    `json:"status"`
-	IMDBID              string    `json:"imdbId,omitempty"`
-	TVDBID              int       `json:"tvdbId,omitempty"`
-	SeasonNumber        int       `json:"seasonNumber"`
+	IMDBID              string          `json:"imdbId,omitempty"`
+	TVDBID              int             `json:"tvdbId,omitempty"`
+	Seasons             []SeasonSummary `json:"seasons,omitempty"`
+	SeasonNumber        int             `json:"seasonNumber"`
 	SeasonName          string    `json:"seasonName,omitempty"`
 	SeasonOverview      string    `json:"seasonOverview,omitempty"`
 	SeasonAirDate       string    `json:"seasonAirDate,omitempty"`
@@ -140,6 +141,14 @@ type TMDBInfo struct {
 	EpisodeAirDate      string    `json:"episodeAirDate,omitempty"`
 	EpisodeRating       float64   `json:"episodeRating,omitempty"`
 	EpisodeStillPath    string    `json:"episodeStillPath,omitempty"`
+}
+
+// SeasonSummary describes top-level TMDB season metadata returned on TV detail calls.
+type SeasonSummary struct {
+	SeasonNumber int    `json:"seasonNumber"`
+	EpisodeCount int    `json:"episodeCount"`
+	AirDate      string `json:"airDate,omitempty"`
+	Name         string `json:"name,omitempty"`
 }
 
 // SeasonEpisodeInfo describes a single TMDB episode inside a season.
@@ -185,28 +194,30 @@ func (t TMDBInfo) EffectiveMediaType(parsed ParsedMeta) MediaType {
 	return MediaTypeTV
 }
 
-// AIConfig configures AI-assisted recognition and folder summary generation.
+// AIConfig configures AI-assisted recognition, smart season/episode offset, and folder summary generation.
 type AIConfig struct {
-	Enabled       bool   `json:"enabled"`
-	Provider      string `json:"provider"` // openai | claude | gemini | local
-	BaseURL       string `json:"baseUrl"`
-	APIKey        string `json:"apiKey,omitempty"`
-	Model         string `json:"model"`
-	WebSearch     bool   `json:"webSearch"`
-	TavilyEnabled bool   `json:"tavilyEnabled"`
-	TavilyAPIKey  string `json:"tavilyApiKey,omitempty"`
+	Enabled            bool   `json:"enabled"`
+	Provider           string `json:"provider"` // openai | claude | gemini | local
+	BaseURL            string `json:"baseUrl"`
+	APIKey             string `json:"apiKey,omitempty"`
+	Model              string `json:"model"`
+	WebSearch          bool   `json:"webSearch"`
+	TavilyEnabled      bool   `json:"tavilyEnabled"`
+	TavilyAPIKey       string `json:"tavilyApiKey,omitempty"`
+	SmartEpisodeOffset bool   `json:"smartEpisodeOffset"`
 }
 
 // AIConfigView is safe for returning to the UI without exposing secrets.
 type AIConfigView struct {
-	Enabled       bool   `json:"enabled"`
-	Provider      string `json:"provider"`
-	BaseURL       string `json:"baseUrl"`
-	HasAPIKey     bool   `json:"hasApiKey"`
-	Model         string `json:"model"`
-	WebSearch     bool   `json:"webSearch"`
-	TavilyEnabled bool   `json:"tavilyEnabled"`
-	HasTavilyKey  bool   `json:"hasTavilyKey"`
+	Enabled            bool   `json:"enabled"`
+	Provider           string `json:"provider"`
+	BaseURL            string `json:"baseUrl"`
+	HasAPIKey          bool   `json:"hasApiKey"`
+	Model              string `json:"model"`
+	WebSearch          bool   `json:"webSearch"`
+	TavilyEnabled      bool   `json:"tavilyEnabled"`
+	HasTavilyKey       bool   `json:"hasTavilyKey"`
+	SmartEpisodeOffset bool   `json:"smartEpisodeOffset"`
 }
 
 // CategoryRule defines ordered secondary directory classification rules.

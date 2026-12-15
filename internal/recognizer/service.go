@@ -247,6 +247,11 @@ func (s *Service) SearchTMDB(ctx context.Context, query string, mtype MediaType,
 // Recognize identifies a filename/path using custom words, regex parser, TMDB API, and AI fallback.
 // If hintTMDBID > 0, it loads that TMDB item directly (manual identification).
 func (s *Service) Recognize(ctx context.Context, input string, hintTMDBID int, hintType MediaType) RecognizeResult {
+	return s.RecognizeWithBatch(ctx, input, hintTMDBID, hintType, nil)
+}
+
+// RecognizeWithBatch performs filename recognition with optional multi-file batch season statistics for smart offset alignment.
+func (s *Service) RecognizeWithBatch(ctx context.Context, input string, hintTMDBID int, hintType MediaType, batch *BatchSeasonStats) RecognizeResult {
 	words, _ := s.ListCustomWords(ctx)
 	parsed := ParseFilename(input, words)
 	if hintType == MediaTypeMovie || hintType == MediaTypeTV || hintType == MediaTypeAnime {
@@ -257,6 +262,7 @@ func (s *Service) Recognize(ctx context.Context, input string, hintTMDBID int, h
 	}
 
 	tmdbKey, proxy := s.LoadTMDBAndProxy(ctx)
+	aiCfg, _ := s.GetAIConfig(ctx)
 	cats, _ := s.GetCategoryConfig(ctx)
 
 	res := RecognizeResult{
@@ -280,15 +286,7 @@ func (s *Service) Recognize(ctx context.Context, input string, hintTMDBID int, h
 			res.Warnings = append(res.Warnings, "TMDB 详情拉取失败: "+err.Error())
 			return res
 		}
-		s.enrichTVDetails(ctx, tmdbKey, proxy, info, parsed)
-		effType := info.EffectiveMediaType(parsed)
-		res.Matched = true
-		res.Method = "manual"
-		res.TMDB = info
-		res.MediaType = effType
-		res.Category = cats.Classify(info, effType)
-		res.Confidence = 1.0
-		return res
+		return s.buildMatchedResult(ctx, tmdbKey, proxy, aiCfg, cats, info, parsed, batch, input, "manual", 1.0)
 	}
 
 	if tmdbKey == "" {
@@ -334,15 +332,7 @@ func (s *Service) Recognize(ctx context.Context, input string, hintTMDBID int, h
 		if best, conf := pickExactCandidate(ctx, s.tmdb, tmdbKey, proxy, parsed, q, cands); best != nil {
 			info, err := s.tmdb.GetDetail(ctx, tmdbKey, proxy, best.Type, best.ID)
 			if err == nil {
-				s.enrichTVDetails(ctx, tmdbKey, proxy, info, parsed)
-				effType := info.EffectiveMediaType(parsed)
-				res.Matched = true
-				res.Method = "tmdb"
-				res.TMDB = info
-				res.MediaType = effType
-				res.Category = cats.Classify(info, effType)
-				res.Confidence = conf
-				return res
+				return s.buildMatchedResult(ctx, tmdbKey, proxy, aiCfg, cats, info, parsed, batch, input, "tmdb", conf)
 			}
 		}
 	}
@@ -353,22 +343,13 @@ func (s *Service) Recognize(ctx context.Context, input string, hintTMDBID int, h
 			addCands(multi)
 			if best, conf := pickExactCandidate(ctx, s.tmdb, tmdbKey, proxy, parsed, parsed.SearchQueries[0], multi); best != nil {
 				if info, err := s.tmdb.GetDetail(ctx, tmdbKey, proxy, best.Type, best.ID); err == nil {
-					s.enrichTVDetails(ctx, tmdbKey, proxy, info, parsed)
-					effType := info.EffectiveMediaType(parsed)
-					res.Matched = true
-					res.Method = "tmdb"
-					res.TMDB = info
-					res.MediaType = effType
-					res.Category = cats.Classify(info, effType)
-					res.Confidence = conf
-					return res
+					return s.buildMatchedResult(ctx, tmdbKey, proxy, aiCfg, cats, info, parsed, batch, input, "tmdb", conf)
 				}
 			}
 		}
 	}
 
 	// Stage 2: Two-phase AI fallback (extract clean queries -> multi TMDB search -> AI pick).
-	aiCfg, _ := s.GetAIConfig(ctx)
 	if aiCfg.isReady() {
 		extracted, err := s.ai.ExtractMediaName(ctx, aiCfg, proxy, input)
 		if err != nil {
@@ -414,15 +395,7 @@ func (s *Service) Recognize(ctx context.Context, input string, hintTMDBID int, h
 				for _, aq := range aiQueries {
 					if best, conf := pickExactCandidate(ctx, s.tmdb, tmdbKey, proxy, parsed, aq, collectedCandidates); best != nil {
 						if info, err := s.tmdb.GetDetail(ctx, tmdbKey, proxy, best.Type, best.ID); err == nil {
-							s.enrichTVDetails(ctx, tmdbKey, proxy, info, parsed)
-							effType := info.EffectiveMediaType(parsed)
-							res.Matched = true
-							res.Method = "ai+tmdb"
-							res.TMDB = info
-							res.MediaType = effType
-							res.Category = cats.Classify(info, effType)
-							res.Confidence = conf
-							return res
+							return s.buildMatchedResult(ctx, tmdbKey, proxy, aiCfg, cats, info, parsed, batch, input, "ai+tmdb", conf)
 						}
 					}
 				}
@@ -440,15 +413,7 @@ func (s *Service) Recognize(ctx context.Context, input string, hintTMDBID int, h
 						mtype = MediaTypeMovie
 					}
 					if info, err := s.tmdb.GetDetail(ctx, tmdbKey, proxy, mtype, *sel.TMDBID); err == nil {
-						s.enrichTVDetails(ctx, tmdbKey, proxy, info, parsed)
-						effType := info.EffectiveMediaType(parsed)
-						res.Matched = true
-						res.Method = "ai+tmdb"
-						res.TMDB = info
-						res.MediaType = effType
-						res.Category = cats.Classify(info, effType)
-						res.Confidence = 0.85
-						return res
+						return s.buildMatchedResult(ctx, tmdbKey, proxy, aiCfg, cats, info, parsed, batch, input, "ai+tmdb", 0.85)
 					}
 				}
 			}
@@ -460,21 +425,54 @@ func (s *Service) Recognize(ctx context.Context, input string, hintTMDBID int, h
 		c := collectedCandidates[0]
 		if parsed.Year == "" || c.Year == "" || parsed.Year == c.Year {
 			if info, err := s.tmdb.GetDetail(ctx, tmdbKey, proxy, c.Type, c.ID); err == nil {
-				s.enrichTVDetails(ctx, tmdbKey, proxy, info, parsed)
-				effType := info.EffectiveMediaType(parsed)
-				res.Matched = true
-				res.Method = "tmdb"
-				res.TMDB = info
-				res.MediaType = effType
-				res.Category = cats.Classify(info, effType)
-				res.Confidence = 0.72
-				return res
+				return s.buildMatchedResult(ctx, tmdbKey, proxy, aiCfg, cats, info, parsed, batch, input, "tmdb", 0.72)
 			}
 		}
 	}
 
 	res.Warnings = append(res.Warnings, "未在 TMDB 中找到高置信度匹配，请手动指定 TMDB ID")
 	return res
+}
+
+func (s *Service) buildMatchedResult(
+	ctx context.Context,
+	tmdbKey, proxy string,
+	aiCfg AIConfig,
+	cats CategoryConfig,
+	info *TMDBInfo,
+	parsed ParsedMeta,
+	batch *BatchSeasonStats,
+	sampleInput, method string,
+	conf float64,
+) RecognizeResult {
+	if info != nil && info.Type != MediaTypeMovie && !parsed.IsSpecial && len(parsed.Episodes) > 0 && aiCfg.SmartEpisodeOffset {
+		bEp := parsed.Episodes[0]
+		eEp := 0
+		if len(parsed.Episodes) > 1 {
+			eEp = parsed.Episodes[len(parsed.Episodes)-1]
+		}
+		newS, newB, newE := s.MapEpisodeWithTMDBSeasons(ctx, info, parsed.SeasonNumber(), bEp, eEp, batch, sampleInput)
+		if newS != parsed.SeasonNumber() || newB != bEp || newE != eEp {
+			sVal := newS
+			parsed.Season = &sVal
+			if newE > newB {
+				parsed.Episodes = []int{newB, newE}
+			} else if newB > 0 {
+				parsed.Episodes = []int{newB}
+			}
+		}
+	}
+	s.enrichTVDetails(ctx, tmdbKey, proxy, info, parsed)
+	effType := info.EffectiveMediaType(parsed)
+	return RecognizeResult{
+		Matched:    true,
+		Method:     method,
+		MediaType:  effType,
+		Category:   cats.Classify(info, effType),
+		Parsed:     parsed,
+		TMDB:       info,
+		Confidence: conf,
+	}
 }
 
 func (s *Service) enrichTVDetails(ctx context.Context, tmdbKey, proxy string, info *TMDBInfo, parsed ParsedMeta) {

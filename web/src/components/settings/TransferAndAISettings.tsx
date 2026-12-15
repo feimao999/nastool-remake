@@ -340,6 +340,7 @@ export function AISettingsPanel() {
   const [webSearch, setWebSearch] = useState(false)
   const [tavilyEnabled, setTavilyEnabled] = useState(false)
   const [tavilyApiKey, setTavilyApiKey] = useState('')
+  const [smartEpisodeOffset, setSmartEpisodeOffset] = useState(false)
   const [collectionGuideTxt, setCollectionGuideTxt] = useState(true)
   const [availableModels, setAvailableModels] = useState<string[]>([])
   const [manualModelInput, setManualModelInput] = useState(false)
@@ -356,6 +357,7 @@ export function AISettingsPanel() {
     setModel(c.model)
     setWebSearch(c.webSearch)
     setTavilyEnabled(c.tavilyEnabled)
+    setSmartEpisodeOffset(Boolean(c.smartEpisodeOffset))
     setApiKey(c.hasApiKey ? SECRET_UNCHANGED : '')
     setTavilyApiKey(c.hasTavilyKey ? SECRET_UNCHANGED : '')
     hydratedRef.current = true
@@ -384,6 +386,7 @@ export function AISettingsPanel() {
     webSearch,
     tavilyEnabled,
     tavilyApiKey,
+    smartEpisodeOffset,
   })
 
   const fetchModelsMutation = useMutation({
@@ -583,6 +586,19 @@ export function AISettingsPanel() {
                 checked={collectionGuideTxt}
                 onCheckedChange={setCollectionGuideTxt}
                 label="生成合集说明"
+              />
+            </div>
+            <div className="flex items-center justify-between rounded-xl border border-[var(--color-border)] px-3.5 py-2.5">
+              <div>
+                <p className="text-sm font-medium">启用智能季集偏移换算</p>
+                <p className="text-xs text-[var(--color-muted)]">
+                  遇到字幕组总集数连号或 TMDB 合并单季的分割放送番时，自动结合 TMDB 季集表、75 天断档期与 AI 换算并缓存 90 天（Mikan 可单番禁用）
+                </p>
+              </div>
+              <Switch
+                checked={smartEpisodeOffset}
+                onCheckedChange={setSmartEpisodeOffset}
+                label="启用智能季集偏移换算"
               />
             </div>
             <div className="flex items-center justify-between rounded-xl border border-[var(--color-border)] px-3.5 py-2.5">

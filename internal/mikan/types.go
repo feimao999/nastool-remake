@@ -64,6 +64,7 @@ type Subscription struct {
 	SavePath            string         `json:"savePath"`
 	Category            string         `json:"category"`
 	Tags                string         `json:"tags"`
+	DownloaderID        string         `json:"downloaderId"`
 	DownloadedEnclosures []string      `json:"downloadedEnclosures"`
 	DownloadedEpisodes  []string       `json:"downloadedEpisodes"`
 	EpisodeVersions     map[string]int `json:"episodeVersions"`

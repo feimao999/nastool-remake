@@ -21,6 +21,7 @@ import {
 } from 'lucide-react'
 import {
   MediaSubscription,
+  MultiDownloadersResponse,
   RSSHistoryItem,
   RSSPreviewItem,
   RSSTask,
@@ -62,6 +63,7 @@ export function SubscribePage() {
     minSizeMb: 0,
     maxSizeMb: 0,
     savePath: '',
+    downloaderId: '',
     overEdition: false,
     intervalMinutes: 120,
     note: '',
@@ -98,6 +100,11 @@ export function SubscribePage() {
     queryKey: ['subscribe-items'],
     queryFn: () => apiRequest<{ items: MediaSubscription[] }>('/api/subscribe/items'),
   })
+  const dlSettingsQuery = useQuery({
+    queryKey: ['settings-downloaders'],
+    queryFn: () => apiRequest<MultiDownloadersResponse>('/api/settings/downloaders'),
+  })
+  const dlClients = dlSettingsQuery.data?.clients || []
 
   const tasksQuery = useQuery({
     queryKey: ['rss-tasks'],
@@ -265,6 +272,7 @@ export function SubscribePage() {
       minSizeMb: 0,
       maxSizeMb: 0,
       savePath: '',
+      downloaderId: '',
       overEdition: false,
       intervalMinutes: 120,
       note: '',
@@ -288,6 +296,7 @@ export function SubscribePage() {
       minSizeMb: item.minSizeMb,
       maxSizeMb: item.maxSizeMb,
       savePath: item.savePath,
+      downloaderId: item.downloaderId || '',
       overEdition: item.overEdition,
       intervalMinutes: item.intervalMinutes || 120,
       note: item.note,
@@ -842,7 +851,22 @@ export function SubscribePage() {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <label className="mb-1 block text-xs text-[var(--color-muted)]">推送下载器</label>
+              <select
+                value={subForm.downloaderId}
+                onChange={(e) => setSubForm({ ...subForm, downloaderId: e.target.value })}
+                className="h-9 w-full rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)] px-2.5 text-sm"
+              >
+                <option value="">跟随系统默认下载器</option>
+                {dlClients.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
             <div>
               <label className="mb-1 block text-xs text-[var(--color-muted)]">指定保存目录</label>
               <Input
@@ -868,7 +892,7 @@ export function SubscribePage() {
                   checked={subForm.overEdition}
                   onCheckedChange={(v) => setSubForm({ ...subForm, overEdition: v })}
                 />
-                洗版模式（媒体库已存在也继续订阅）
+                洗版模式
               </label>
             </div>
           </div>
@@ -1045,6 +1069,32 @@ export function SubscribePage() {
               <Input
                 value={rssForm.excludeRule ?? ''}
                 onChange={(e) => setRssForm({ ...rssForm, excludeRule: e.target.value })}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs text-[var(--color-muted)]">推送下载器</label>
+              <select
+                value={rssForm.downloaderId ?? ''}
+                onChange={(e) => setRssForm({ ...rssForm, downloaderId: e.target.value })}
+                className="h-9 w-full rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)] px-2.5 text-sm"
+              >
+                <option value="">跟随系统默认下载器</option>
+                {dlClients.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-[var(--color-muted)]">指定保存目录（可选）</label>
+              <Input
+                value={rssForm.savePath ?? ''}
+                onChange={(e) => setRssForm({ ...rssForm, savePath: e.target.value })}
+                placeholder="留空用下载器默认路径"
               />
             </div>
           </div>

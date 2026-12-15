@@ -318,6 +318,15 @@ CREATE INDEX IF NOT EXISTS idx_notification_logs_created ON notification_logs(cr
 ALTER TABLE media_subscriptions ADD COLUMN interval_minutes INTEGER NOT NULL DEFAULT 120;
 `,
 	},
+	{
+		version: 6,
+		name:    "subscription_downloader_id",
+		upSQL: `
+ALTER TABLE mikan_subscriptions ADD COLUMN downloader_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE media_subscriptions ADD COLUMN downloader_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE rss_tasks ADD COLUMN downloader_id TEXT NOT NULL DEFAULT '';
+`,
+	},
 }
 
 func openSQLite(dbPath string) (*sql.DB, error) {

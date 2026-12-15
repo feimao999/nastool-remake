@@ -121,7 +121,23 @@ export interface MediaDashboardData {
   latest: MediaCard[]
 }
 
+export interface DashboardDisplaySettings {
+  showTopStats: boolean
+  showResume: boolean
+  showLatest: boolean
+  showDownloader: boolean
+}
+
+export interface DownloadDirRule {
+  mediaType: '' | 'movie' | 'tv' | 'anime'
+  category: string
+  savePath: string
+  containerPath: string
+}
+
 export interface DownloaderConfigView {
+  id: string
+  name: string
   type: 'qbittorrent'
   enable: boolean
   host: string
@@ -132,13 +148,42 @@ export interface DownloaderConfigView {
   defaultCategory: string
   defaultTags: string
   paused: boolean
+  monitor: boolean
+  transferMode: TransferMode
+  onlyNastool: boolean
+  isolationTag: string
+  matchPath: boolean
+  downloadDirs: DownloadDirRule[]
+}
+
+export interface MultiDownloadersResponse {
+  defaultId: string
+  monitorIntervalSeconds: number
+  speedPollSeconds: number
+  torrentPollSeconds: number
+  clients: DownloaderConfigView[]
 }
 
 export interface DownloaderSettingsResponse {
   config: DownloaderConfigView
 }
 
+export interface DownloaderSpeedStats {
+  id?: string
+  name?: string
+  configured: boolean
+  enabled: boolean
+  online: boolean
+  inCooldown: boolean
+  retryAfterSeconds: number
+  downloadSpeed: number
+  uploadSpeed: number
+  error?: string
+}
+
 export interface DownloaderStatus {
+  id?: string
+  name?: string
   configured: boolean
   enabled: boolean
   online: boolean
@@ -268,6 +313,7 @@ export interface AIConfigView {
   webSearch: boolean
   tavilyEnabled: boolean
   hasTavilyKey: boolean
+  smartEpisodeOffset: boolean
 }
 
 export interface TransferSettings {
@@ -411,6 +457,7 @@ export interface MikanSubscription {
   savePath: string
   category: string
   tags: string
+  downloaderId?: string
   downloadedEnclosures: string[]
   downloadedEpisodes: string[]
   episodeVersions: Record<string, number>
@@ -509,6 +556,7 @@ export interface MediaSubscription {
   savePath: string
   category: string
   tags: string
+  downloaderId?: string
   overEdition: boolean
   intervalMinutes: number
   state: 'active' | 'paused' | 'completed'
@@ -573,6 +621,7 @@ export interface RSSTask {
   savePath: string
   category: string
   tags: string
+  downloaderId?: string
   useProxy: boolean
   enabled: boolean
   lastRunAt: string

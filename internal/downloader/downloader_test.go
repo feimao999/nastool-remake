@@ -191,3 +191,175 @@ func TestReconnectCooldownAndManualOverride(t *testing.T) {
 		t.Fatalf("expected login attempt after Reconnect")
 	}
 }
+
+func TestLightSpeedStatsAndIsolationAndMonitor(t *testing.T) {
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	var infoHits atomic.Int32
+	var maindataHits atomic.Int32
+	var transferInfoHits atomic.Int32
+	var lastTagQuery string
+	var addedTags string
+	var deletedHashes string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/auth/login":
+			http.SetCookie(w, &http.Cookie{Name: "SID", Value: "sid-1"})
+			_, _ = w.Write([]byte("Ok."))
+		case "/api/v2/app/version":
+			_, _ = w.Write([]byte("v5.0.0"))
+		case "/api/v2/transfer/info":
+			transferInfoHits.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"dl_info_speed": 2048000,
+				"up_info_speed": 512000,
+			})
+		case "/api/v2/sync/maindata":
+			maindataHits.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"server_state": map[string]any{"dl_info_speed": 2048000, "up_info_speed": 512000},
+			})
+		case "/api/v2/torrents/categories":
+			_, _ = w.Write([]byte(`{}`))
+		case "/api/v2/torrents/info":
+			infoHits.Add(1)
+			lastTagQuery = r.URL.Query().Get("tag")
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{
+					"hash":         "h1",
+					"name":         "Anime S01E01",
+					"size":         1000,
+					"progress":     1.0,
+					"state":        "uploading",
+					"tags":         "nastool_R",
+					"save_path":    "/downloads/anime",
+					"content_path": "/downloads/anime/Anime S01E01.mkv",
+				},
+				{
+					"hash":         "h2",
+					"name":         "Software ISO",
+					"size":         2000,
+					"progress":     1.0,
+					"state":        "uploading",
+					"tags":         "nastool_R",
+					"save_path":    "/downloads/software",
+					"content_path": "/downloads/software/ubuntu.iso",
+				},
+				{
+					"hash":         "h3",
+					"name":         "Already Organized",
+					"size":         1000,
+					"progress":     1.0,
+					"state":        "uploading",
+					"tags":         "nastool_R, 已整理",
+					"save_path":    "/downloads/anime",
+					"content_path": "/downloads/anime/Done.mkv",
+				},
+			})
+		case "/api/v2/torrents/addTags":
+			_ = r.ParseForm()
+			addedTags = r.FormValue("hashes") + ":" + r.FormValue("tags")
+			w.WriteHeader(http.StatusOK)
+		case "/api/v2/torrents/delete":
+			_ = r.ParseForm()
+			deletedHashes = r.FormValue("hashes") + ":" + r.FormValue("deleteFiles")
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	svc := NewService(database)
+	ctx := context.Background()
+	saved, err := svc.SaveClientConfig(ctx, Config{
+		Name:        "主力QB",
+		Enable:      true,
+		Host:        srv.URL,
+		Username:    "admin",
+		Password:    "pwd",
+		DefaultTags: "nastool_R",
+		Monitor:     true,
+		OnlyNastool: true,
+		MatchPath:   true,
+		DownloadDirs: []DownloadDirRule{
+			{MediaType: "anime", SavePath: "/downloads/anime", ContainerPath: "/mnt/anime"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SaveClientConfig: %v", err)
+	}
+
+	// 1. LightSpeedStats must ONLY call /api/v2/transfer/info
+	spd := svc.LightSpeedStats(ctx, saved.ID)
+	if !spd.Online || spd.DownloadSpeed != 2048000 || spd.UploadSpeed != 512000 {
+		t.Fatalf("unexpected speed stats: %+v", spd)
+	}
+	if transferInfoHits.Load() != 1 || infoHits.Load() != 0 || maindataHits.Load() != 0 {
+		t.Fatalf("expected only transfer/info hit; got transferInfo=%d torrentsInfo=%d maindata=%d",
+			transferInfoHits.Load(), infoHits.Load(), maindataHits.Load())
+	}
+
+	// 2. Overview honors OnlyNastool (tag=nastool_R) & MatchPath (drops /downloads/software)
+	ov := svc.OverviewForClient(ctx, saved.ID, "all", false)
+	if lastTagQuery != "nastool_R" {
+		t.Fatalf("expected qBittorrent query tag=nastool_R, got %q", lastTagQuery)
+	}
+	if len(ov.Torrents) != 2 {
+		t.Fatalf("expected 2 torrents matching /downloads/anime, got %d (%+v)", len(ov.Torrents), ov.Torrents)
+	}
+
+	// 3. RunMonitorTransfer skips h3 (已整理) and h2 (outside MatchPath), translates h1 -> /mnt/anime/..., adds 已整理 tag
+	var transferredSrc string
+	rep, err := svc.RunMonitorTransfer(ctx, saved.ID, func(_ context.Context, task MonitorTask) MonitorTransferOutcome {
+		transferredSrc = task.SourcePath
+		return MonitorTransferOutcome{Succeeded: true}
+	})
+	if err != nil {
+		t.Fatalf("RunMonitorTransfer: %v", err)
+	}
+	if rep.MatchedTasks != 1 || rep.Succeeded != 1 {
+		t.Fatalf("expected 1 matched & 1 succeeded, got %+v", rep)
+	}
+	if transferredSrc != "/mnt/anime/Anime S01E01.mkv" {
+		t.Fatalf("expected translated container path /mnt/anime/Anime S01E01.mkv, got %q", transferredSrc)
+	}
+	if addedTags != "h1:已整理" {
+		t.Fatalf("expected h1 tagged 已整理, got %q", addedTags)
+	}
+
+	// 4. Move mode deletes torrent + files
+	_, err = svc.SaveClientConfig(ctx, Config{
+		ID:           saved.ID,
+		Name:         "主力QB",
+		Enable:       true,
+		Host:         srv.URL,
+		Username:     "admin",
+		Password:     SecretUnchangedMarker,
+		DefaultTags:  "nastool_R",
+		Monitor:      true,
+		TransferMode: "move",
+		OnlyNastool:  true,
+		MatchPath:    true,
+		DownloadDirs: []DownloadDirRule{
+			{MediaType: "anime", SavePath: "/downloads/anime", ContainerPath: "/mnt/anime"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SaveClientConfig move mode: %v", err)
+	}
+	_, err = svc.RunMonitorTransfer(ctx, saved.ID, func(_ context.Context, task MonitorTask) MonitorTransferOutcome {
+		return MonitorTransferOutcome{Succeeded: true}
+	})
+	if err != nil {
+		t.Fatalf("RunMonitorTransfer move: %v", err)
+	}
+	if deletedHashes != "h1:true" {
+		t.Fatalf("expected deleteFiles=true for move mode, got %q", deletedHashes)
+	}
+}

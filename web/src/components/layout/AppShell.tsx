@@ -16,8 +16,9 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AuthStatusResponse,
-  DownloaderDashboardData,
+  DownloaderSpeedStats,
   MediaDashboardData,
+  MultiDownloadersResponse,
   apiRequest,
 } from '@/lib/api'
 import { formatSpeed } from '@/lib/format'
@@ -53,10 +54,18 @@ export function AppShell({ authStatus, siteTitle = 'Nastool Remake', children }:
     staleTime: 30_000,
   })
 
+  const dlSettingsQuery = useQuery({
+    queryKey: ['settings-downloaders'],
+    queryFn: () => apiRequest<MultiDownloadersResponse>('/api/settings/downloaders'),
+    staleTime: 60_000,
+  })
+  const speedPollSec = dlSettingsQuery.data?.speedPollSeconds ?? 10
+
   const dlQuery = useQuery({
-    queryKey: ['downloader-overview', 'all'],
-    queryFn: () => apiRequest<DownloaderDashboardData>('/api/downloader/overview'),
-    refetchInterval: 10_000,
+    queryKey: ['downloader-stats', 'default'],
+    queryFn: () => apiRequest<DownloaderSpeedStats>('/api/downloader/stats'),
+    enabled: speedPollSec > 0,
+    refetchInterval: speedPollSec > 0 ? speedPollSec * 1000 : false,
   })
 
   const logoutMutation = useMutation({
@@ -68,7 +77,7 @@ export function AppShell({ authStatus, siteTitle = 'Nastool Remake', children }:
   })
 
   const mediaStatus = mediaQuery.data?.status
-  const dlStatus = dlQuery.data?.status
+  const dlStatus = dlQuery.data
 
   return (
     <div className="min-h-dvh bg-[radial-gradient(ellipse_at_top_right,_rgba(99,102,241,0.14),_transparent_50%)] md:flex">
@@ -164,15 +173,17 @@ export function AppShell({ authStatus, siteTitle = 'Nastool Remake', children }:
           />
           <StatusPill
             to="/downloads"
-            label="qBittorrent"
+            label={dlStatus?.name || 'qBittorrent'}
             configured={Boolean(dlStatus?.configured && dlStatus?.enabled)}
             online={Boolean(dlStatus?.online)}
             detail={
-              dlStatus?.online
-                ? `↓ ${formatSpeed(dlStatus.downloadSpeed)} · ↑ ${formatSpeed(dlStatus.uploadSpeed)}`
-                : dlStatus?.inCooldown
-                  ? '离线冷却中'
-                  : '未启用或离线'
+              speedPollSec === 0
+                ? '已关闭自动刷新'
+                : dlStatus?.online
+                  ? `↓ ${formatSpeed(dlStatus.downloadSpeed)} · ↑ ${formatSpeed(dlStatus.uploadSpeed)}`
+                  : dlStatus?.inCooldown
+                    ? '离线冷却中'
+                    : '未启用或离线'
             }
           />
         </div>

@@ -117,6 +117,25 @@ func (c *qBittorrentClient) fetchVersion(ctx context.Context) (string, error) {
 	return strings.TrimSpace(string(data)), nil
 }
 
+// TransferSpeedOnly calls the lightweight /api/v2/transfer/info endpoint without scanning torrents.
+func (c *qBittorrentClient) TransferSpeedOnly(ctx context.Context) (TransferStats, error) {
+	data, err := c.doWithReauth(ctx, http.MethodGet, "/api/v2/transfer/info", nil)
+	if err != nil {
+		return TransferStats{}, err
+	}
+	var info struct {
+		DlInfoSpeed int64 `json:"dl_info_speed"`
+		UpInfoSpeed int64 `json:"up_info_speed"`
+	}
+	if err := json.Unmarshal(data, &info); err != nil {
+		return TransferStats{}, err
+	}
+	return TransferStats{
+		DownloadSpeed: info.DlInfoSpeed,
+		UploadSpeed:   info.UpInfoSpeed,
+	}, nil
+}
+
 func (c *qBittorrentClient) TransferStats(ctx context.Context) (TransferStats, error) {
 	// Prefer sync/maindata which includes free_space_on_disk alongside transfer speeds.
 	if data, err := c.doWithReauth(ctx, http.MethodGet, "/api/v2/sync/maindata?rid=0", nil); err == nil {
@@ -135,28 +154,17 @@ func (c *qBittorrentClient) TransferStats(ctx context.Context) (TransferStats, e
 			}, nil
 		}
 	}
-
-	data, err := c.doWithReauth(ctx, http.MethodGet, "/api/v2/transfer/info", nil)
-	if err != nil {
-		return TransferStats{}, err
-	}
-	var info struct {
-		DlInfoSpeed int64 `json:"dl_info_speed"`
-		UpInfoSpeed int64 `json:"up_info_speed"`
-	}
-	if err := json.Unmarshal(data, &info); err != nil {
-		return TransferStats{}, err
-	}
-	return TransferStats{
-		DownloadSpeed: info.DlInfoSpeed,
-		UploadSpeed:   info.UpInfoSpeed,
-	}, nil
+	return c.TransferSpeedOnly(ctx)
 }
 
-func (c *qBittorrentClient) ListTorrents(ctx context.Context, filter string) ([]TorrentItem, error) {
+func (c *qBittorrentClient) ListTorrents(ctx context.Context, filter, tag string) ([]TorrentItem, error) {
 	path := "/api/v2/torrents/info?sort=added_on&reverse=true"
 	if f := strings.TrimSpace(filter); f != "" && f != "all" {
 		path += "&filter=" + url.QueryEscape(f)
+	}
+	trimmedTag := strings.TrimSpace(tag)
+	if trimmedTag != "" {
+		path += "&tag=" + url.QueryEscape(trimmedTag)
 	}
 
 	data, err := c.doWithReauth(ctx, http.MethodGet, path, nil)
@@ -165,18 +173,19 @@ func (c *qBittorrentClient) ListTorrents(ctx context.Context, filter string) ([]
 	}
 
 	var raw []struct {
-		Hash     string  `json:"hash"`
-		Name     string  `json:"name"`
-		Size     int64   `json:"size"`
-		Progress float64 `json:"progress"`
-		DlSpeed  int64   `json:"dlspeed"`
-		UpSpeed  int64   `json:"upspeed"`
-		ETA      int64   `json:"eta"`
-		State    string  `json:"state"`
-		Category string  `json:"category"`
-		Tags     string  `json:"tags"`
-		SavePath string  `json:"save_path"`
-		AddedOn  int64   `json:"added_on"`
+		Hash        string  `json:"hash"`
+		Name        string  `json:"name"`
+		Size        int64   `json:"size"`
+		Progress    float64 `json:"progress"`
+		DlSpeed     int64   `json:"dlspeed"`
+		UpSpeed     int64   `json:"upspeed"`
+		ETA         int64   `json:"eta"`
+		State       string  `json:"state"`
+		Category    string  `json:"category"`
+		Tags        string  `json:"tags"`
+		SavePath    string  `json:"save_path"`
+		ContentPath string  `json:"content_path"`
+		AddedOn     int64   `json:"added_on"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil, err
@@ -184,23 +193,27 @@ func (c *qBittorrentClient) ListTorrents(ctx context.Context, filter string) ([]
 
 	items := make([]TorrentItem, 0, len(raw))
 	for _, r := range raw {
+		if trimmedTag != "" && !hasTagToken(r.Tags, trimmedTag) {
+			continue
+		}
 		pct := r.Progress * 100
 		if pct > 100 {
 			pct = 100
 		}
 		items = append(items, TorrentItem{
-			Hash:     r.Hash,
-			Name:     r.Name,
-			Size:     r.Size,
-			Progress: pct,
-			DlSpeed:  r.DlSpeed,
-			UpSpeed:  r.UpSpeed,
-			ETA:      r.ETA,
-			State:    r.State,
-			Category: r.Category,
-			Tags:     r.Tags,
-			SavePath: r.SavePath,
-			AddedOn:  r.AddedOn,
+			Hash:        r.Hash,
+			Name:        r.Name,
+			Size:        r.Size,
+			Progress:    pct,
+			DlSpeed:     r.DlSpeed,
+			UpSpeed:     r.UpSpeed,
+			ETA:         r.ETA,
+			State:       r.State,
+			Category:    r.Category,
+			Tags:        r.Tags,
+			SavePath:    r.SavePath,
+			ContentPath: r.ContentPath,
+			AddedOn:     r.AddedOn,
 		})
 	}
 	return items, nil
@@ -251,6 +264,18 @@ func (c *qBittorrentClient) DeleteTorrents(ctx context.Context, hashes []string,
 	form.Set("hashes", strings.Join(hashes, "|"))
 	form.Set("deleteFiles", strconv.FormatBool(deleteFiles))
 	_, err := c.doWithReauth(ctx, http.MethodPost, "/api/v2/torrents/delete", form)
+	return err
+}
+
+func (c *qBittorrentClient) AddTags(ctx context.Context, hashes []string, tags string) error {
+	tags = strings.TrimSpace(tags)
+	if len(hashes) == 0 || tags == "" {
+		return nil
+	}
+	form := url.Values{}
+	form.Set("hashes", strings.Join(hashes, "|"))
+	form.Set("tags", tags)
+	_, err := c.doWithReauth(ctx, http.MethodPost, "/api/v2/torrents/addTags", form)
 	return err
 }
 

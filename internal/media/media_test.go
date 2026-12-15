@@ -118,8 +118,8 @@ func TestEmbyDashboardAndImageCacheProxy(t *testing.T) {
 	if dash.Counts.MovieCount != 42 || dash.Counts.SeriesCount != 15 || dash.Counts.EpisodeCount != 320 {
 		t.Fatalf("unexpected counts: %+v", dash.Counts)
 	}
-	if len(dash.Libraries) != 1 || dash.Libraries[0].Name != "动漫番剧" {
-		t.Fatalf("unexpected libraries: %+v", dash.Libraries)
+	if len(dash.Libraries) != 0 {
+		t.Fatalf("expected Libraries skipped on dashboard, got: %+v", dash.Libraries)
 	}
 	if len(dash.Resume) != 1 || dash.Resume[0].Name != "葬送的芙莉莲 第3集" {
 		t.Fatalf("unexpected resume: %+v", dash.Resume)

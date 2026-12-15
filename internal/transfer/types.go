@@ -116,8 +116,9 @@ type TransferRequest struct {
 	RenameEnabled  *bool                `json:"renameEnabled,omitempty"`
 	TMDBID         int                  `json:"tmdbId,omitempty"`
 	MediaType      recognizer.MediaType `json:"mediaType,omitempty"`
-	SeasonOverride *int                 `json:"seasonOverride,omitempty"`
-	MinSizeMB      *int                 `json:"minSizeMb,omitempty"`
+	SeasonOverride *int                         `json:"seasonOverride,omitempty"`
+	MinSizeMB      *int                         `json:"minSizeMb,omitempty"`
+	BatchStats     *recognizer.BatchSeasonStats `json:"-"`
 }
 
 // TransferItemResult summarizes one processed file.

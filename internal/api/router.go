@@ -144,6 +144,8 @@ func NewRouter(deps Dependencies) http.Handler {
 
 	mux.HandleFunc("GET /api/settings/system", s.requireAuth(s.handleGetSystemSettings))
 	mux.HandleFunc("PUT /api/settings/system", s.requireAuth(s.handleUpdateSystemSettings))
+	mux.HandleFunc("GET /api/settings/dashboard", s.requireAuth(s.handleGetDashboardDisplay))
+	mux.HandleFunc("PUT /api/settings/dashboard", s.requireAuth(s.handleUpdateDashboardDisplay))
 	mux.HandleFunc("GET /api/settings/authentik", s.requireAuth(s.handleGetAuthentikSettings))
 	mux.HandleFunc("PUT /api/settings/authentik", s.requireAuth(s.handleUpdateAuthentikSettings))
 	mux.HandleFunc("POST /api/settings/authentik/test", s.requireAuth(s.handleTestAuthentikSettings))
@@ -159,6 +161,7 @@ func NewRouter(deps Dependencies) http.Handler {
 	mux.HandleFunc("POST /api/settings/media/test", s.requireAuth(s.handleTestMediaSettings))
 
 	// Downloader & storage
+	mux.HandleFunc("GET /api/downloader/stats", s.requireAuth(s.handleDownloaderStats))
 	mux.HandleFunc("GET /api/downloader/overview", s.requireAuth(s.handleDownloaderOverview))
 	mux.HandleFunc("POST /api/downloader/reconnect", s.requireAuth(s.handleDownloaderReconnect))
 	mux.HandleFunc("POST /api/downloader/torrents/action", s.requireAuth(s.handleTorrentAction))
@@ -166,6 +169,12 @@ func NewRouter(deps Dependencies) http.Handler {
 	mux.HandleFunc("GET /api/settings/downloader", s.requireAuth(s.handleGetDownloaderSettings))
 	mux.HandleFunc("PUT /api/settings/downloader", s.requireAuth(s.handleUpdateDownloaderSettings))
 	mux.HandleFunc("POST /api/settings/downloader/test", s.requireAuth(s.handleTestDownloaderSettings))
+	mux.HandleFunc("GET /api/settings/downloaders", s.requireAuth(s.handleGetMultiDownloaders))
+	mux.HandleFunc("PUT /api/settings/downloaders", s.requireAuth(s.handleUpdateMultiDownloaders))
+	mux.HandleFunc("POST /api/settings/downloaders/clients", s.requireAuth(s.handleSaveDownloaderClient))
+	mux.HandleFunc("DELETE /api/settings/downloaders/clients/{id}", s.requireAuth(s.handleDeleteDownloaderClient))
+	mux.HandleFunc("POST /api/settings/downloaders/clients/{id}/default", s.requireAuth(s.handleSetDefaultDownloaderClient))
+	mux.HandleFunc("POST /api/settings/downloaders/test", s.requireAuth(s.handleTestDownloaderSettings))
 	mux.HandleFunc("GET /api/system/storage", s.requireAuth(s.handleSystemStorage))
 
 	// Recognition, AI settings, transfer, categories, unmatched & directory sync

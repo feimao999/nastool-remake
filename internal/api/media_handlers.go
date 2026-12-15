@@ -15,7 +15,8 @@ import (
 )
 
 func (s *Server) handleMediaDashboard(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
-	data := s.media.Dashboard(r.Context())
+	disp, _ := s.loadDashboardDisplay(r.Context())
+	data := s.media.DashboardFiltered(r.Context(), disp.ShowTopStats, disp.ShowResume, disp.ShowLatest)
 	writeJSON(w, http.StatusOK, data)
 }
 

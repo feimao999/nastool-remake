@@ -1,20 +1,72 @@
 package api
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 
 	"github.com/feimao999/nastool-remake/internal/auth"
 	"github.com/feimao999/nastool-remake/internal/downloader"
+	"github.com/feimao999/nastool-remake/internal/logbus"
+	"github.com/feimao999/nastool-remake/internal/transfer"
 )
 
+// NewDownloaderMonitorHandler bridges downloader monitor tasks to the transfer pipeline and log bus.
+func NewDownloaderMonitorHandler(xfer *transfer.Service, bus *logbus.Bus) downloader.MonitorTransferFunc {
+	return func(ctx context.Context, task downloader.MonitorTask) downloader.MonitorTransferOutcome {
+		if xfer == nil {
+			return downloader.MonitorTransferOutcome{Message: "文件整理服务未初始化"}
+		}
+		rep, err := xfer.TransferPath(ctx, transfer.TransferRequest{
+			SourcePath: task.SourcePath,
+			Mode:       transfer.Mode(task.TransferMode),
+		})
+		if err != nil {
+			if bus != nil {
+				bus.Warn("transfer", fmt.Sprintf("[监控下载器:%s] 《%s》转移失败：%v", task.ClientName, task.Name, err))
+			}
+			return downloader.MonitorTransferOutcome{Succeeded: false, Permanent: false, Message: err.Error()}
+		}
+		if rep.Succeeded > 0 {
+			if bus != nil {
+				bus.Info("transfer", fmt.Sprintf("[监控下载器:%s] 《%s》整理完成（成功 %d，跳过 %d）", task.ClientName, task.Name, rep.Succeeded, rep.Skipped))
+			}
+			return downloader.MonitorTransferOutcome{Succeeded: true, Message: "整理完成"}
+		}
+		if rep.Failed == 0 && (rep.Unmatched > 0 || rep.Skipped > 0) {
+			if bus != nil {
+				bus.Info("transfer", fmt.Sprintf("[监控下载器:%s] 《%s》无新增可转移文件（跳过 %d，未匹配 %d），标记已整理", task.ClientName, task.Name, rep.Skipped, rep.Unmatched))
+			}
+			return downloader.MonitorTransferOutcome{Succeeded: false, Permanent: true, Message: "无新增可转移文件"}
+		}
+		return downloader.MonitorTransferOutcome{Succeeded: false, Permanent: false, Message: "部分文件整理失败"}
+	}
+}
+
+func (s *Server) handleDownloaderStats(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	id := r.URL.Query().Get("id")
+	st := s.downloader.LightSpeedStats(r.Context(), id)
+	writeJSON(w, http.StatusOK, st)
+}
+
 func (s *Server) handleDownloaderOverview(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	id := r.URL.Query().Get("id")
 	filter := r.URL.Query().Get("filter")
-	ov := s.downloader.Overview(r.Context(), filter)
+	ignoreIso := r.URL.Query().Get("ignoreIsolation") == "1" || r.URL.Query().Get("ignoreIsolation") == "true"
+	ov := s.downloader.OverviewForClient(r.Context(), id, filter, ignoreIso)
 	writeJSON(w, http.StatusOK, ov)
 }
 
 func (s *Server) handleDownloaderReconnect(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
-	st := s.downloader.Reconnect(r.Context())
+	id := r.URL.Query().Get("id")
+	if id == "" {
+		var body struct {
+			ID string `json:"id"`
+		}
+		_ = decodeJSON(r, &body)
+		id = body.ID
+	}
+	st := s.downloader.ReconnectClient(r.Context(), id)
 	if !st.Online {
 		msg := st.Error
 		if msg == "" {
@@ -32,9 +84,10 @@ func (s *Server) handleDownloaderReconnect(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) handleTorrentAction(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
 	var body struct {
-		Action      string   `json:"action"`
-		Hashes      []string `json:"hashes"`
-		DeleteFiles bool     `json:"deleteFiles"`
+		DownloaderID string   `json:"downloaderId"`
+		Action       string   `json:"action"`
+		Hashes       []string `json:"hashes"`
+		DeleteFiles  bool     `json:"deleteFiles"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json", "请求格式无效")
@@ -44,7 +97,7 @@ func (s *Server) handleTorrentAction(w http.ResponseWriter, r *http.Request, _ *
 		writeError(w, http.StatusBadRequest, "missing_hashes", "请选择要操作的下载任务")
 		return
 	}
-	if err := s.downloader.ControlTorrents(r.Context(), body.Action, body.Hashes, body.DeleteFiles); err != nil {
+	if err := s.downloader.ControlTorrentsForClient(r.Context(), body.DownloaderID, body.Action, body.Hashes, body.DeleteFiles); err != nil {
 		writeError(w, http.StatusBadRequest, "action_failed", err.Error())
 		return
 	}
@@ -102,7 +155,7 @@ func (s *Server) handleUpdateDownloaderSettings(w http.ResponseWriter, r *http.R
 func (s *Server) handleTestDownloaderSettings(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
 	var body downloader.Config
 	_ = decodeJSON(r, &body)
-	st, err := s.downloader.TestConnection(r.Context(), &body)
+	st, err := s.downloader.TestClientConnection(r.Context(), body.ID, &body)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "test_failed", err.Error())
 		return
@@ -111,6 +164,84 @@ func (s *Server) handleTestDownloaderSettings(w http.ResponseWriter, r *http.Req
 		"ok":      true,
 		"message": st.Message,
 		"status":  st,
+	})
+}
+
+func (s *Server) handleGetMultiDownloaders(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	view, err := s.downloader.GetMultiConfigView(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "db_error", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (s *Server) handleUpdateMultiDownloaders(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	var body struct {
+		DefaultID              string `json:"defaultId"`
+		MonitorIntervalSeconds int    `json:"monitorIntervalSeconds"`
+		SpeedPollSeconds       int    `json:"speedPollSeconds"`
+		TorrentPollSeconds     int    `json:"torrentPollSeconds"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "请求格式无效")
+		return
+	}
+	view, err := s.downloader.SaveMultiSettings(r.Context(), body.DefaultID, body.MonitorIntervalSeconds, body.SpeedPollSeconds, body.TorrentPollSeconds)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "save_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"message":  "下载器全局与轮询设置已保存",
+		"settings": view,
+	})
+}
+
+func (s *Server) handleSaveDownloaderClient(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	var body downloader.Config
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "请求格式无效")
+		return
+	}
+	view, err := s.downloader.SaveClientConfig(r.Context(), body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "save_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"message": fmt.Sprintf("下载器「%s」已保存", view.Name),
+		"client":  view,
+	})
+}
+
+func (s *Server) handleDeleteDownloaderClient(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	id := r.PathValue("id")
+	view, err := s.downloader.DeleteClientConfig(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "delete_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"message":  "下载器已删除",
+		"settings": view,
+	})
+}
+
+func (s *Server) handleSetDefaultDownloaderClient(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	id := r.PathValue("id")
+	view, err := s.downloader.SetDefaultClient(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "set_default_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"message":  "默认下载器已更新",
+		"settings": view,
 	})
 }
 

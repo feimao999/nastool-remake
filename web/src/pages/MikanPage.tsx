@@ -28,6 +28,7 @@ import {
   MikanQuickPreset,
   MikanRSSPreviewItem,
   MikanSubscription,
+  MultiDownloadersResponse,
   apiRequest,
 } from '@/lib/api'
 import { formatBytes, formatRelativeTime } from '@/lib/format'
@@ -106,6 +107,11 @@ export function MikanPage() {
     queryKey: ['mikan-subs'],
     queryFn: () => apiRequest<{ items: MikanSubscription[] }>('/api/mikan/subs'),
   })
+  const dlSettingsQuery = useQuery({
+    queryKey: ['settings-downloaders'],
+    queryFn: () => apiRequest<MultiDownloadersResponse>('/api/settings/downloaders'),
+  })
+  const dlClients = dlSettingsQuery.data?.clients || []
 
   const historyQuery = useQuery({
     queryKey: ['mikan-history'],
@@ -1390,7 +1396,22 @@ export function MikanPage() {
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <div>
+                      <label className="mb-1 block text-xs text-[var(--color-muted)]">推送下载器</label>
+                      <select
+                        value={editSub.downloaderId || ''}
+                        onChange={(e) => setEditSub({ ...editSub, downloaderId: e.target.value })}
+                        className="h-9 w-full rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)] px-2.5 text-sm"
+                      >
+                        <option value="">跟随系统默认下载器</option>
+                        {dlClients.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                     <div>
                       <label className="mb-1 block text-xs text-[var(--color-muted)]">保存目录覆盖</label>
                       <Input

@@ -288,6 +288,7 @@ type schedulerTaskView struct {
 func (s *Server) handleListSchedulerTasks(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
 	mLast, mNext := s.mikan.SchedulerStats()
 	sLast, sNext := s.subscribe.SchedulerStats()
+	dLast, dNext := s.downloader.MonitorSchedulerStats()
 
 	formatTime := func(t time.Time) string {
 		if t.IsZero() {
@@ -304,7 +305,23 @@ func (s *Server) handleListSchedulerTasks(w http.ResponseWriter, r *http.Request
 		}
 	}
 
+	dlCfg, _ := s.downloader.GetMultiConfig(r.Context())
+	monitoredCount := 0
+	for _, c := range dlCfg.Clients {
+		if c.Enable && c.Host != "" && c.Monitor {
+			monitoredCount++
+		}
+	}
+
 	tasks := []schedulerTaskView{
+		{
+			ID:          "downloader_monitor",
+			Name:        fmt.Sprintf("下载器监控转移（已开启 %d 台）", monitoredCount),
+			Description: "定期检查开启「监控」的下载器已完成任务，按标签/目录隔离规则自动识别入库并打「已整理」标签或删种",
+			Interval:    fmt.Sprintf("每 %d 秒巡检一次", dlCfg.MonitorIntervalSeconds),
+			LastRunAt:   formatTime(dLast),
+			NextRunAt:   formatTime(dNext),
+		},
 		{
 			ID:          "mikan_poll",
 			Name:        "Mikan 订阅巡检",
@@ -340,6 +357,16 @@ func (s *Server) handleRunSchedulerTask(w http.ResponseWriter, r *http.Request, 
 	defer cancel()
 
 	switch id {
+	case "downloader_monitor":
+		rep, err := s.downloader.RunMonitorTransfer(ctx, "", NewDownloaderMonitorHandler(s.transfer, s.logBus))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "downloader_monitor_failed", err.Error())
+			return
+		}
+		msg := fmt.Sprintf("下载器监控转移完成：检查 %d 台下载器，处理 %d 个任务（成功 %d，跳过/待确认 %d）",
+			rep.CheckedClients, rep.MatchedTasks, rep.Succeeded, rep.Failed)
+		s.logBus.Info("transfer", msg)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": msg})
 	case "mikan_poll":
 		checked := s.mikan.RunDueChecks(ctx)
 		msg := fmt.Sprintf("Mikan 巡检完成，本次检查了 %d 个到期订阅", checked)

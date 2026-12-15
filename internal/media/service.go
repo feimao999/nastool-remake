@@ -183,9 +183,14 @@ func (s *Service) activeClient(ctx context.Context) (Client, Config, error) {
 	return cli, cfg, nil
 }
 
-// Dashboard fetches libraries, resume, latest items, and counts independently.
+// Dashboard fetches counts, resume, and latest items independently (libraries are omitted).
 // If the media server is offline or sleeping, it returns Online=false cleanly instead of failing.
 func (s *Service) Dashboard(ctx context.Context) DashboardData {
+	return s.DashboardFiltered(ctx, true, true, true)
+}
+
+// DashboardFiltered selectively queries only the dashboard modules requested by visibility settings.
+func (s *Service) DashboardFiltered(ctx context.Context, needCounts, needResume, needLatest bool) DashboardData {
 	cfg, err := s.GetConfig(ctx)
 	if err != nil {
 		return DashboardData{
@@ -234,32 +239,33 @@ func (s *Service) Dashboard(ctx context.Context) DashboardData {
 	}
 
 	var wg sync.WaitGroup
-	wg.Add(4)
-
-	go func() {
-		defer wg.Done()
-		if counts, err := cli.GetCounts(ctx); err == nil {
-			out.Counts = counts
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		if libs, err := cli.GetLibraries(ctx); err == nil && libs != nil {
-			out.Libraries = libs
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		if resume, err := cli.GetResume(ctx, 12); err == nil && resume != nil {
-			out.Resume = resume
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		if latest, err := cli.GetLatest(ctx, 18); err == nil && latest != nil {
-			out.Latest = latest
-		}
-	}()
+	if needCounts {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if counts, err := cli.GetCounts(ctx); err == nil {
+				out.Counts = counts
+			}
+		}()
+	}
+	if needResume {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if resume, err := cli.GetResume(ctx, 12); err == nil && resume != nil {
+				out.Resume = resume
+			}
+		}()
+	}
+	if needLatest {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if latest, err := cli.GetLatest(ctx, 18); err == nil && latest != nil {
+				out.Latest = latest
+			}
+		}()
+	}
 
 	wg.Wait()
 	return out
