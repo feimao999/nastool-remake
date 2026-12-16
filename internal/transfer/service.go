@@ -378,6 +378,7 @@ func (s *Service) TransferPath(ctx context.Context, req TransferRequest) (BatchT
 		if report.Succeeded > 0 {
 			s.handlePostTransferMediaRefresh(ctx, settings, report.Succeeded)
 		}
+		s.emitTransferNotice(ctx, report)
 		return report, nil
 	}
 
@@ -444,9 +445,13 @@ func (s *Service) TransferPath(ctx context.Context, req TransferRequest) (BatchT
 		item := s.transferSingleFile(ctx, settings, vf, srcPath, sz, req, mode, renameEnabled, true)
 		report.Items = append(report.Items, item)
 		accumulateReport(&report, item.Status)
-		if item.Status == "success" {
+		if item.Status == "success" || (item.Status == "skipped" && item.DestPath != "") {
 			relSrc, _ := filepath.Rel(srcPath, vf)
-			transferredSummaryLines = append(transferredSummaryLines, fmt.Sprintf("%s -> %s", filepath.ToSlash(relSrc), filepath.Base(item.DestPath)))
+			line := fmt.Sprintf("%s -> %s", filepath.ToSlash(relSrc), filepath.Base(item.DestPath))
+			if item.Status == "skipped" {
+				line += "（媒体库已存在）"
+			}
+			transferredSummaryLines = append(transferredSummaryLines, line)
 			if primaryRoot == "" && item.DestPath != "" {
 				// Show root is two levels up for `{show}/Season {n}/{file}` or one up for `{movie}/{file}`.
 				parent := filepath.Dir(item.DestPath)
@@ -460,7 +465,7 @@ func (s *Service) TransferPath(ctx context.Context, req TransferRequest) (BatchT
 		}
 	}
 
-	if settings.CollectionGuideTxt && renameEnabled && len(transferredSummaryLines) >= 2 && primaryRoot != "" {
+	if settings.CollectionGuideTxt && renameEnabled && report.Succeeded > 0 && len(transferredSummaryLines) >= 2 && primaryRoot != "" {
 		aiCfg, _ := s.rec.GetAIConfig(ctx)
 		_, proxy := s.rec.LoadTMDBAndProxy(ctx)
 		if guidePath := MaybeWriteCollectionGuide(ctx, s.rec.AI(), aiCfg, proxy, srcPath, primaryRoot, showTitle, allRelFiles, transferredSummaryLines, skippedPeripherals); guidePath != "" {
@@ -746,7 +751,9 @@ func (s *Service) insertHistory(ctx context.Context, rec HistoryRecord) {
 	if rec.Season != nil {
 		seasonVal = *rec.Season
 	}
-	_, err := s.db.SQL().ExecContext(ctx, `
+	dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	_, err := s.db.SQL().ExecContext(dbCtx, `
 		INSERT INTO transfer_history
 		(source_path, dest_path, mode, media_type, tmdb_id, title, year, category, season, episode, size_bytes, status, message, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)

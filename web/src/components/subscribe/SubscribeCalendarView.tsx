@@ -83,6 +83,14 @@ export function SubscribeCalendarView({ onSelectTVSub }: SubscribeCalendarViewPr
     return cells
   }, [year, month])
 
+  const formatSeasonEpisodeLabel = (ev: SubscribeCalendarEvent) => {
+    const sea = ev.season || 1
+    if (ev.episodeNumber && ev.episodeNumber > 0) {
+      return `第${sea}季 第${ev.episodeNumber}集`
+    }
+    return `第${sea}季`
+  }
+
   const sourceBadgeLabel = (ev: SubscribeCalendarEvent) => {
     if (ev.mediaType === 'movie') return '电影'
     if (ev.source === 'both') return '剧集+Mikan'
@@ -187,81 +195,105 @@ export function SubscribeCalendarView({ onSelectTVSub }: SubscribeCalendarViewPr
                 const dayEvents = eventsByDate.get(cell.ymd) ?? []
                 const isToday = cell.ymd === todayStr
                 return (
-                  <div
-                    key={cell.ymd}
-                    className={cn(
-                      'min-h-28 border-r border-b border-[var(--color-border)] p-1.5 last:border-r-0',
-                      !cell.inMonth && 'bg-[var(--color-elevated)]/30 opacity-50',
-                      isToday && 'bg-[var(--color-accent)]/8',
-                    )}
-                  >
-                    <div className="mb-1 flex items-center justify-between px-1">
-                      <span
-                        className={cn(
-                          'inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1 text-xs font-medium',
-                          isToday ? 'bg-[var(--color-accent)] text-white' : 'text-[var(--color-muted)]',
-                        )}
-                      >
-                        {cell.date.getDate()}
-                      </span>
-                      {dayEvents.length > 0 ? (
-                        <span className="text-[10px] text-[var(--color-muted)]">{dayEvents.length}项</span>
-                      ) : null}
-                    </div>
-                    <div className="space-y-1">
-                      {dayEvents.slice(0, 4).map((ev) => {
-                        const pillCls = cn(
-                          'flex w-full items-center gap-1 rounded-lg border px-1.5 py-1 text-left text-[11px] leading-tight transition-colors',
-                          ev.inLibrary
-                            ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                    <div
+                      key={cell.ymd}
+                      className={cn(
+                        'min-h-32 border-r border-b border-[var(--color-border)] p-1.5 last:border-r-0',
+                        !cell.inMonth && 'bg-[var(--color-elevated)]/30 opacity-50',
+                        isToday && 'bg-[var(--color-accent)]/8',
+                      )}
+                    >
+                      <div className="mb-1.5 flex items-center justify-between px-1">
+                        <span
+                          className={cn(
+                            'inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1 text-xs font-medium',
+                            isToday ? 'bg-[var(--color-accent)] text-white' : 'text-[var(--color-muted)]',
+                          )}
+                        >
+                          {cell.date.getDate()}
+                        </span>
+                        {dayEvents.length > 0 ? (
+                          <span className="text-[10px] text-[var(--color-muted)]">{dayEvents.length}项</span>
+                        ) : null}
+                      </div>
+                      <div className="space-y-1.5">
+                        {dayEvents.map((ev) => {
+                          const epLabel = formatSeasonEpisodeLabel(ev)
+                          const cardCls = cn(
+                            'group relative flex w-full items-start gap-2 overflow-hidden rounded-xl border p-1.5 pl-2 text-left transition-colors',
+                            ev.inLibrary
+                              ? 'border-emerald-500/35 bg-emerald-500/10 hover:border-emerald-500/70'
+                              : ev.downloaded
+                                ? 'border-sky-500/35 bg-sky-500/10 hover:border-sky-500/70'
+                                : 'border-[var(--color-border)] bg-[var(--color-elevated)]/75 hover:border-[var(--color-accent)]',
+                          )
+                          const stripeCls = ev.inLibrary
+                            ? 'bg-emerald-500'
                             : ev.downloaded
-                              ? 'border-sky-500/35 bg-sky-500/10 text-sky-600 dark:text-sky-400'
-                              : ev.mediaType === 'movie'
-                                ? 'border-amber-500/35 bg-amber-500/10'
-                                : 'border-[var(--color-border)] bg-[var(--color-elevated)]/80 hover:border-[var(--color-accent)]',
-                        )
-                        if (ev.subId && onSelectTVSub && ev.mediaType === 'tv') {
-                          return (
-                            <button
-                              key={ev.id}
-                              type="button"
-                              onClick={() => onSelectTVSub(ev.subId!)}
-                              title={`${ev.title}${ev.episodeTitle ? ` · ${ev.episodeTitle}` : ''}`}
-                              className={cn(pillCls, 'cursor-pointer')}
-                            >
-                              <span className="truncate font-medium">{ev.title}</span>
-                            </button>
+                              ? 'bg-sky-500'
+                              : 'bg-[var(--color-accent)]'
+                          const cardInner = (
+                            <>
+                              <span
+                                aria-hidden="true"
+                                className={cn('absolute inset-y-0 left-0 w-1', stripeCls)}
+                              />
+                              {ev.posterUrl ? (
+                                <img
+                                  src={ev.posterUrl}
+                                  alt={ev.subName}
+                                  loading="lazy"
+                                  className="h-12 w-8 shrink-0 rounded-md bg-[var(--color-surface)] object-cover"
+                                />
+                              ) : null}
+                              <div className="min-w-0 flex-1 space-y-0.5">
+                                <p className="break-words text-[11px] font-semibold leading-snug text-[var(--color-text)]">
+                                  {ev.subName || ev.title}
+                                </p>
+                                <div className="flex flex-wrap items-center gap-1 text-[10px] leading-tight text-[var(--color-muted)]">
+                                  <span className="font-medium text-[var(--color-text)]/80">{epLabel}</span>
+                                  {ev.inLibrary ? (
+                                    <span className="rounded bg-emerald-500/20 px-1 py-0.5 font-medium text-emerald-700 dark:text-emerald-300">
+                                      已入库
+                                    </span>
+                                  ) : ev.downloaded ? (
+                                    <span className="rounded bg-sky-500/20 px-1 py-0.5 font-medium text-sky-700 dark:text-sky-300">
+                                      已推送
+                                    </span>
+                                  ) : null}
+                                </div>
+                              </div>
+                            </>
                           )
-                        }
-                        if (ev.mikanSubId) {
+                          const tooltip = `${ev.subName || ev.title} · ${epLabel}${ev.episodeTitle ? ` · ${ev.episodeTitle}` : ''}`
+                          if (ev.subId && onSelectTVSub && ev.mediaType === 'tv') {
+                            return (
+                              <button
+                                key={ev.id}
+                                type="button"
+                                onClick={() => onSelectTVSub(ev.subId!)}
+                                title={tooltip}
+                                className={cn(cardCls, 'cursor-pointer')}
+                              >
+                                {cardInner}
+                              </button>
+                            )
+                          }
+                          if (ev.mikanSubId) {
+                            return (
+                              <Link key={ev.id} to="/mikan" title={tooltip} className={cardCls}>
+                                {cardInner}
+                              </Link>
+                            )
+                          }
                           return (
-                            <Link
-                              key={ev.id}
-                              to="/mikan"
-                              title={`${ev.title}${ev.episodeTitle ? ` · ${ev.episodeTitle}` : ''}`}
-                              className={pillCls}
-                            >
-                              <span className="truncate font-medium">{ev.title}</span>
-                            </Link>
+                            <div key={ev.id} title={tooltip} className={cardCls}>
+                              {cardInner}
+                            </div>
                           )
-                        }
-                        return (
-                          <div
-                            key={ev.id}
-                            title={`${ev.title}${ev.episodeTitle ? ` · ${ev.episodeTitle}` : ''}`}
-                            className={pillCls}
-                          >
-                            <span className="truncate font-medium">{ev.title}</span>
-                          </div>
-                        )
-                      })}
-                      {dayEvents.length > 4 ? (
-                        <p className="px-1 text-[10px] text-[var(--color-muted)]">
-                          +{dayEvents.length - 4} 更多...
-                        </p>
-                      ) : null}
+                        })}
+                      </div>
                     </div>
-                  </div>
                 )
               })}
             </div>
@@ -296,10 +328,11 @@ export function SubscribeCalendarView({ onSelectTVSub }: SubscribeCalendarViewPr
                           <Badge variant="default">已推送</Badge>
                         ) : null}
                       </div>
-                      <p className="truncate text-sm font-semibold">{ev.title}</p>
-                      {ev.episodeTitle ? (
-                        <p className="truncate text-xs text-[var(--color-muted)]">{ev.episodeTitle}</p>
-                      ) : null}
+                      <p className="break-words text-sm font-semibold">{ev.subName || ev.title}</p>
+                      <p className="text-xs text-[var(--color-muted)]">
+                        {formatSeasonEpisodeLabel(ev)}
+                        {ev.episodeTitle ? ` · ${ev.episodeTitle}` : ''}
+                      </p>
                     </div>
                     {ev.subId && ev.mediaType === 'tv' && onSelectTVSub ? (
                       <Button size="sm" variant="outline" onClick={() => onSelectTVSub(ev.subId!)}>

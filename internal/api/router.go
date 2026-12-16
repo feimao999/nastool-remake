@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"runtime"
+	"sync/atomic"
 	"time"
 
 	"github.com/feimao999/nastool-remake/internal/auth"
@@ -64,8 +65,9 @@ type Server struct {
 	notify       *notify.Service
 	backup       *backup.Service
 	logBus       *logbus.Bus
-	tmdbImgCache *media.ImageCache
-	startedAt    time.Time
+	tmdbImgCache    *media.ImageCache
+	startedAt       time.Time
+	syncScanRunning atomic.Bool
 }
 
 type authedHandler func(http.ResponseWriter, *http.Request, *auth.SessionInfo)

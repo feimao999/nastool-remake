@@ -279,9 +279,10 @@ func (s *Service) TestTMDBKey(ctx context.Context, rawKey string) (string, error
 	return s.tmdb.TestAPIKey(ctx, key, proxy)
 }
 
-// RecognizeOptions controls optional behaviors during recognition (e.g. cache bypass for tests).
+// RecognizeOptions controls optional behaviors during recognition (e.g. cache bypass / no AI retry for interactive tests).
 type RecognizeOptions struct {
 	BypassCache bool
+	NoAIRetry   bool
 }
 
 // Recognize identifies a filename/path using custom words, regex parser, TMDB API, and AI recognition.
@@ -304,6 +305,13 @@ func (s *Service) RecognizeWithOptions(ctx context.Context, input string, hintTM
 		if hintType == MediaTypeAnime {
 			parsed.IsAnime = true
 		}
+	}
+	// Preserve the initial rule-parsed metadata for cache key consistency so AI-enriched year/type
+	// does not split cache keys and cause subsequent episodes with the same naming pattern to miss cache.
+	cacheParsed := parsed
+	aiCtx := ctx
+	if opts.NoAIRetry {
+		aiCtx = WithNoAIRetry(ctx)
 	}
 
 	tmdbKey, proxy := s.LoadTMDBAndProxy(ctx)
@@ -376,7 +384,7 @@ func (s *Service) RecognizeWithOptions(ctx context.Context, input string, hintTM
 				modeLabel, input, parsed.Title, parsed.Year, parsed.Type, parsed.SearchQueries,
 				normAI.Provider, normAI.Model, normAI.WebSearch && normAI.Provider != "local", normAI.TavilyEnabled && normAI.TavilyAPIKey != "")
 		}
-		extracted, err := s.ai.ExtractMediaName(ctx, aiCfg, proxy, input)
+		extracted, err := s.ai.ExtractMediaName(aiCtx, aiCfg, proxy, input)
 		if err != nil {
 			res.Warnings = append(res.Warnings, "AI 第一阶段解析失败: "+err.Error())
 			return nil, false
@@ -431,8 +439,8 @@ func (s *Service) RecognizeWithOptions(ctx context.Context, input string, hintTM
 			if best, conf := pickExactCandidate(ctx, s.tmdb, tmdbKey, proxy, parsed, aq, collectedCandidates); best != nil {
 				if info, err := s.tmdb.GetDetail(ctx, tmdbKey, proxy, best.Type, best.ID); err == nil {
 					s.logAI("INFO", "[AI 最终匹配成功 (精确命中)] TMDB #%d 《%s》(%s) [%s]", info.ID, info.Title, info.Year, info.Type)
-					s.SaveTMDBCache(ctx, parsed, info, "ai+tmdb")
-					matched := s.buildMatchedResult(ctx, tmdbKey, proxy, aiCfg, cats, info, parsed, batch, input, "ai+tmdb", conf)
+					s.SaveTMDBCache(ctx, cacheParsed, info, "ai+tmdb")
+					matched := s.buildMatchedResult(aiCtx, tmdbKey, proxy, aiCfg, cats, info, parsed, batch, input, "ai+tmdb", conf)
 					return &matched, true
 				}
 			}
@@ -442,7 +450,7 @@ func (s *Service) RecognizeWithOptions(ctx context.Context, input string, hintTM
 		if len(top) > 12 {
 			top = top[:12]
 		}
-		sel, err := s.ai.SelectTMDBCandidate(ctx, aiCfg, proxy, input, extracted, top)
+		sel, err := s.ai.SelectTMDBCandidate(aiCtx, aiCfg, proxy, input, extracted, top)
 		if err != nil {
 			res.Warnings = append(res.Warnings, "AI 候选匹配失败: "+err.Error())
 			return nil, false
@@ -454,8 +462,8 @@ func (s *Service) RecognizeWithOptions(ctx context.Context, input string, hintTM
 			}
 			if info, err := s.tmdb.GetDetail(ctx, tmdbKey, proxy, mtype, *sel.TMDBID); err == nil {
 				s.logAI("INFO", "[AI 最终匹配成功 (AI 优选)] TMDB #%d 《%s》(%s) [%s]", info.ID, info.Title, info.Year, info.Type)
-				s.SaveTMDBCache(ctx, parsed, info, "ai+tmdb")
-				matched := s.buildMatchedResult(ctx, tmdbKey, proxy, aiCfg, cats, info, parsed, batch, input, "ai+tmdb", 0.85)
+				s.SaveTMDBCache(ctx, cacheParsed, info, "ai+tmdb")
+				matched := s.buildMatchedResult(aiCtx, tmdbKey, proxy, aiCfg, cats, info, parsed, batch, input, "ai+tmdb", 0.85)
 				return &matched, true
 			}
 		}
@@ -503,8 +511,8 @@ func (s *Service) RecognizeWithOptions(ctx context.Context, input string, hintTM
 				if aiCfg.isReady() && !aiCfg.Priority {
 					s.logAI("INFO", "[识别流程] 规则 + TMDB 直接精确命中 《%s》(#%d)，未开启「优先使用 AI 识别」故未调用 AI", info.Title, info.ID)
 				}
-				s.SaveTMDBCache(ctx, parsed, info, "tmdb")
-				return s.buildMatchedResult(ctx, tmdbKey, proxy, aiCfg, cats, info, parsed, batch, input, "tmdb", conf)
+				s.SaveTMDBCache(ctx, cacheParsed, info, "tmdb")
+				return s.buildMatchedResult(aiCtx, tmdbKey, proxy, aiCfg, cats, info, parsed, batch, input, "tmdb", conf)
 			}
 		}
 	}
@@ -518,8 +526,8 @@ func (s *Service) RecognizeWithOptions(ctx context.Context, input string, hintTM
 					if aiCfg.isReady() && !aiCfg.Priority {
 						s.logAI("INFO", "[识别流程] 规则 + TMDB 综合搜索精确命中 《%s》(#%d)，未开启「优先使用 AI 识别」故未调用 AI", info.Title, info.ID)
 					}
-					s.SaveTMDBCache(ctx, parsed, info, "tmdb")
-					return s.buildMatchedResult(ctx, tmdbKey, proxy, aiCfg, cats, info, parsed, batch, input, "tmdb", conf)
+					s.SaveTMDBCache(ctx, cacheParsed, info, "tmdb")
+					return s.buildMatchedResult(aiCtx, tmdbKey, proxy, aiCfg, cats, info, parsed, batch, input, "tmdb", conf)
 				}
 			}
 		}
@@ -537,8 +545,8 @@ func (s *Service) RecognizeWithOptions(ctx context.Context, input string, hintTM
 		c := collectedCandidates[0]
 		if parsed.Year == "" || c.Year == "" || parsed.Year == c.Year {
 			if info, err := s.tmdb.GetDetail(ctx, tmdbKey, proxy, c.Type, c.ID); err == nil {
-				s.SaveTMDBCache(ctx, parsed, info, "tmdb")
-				return s.buildMatchedResult(ctx, tmdbKey, proxy, aiCfg, cats, info, parsed, batch, input, "tmdb", 0.72)
+				s.SaveTMDBCache(ctx, cacheParsed, info, "tmdb")
+				return s.buildMatchedResult(aiCtx, tmdbKey, proxy, aiCfg, cats, info, parsed, batch, input, "tmdb", 0.72)
 			}
 		}
 	}

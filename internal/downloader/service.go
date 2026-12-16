@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/feimao999/nastool-remake/internal/db"
@@ -25,6 +26,9 @@ const (
 	DefaultTorrentPollSecs  = 120
 	SecretUnchangedMarker   = "__UNCHANGED__"
 )
+
+// ErrMonitorAlreadyRunning is returned when a downloader monitor run overlaps an active run.
+var ErrMonitorAlreadyRunning = errors.New("下载器监控转移正在后台运行中，请稍候")
 
 type clientRuntime struct {
 	client        Client
@@ -43,10 +47,19 @@ type Service struct {
 	onOffline   func(reason string)
 	onRecovered func()
 
-	schedMu     sync.Mutex
-	lastMonRun  time.Time
-	nextMonRun  time.Time
-	monitorWake chan struct{}
+	schedMu        sync.Mutex
+	lastMonRun     time.Time
+	nextMonRun     time.Time
+	monitorWake    chan struct{}
+	monitorRunning atomic.Bool
+}
+
+// IsMonitorRunning reports whether a downloader monitor transfer pass is currently active.
+func (s *Service) IsMonitorRunning() bool {
+	if s == nil {
+		return false
+	}
+	return s.monitorRunning.Load()
 }
 
 // SetOfflineHooks registers callbacks fired when entering cooldown or recovering connectivity.
@@ -962,6 +975,15 @@ func (s *Service) RunMonitorTransfer(ctx context.Context, clientID string, handl
 	if handler == nil {
 		return report, errors.New("未注册文件整理处理器")
 	}
+	if !s.monitorRunning.CompareAndSwap(false, true) {
+		return report, ErrMonitorAlreadyRunning
+	}
+	defer s.monitorRunning.Store(false)
+
+	s.schedMu.Lock()
+	s.lastMonRun = time.Now()
+	s.schedMu.Unlock()
+
 	mc, err := s.GetMultiConfig(ctx)
 	if err != nil {
 		return report, err
@@ -1029,19 +1051,23 @@ func (s *Service) RunMonitorTransfer(ctx context.Context, clientID string, handl
 			})
 			if outcome.Succeeded {
 				report.Succeeded++
+				tagCtx, tagCancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 				if c.TransferMode == "move" {
-					if delErr := cli.DeleteTorrents(ctx, []string{t.Hash}, true); delErr != nil {
+					if delErr := cli.DeleteTorrents(tagCtx, []string{t.Hash}, true); delErr != nil {
 						slog.Warn("downloader monitor delete torrent after move failed", "client", c.Name, "hash", t.Hash, "err", delErr)
 					}
 				} else {
-					if tagErr := cli.AddTags(ctx, []string{t.Hash}, OrganizedTagName); tagErr != nil {
+					if tagErr := cli.AddTags(tagCtx, []string{t.Hash}, OrganizedTagName); tagErr != nil {
 						slog.Warn("downloader monitor add tag failed", "client", c.Name, "hash", t.Hash, "err", tagErr)
 					}
 				}
+				tagCancel()
 			} else {
 				report.Failed++
 				if outcome.Permanent {
-					_ = cli.AddTags(ctx, []string{t.Hash}, OrganizedTagName)
+					tagCtx, tagCancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+					_ = cli.AddTags(tagCtx, []string{t.Hash}, OrganizedTagName)
+					tagCancel()
 				}
 			}
 		}
@@ -1089,14 +1115,11 @@ func (s *Service) StartMonitor(ctx context.Context, handler MonitorTransferFunc)
 				continue
 			case <-timer.C:
 				if hasMonitored {
-					s.schedMu.Lock()
-					s.lastMonRun = time.Now()
-					s.schedMu.Unlock()
-					runCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-					rep, err := s.RunMonitorTransfer(runCtx, "", handler)
-					cancel()
+					rep, err := s.RunMonitorTransfer(ctx, "", handler)
 					if err != nil {
-						slog.Warn("downloader monitor run failed", "err", err)
+						if !errors.Is(err, ErrMonitorAlreadyRunning) {
+							slog.Warn("downloader monitor run failed", "err", err)
+						}
 					} else if rep.MatchedTasks > 0 {
 						slog.Info("downloader monitor finished", "clients", rep.CheckedClients, "tasks", rep.MatchedTasks, "succeeded", rep.Succeeded, "failed", rep.Failed)
 					}

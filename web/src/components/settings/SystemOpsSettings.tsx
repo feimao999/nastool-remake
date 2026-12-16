@@ -20,7 +20,7 @@ import {
   SchedulerTask,
   apiRequest,
 } from '@/lib/api'
-import { formatBytes, formatRelativeTime } from '@/lib/format'
+import { formatBytes, formatExactTime, formatRelativeTime } from '@/lib/format'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -831,8 +831,8 @@ export function SchedulerPanel() {
                 </div>
                 <p className="text-xs text-[var(--color-muted)]">{task.description}</p>
                 <div className="flex flex-wrap gap-4 pt-1 text-xs text-[var(--color-muted)]">
-                  <span>上次执行：{task.lastRunAt ? formatRelativeTime(task.lastRunAt) : '尚未触发'}</span>
-                  <span>下次检查：{task.nextRunAt ? formatRelativeTime(task.nextRunAt) : '-'}</span>
+                  <span>上次执行：{task.lastRunAt ? formatExactTime(task.lastRunAt) : '尚未触发'}</span>
+                  <span>下次检查：{task.nextRunAt ? formatExactTime(task.nextRunAt) : '-'}</span>
                 </div>
               </div>
               <Button

@@ -406,15 +406,27 @@ func (s *Server) handleRunSchedulerTask(w http.ResponseWriter, r *http.Request, 
 
 	switch id {
 	case "downloader_monitor":
-		rep, err := s.downloader.RunMonitorTransfer(ctx, "", NewDownloaderMonitorHandler(s.transfer, s.logBus))
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "downloader_monitor_failed", err.Error())
+		if s.downloader.IsMonitorRunning() {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":      true,
+				"message": "下载器监控转移正在后台运行中，可在「实时日志」查看进度",
+			})
 			return
 		}
-		msg := fmt.Sprintf("下载器监控转移完成：检查 %d 台下载器，处理 %d 个任务（成功 %d，跳过/待确认 %d）",
-			rep.CheckedClients, rep.MatchedTasks, rep.Succeeded, rep.Failed)
-		s.logBus.Info("transfer", msg)
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": msg})
+		go func() {
+			rep, err := s.downloader.RunMonitorTransfer(context.Background(), "", NewDownloaderMonitorHandler(s.transfer, s.logBus))
+			if err != nil {
+				s.logBus.Warn("transfer", "手动触发下载器监控转移异常："+err.Error())
+				return
+			}
+			msg := fmt.Sprintf("下载器监控转移完成：检查 %d 台下载器，处理 %d 个任务（成功 %d，跳过/待确认 %d）",
+				rep.CheckedClients, rep.MatchedTasks, rep.Succeeded, rep.Failed)
+			s.logBus.Info("transfer", msg)
+		}()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"message": "已在后台启动下载器监控转移（大体积合集不限时长），可在「实时日志」查看进度",
+		})
 	case "mikan_poll":
 		checked := s.mikan.RunDueChecks(ctx)
 		msg := fmt.Sprintf("Mikan 巡检完成，本次检查了 %d 个到期订阅", checked)
@@ -426,15 +438,28 @@ func (s *Server) handleRunSchedulerTask(w http.ResponseWriter, r *http.Request, 
 		s.logBus.Info("subscribe", msg)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": msg})
 	case "sync_scan":
-		rep, err := s.transfer.RunSyncDir(ctx, 0)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "sync_scan_failed", err.Error())
+		if !s.syncScanRunning.CompareAndSwap(false, true) {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":      true,
+				"message": "目录同步扫描正在后台运行中，可在「实时日志」查看进度",
+			})
 			return
 		}
-		msg := fmt.Sprintf("目录同步扫描完成：共 %d 个文件，成功 %d，跳过 %d，未匹配 %d",
-			rep.TotalFiles, rep.Succeeded, rep.Skipped, rep.Unmatched)
-		s.logBus.Info("transfer", msg)
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": msg})
+		go func() {
+			defer s.syncScanRunning.Store(false)
+			rep, err := s.transfer.RunSyncDir(context.Background(), 0)
+			if err != nil {
+				s.logBus.Warn("transfer", "手动触发目录同步扫描失败："+err.Error())
+				return
+			}
+			msg := fmt.Sprintf("目录同步扫描完成：共 %d 个文件，成功 %d，跳过 %d，未匹配 %d",
+				rep.TotalFiles, rep.Succeeded, rep.Skipped, rep.Unmatched)
+			s.logBus.Info("transfer", msg)
+		}()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"message": "已在后台启动目录同步扫描（大体积合集不限时长），可在「实时日志」查看进度",
+		})
 	case "media_refresh":
 		if err := s.transfer.TriggerScheduledMediaRefreshNow(ctx); err != nil {
 			writeError(w, http.StatusBadRequest, "media_refresh_failed", err.Error())

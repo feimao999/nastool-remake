@@ -24,7 +24,42 @@ const (
 	maxTavilyCacheEntries   = 256
 	defaultTavilySearchURL  = "https://api.tavily.com/search"
 	secretUnchangedSentinel = "__UNCHANGED__"
+	defaultAIRetryDelay     = 30 * time.Second
+	defaultAIMaxRetries     = 3
 )
+
+type noAIRetryCtxKey struct{}
+
+// WithNoAIRetry marks a context so AI HTTP 503/429/502/504 errors fail fast without waiting to retry.
+func WithNoAIRetry(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noAIRetryCtxKey{}, true)
+}
+
+func isNoAIRetry(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(noAIRetryCtxKey{}).(bool)
+	return v
+}
+
+type aiHTTPError struct {
+	StatusCode int
+	Body       string
+}
+
+func (e *aiHTTPError) Error() string {
+	return fmt.Sprintf("AI HTTP %d: %s", e.StatusCode, e.Body)
+}
+
+func (e *aiHTTPError) isRetryable() bool {
+	switch e.StatusCode {
+	case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	default:
+		return false
+	}
+}
 
 var defaultProviderURLs = map[string]string{
 	"openai": "https://api.openai.com",
@@ -81,6 +116,8 @@ type AIClient struct {
 	tavilyOrder     []string
 	tavilyEndpoint  string
 	requestTimeout  time.Duration
+	retryDelay      time.Duration
+	maxRetries      int
 	logFn           func(level, msg string)
 }
 
@@ -91,6 +128,8 @@ func NewAIClient() *AIClient {
 		tavilyCache:     make(map[string]tavilyCacheEntry),
 		tavilyEndpoint:  defaultTavilySearchURL,
 		requestTimeout:  45 * time.Second,
+		retryDelay:      defaultAIRetryDelay,
+		maxRetries:      defaultAIMaxRetries,
 	}
 }
 
@@ -175,7 +214,7 @@ func (a *AIClient) TestConnection(ctx context.Context, cfg AIConfig, proxyURL st
 		return "", errors.New("请填写 API Key")
 	}
 	norm.Enabled = true
-	reply, err := a.complete(ctx, norm, proxyURL,
+	reply, err := a.complete(WithNoAIRetry(ctx), norm, proxyURL,
 		"Reply with a single word OK.",
 		"healthcheck",
 		false,
@@ -635,14 +674,44 @@ func (a *AIClient) ResolveCourEpisodeOffset(
 
 func (a *AIClient) complete(ctx context.Context, cfg AIConfig, proxyURL, systemPrompt, userMessage string, jsonMode, webSearch bool, temperature float64) (string, error) {
 	client := buildHTTPClient(cfg.BaseURL, proxyURL, a.requestTimeout)
-	switch cfg.Provider {
-	case "claude":
-		return a.callClaude(ctx, client, cfg, systemPrompt, userMessage, webSearch, temperature)
-	case "gemini":
-		return a.callGemini(ctx, client, cfg, systemPrompt, userMessage, jsonMode, webSearch, temperature)
-	default: // openai & local
-		return a.callOpenAICompat(ctx, client, cfg, systemPrompt, userMessage, jsonMode, webSearch, temperature)
+	maxRetries := a.maxRetries
+	if isNoAIRetry(ctx) || maxRetries < 0 {
+		maxRetries = 0
 	}
+	delay := a.retryDelay
+	if delay <= 0 {
+		delay = defaultAIRetryDelay
+	}
+
+	var lastErr error
+	for attempt := 0; attempt <= maxRetries; attempt++ {
+		var out string
+		switch cfg.Provider {
+		case "claude":
+			out, lastErr = a.callClaude(ctx, client, cfg, systemPrompt, userMessage, webSearch, temperature)
+		case "gemini":
+			out, lastErr = a.callGemini(ctx, client, cfg, systemPrompt, userMessage, jsonMode, webSearch, temperature)
+		default: // openai & local
+			out, lastErr = a.callOpenAICompat(ctx, client, cfg, systemPrompt, userMessage, jsonMode, webSearch, temperature)
+		}
+		if lastErr == nil {
+			return out, nil
+		}
+		var httpErr *aiHTTPError
+		if !errors.As(lastErr, &httpErr) || !httpErr.isRetryable() || attempt >= maxRetries {
+			return "", lastErr
+		}
+		a.emitLog("WARN", "[AI 临时异常 HTTP %d] %s/%s 服务繁忙，将在 %s 后进行第 %d/%d 次重试",
+			httpErr.StatusCode, cfg.Provider, cfg.Model, delay.Round(time.Second), attempt+1, maxRetries)
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return "", ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return "", lastErr
 }
 
 func (a *AIClient) callOpenAICompat(ctx context.Context, client *http.Client, cfg AIConfig, systemPrompt, userMessage string, jsonMode, webSearch bool, temperature float64) (string, error) {
@@ -1009,7 +1078,10 @@ func doAIRequest(client *http.Client, req *http.Request) ([]byte, error) {
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("AI HTTP %d: %s", resp.StatusCode, truncateRunes(string(body), 200))
+		return nil, &aiHTTPError{
+			StatusCode: resp.StatusCode,
+			Body:       truncateRunes(string(body), 200),
+		}
 	}
 	return body, nil
 }

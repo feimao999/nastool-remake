@@ -127,7 +127,7 @@ func FormatRelativeDest(format string, parsed recognizer.ParsedMeta, info *recog
 		decadeLong = fmt.Sprintf("%d-%d", dec, dec+9)
 	}
 
-	seasonStr := fmt.Sprintf("%02d", seasonNum)
+	seasonStr := strconv.Itoa(seasonNum)
 	epStr := formatEpisodes(parsed.Episodes)
 	seasonEp := fmt.Sprintf("S%02d", seasonNum)
 	if epStr != "" {

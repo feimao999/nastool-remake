@@ -187,7 +187,7 @@ func (s *Service) ListLogs(ctx context.Context, limit int) ([]DeliveryLog, error
 	return out, rows.Err()
 }
 
-// SendEvent broadcasts an event to every enabled channel subscribed to msg.Event.
+// SendEvent broadcasts an event concurrently to every enabled channel subscribed to msg.Event.
 func (s *Service) SendEvent(ctx context.Context, msg Message) {
 	if s == nil || s.db == nil || strings.TrimSpace(msg.Title) == "" && strings.TrimSpace(msg.Text) == "" {
 		return
@@ -196,17 +196,24 @@ func (s *Service) SendEvent(ctx context.Context, msg Message) {
 	if err != nil {
 		return
 	}
+	var wg sync.WaitGroup
 	for _, ch := range channels {
 		if !ch.Enabled || !channelWantsEvent(ch, msg.Event) {
 			continue
 		}
-		if err := s.dispatchToChannel(ctx, ch, msg); err != nil {
-			slog.Warn("notify send failed", "channel", ch.Name, "type", ch.Type, "err", err)
-			s.recordLog(ctx, ch, msg, "failed", err.Error())
-		} else {
-			s.recordLog(ctx, ch, msg, "sent", "")
-		}
+		ch := ch
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := s.dispatchToChannel(ctx, ch, msg); err != nil {
+				slog.Warn("notify send failed", "channel", ch.Name, "type", ch.Type, "err", err)
+				s.recordLog(ctx, ch, msg, "failed", err.Error())
+			} else {
+				s.recordLog(ctx, ch, msg, "sent", "")
+			}
+		}()
 	}
+	wg.Wait()
 }
 
 // NotifyDownloaderOffline emits an offline alert unless the same offline streak was already notified inside offlineWindow.
@@ -333,21 +340,30 @@ func sendTelegram(ctx context.Context, cfg map[string]string, proxyURL string, m
 		return errors.New("Telegram 需要填写 Bot Token 与 Chat ID")
 	}
 
-	escapedText := strings.NewReplacer(
+	mdEscaper := strings.NewReplacer(
 		"[", `\[`,
 		"_", `\_`,
 		"*", `\*`,
 		"`", "\\`",
-	).Replace(msg.Text)
+	)
+	escapedTitle := mdEscaper.Replace(msg.Title)
+	escapedText := mdEscaper.Replace(msg.Text)
 
-	caption := msg.Title
-	if msg.Title != "" && escapedText != "" {
-		caption = fmt.Sprintf("*%s*\n%s", msg.Title, strings.ReplaceAll(escapedText, "\n\n", "\n"))
+	caption := escapedTitle
+	if escapedTitle != "" && escapedText != "" {
+		caption = fmt.Sprintf("*%s*\n%s", escapedTitle, strings.ReplaceAll(escapedText, "\n\n", "\n"))
 	} else if escapedText != "" {
 		caption = escapedText
 	}
+	plainCaption := strings.TrimSpace(msg.Title)
+	if plainCaption != "" && strings.TrimSpace(msg.Text) != "" {
+		plainCaption = plainCaption + "\n" + strings.ReplaceAll(msg.Text, "\n\n", "\n")
+	} else if strings.TrimSpace(msg.Text) != "" {
+		plainCaption = msg.Text
+	}
 	if msg.Image != "" && msg.LinkURL != "" {
 		caption += fmt.Sprintf("\n\n[查看详情](%s)", msg.LinkURL)
+		plainCaption += "\n\n" + msg.LinkURL
 	}
 
 	activeProxy := ""
@@ -398,11 +414,19 @@ func sendTelegram(ctx context.Context, cfg map[string]string, proxyURL string, m
 		}
 	}
 
-	return sendMethod("sendMessage", map[string]any{
+	err := sendMethod("sendMessage", map[string]any{
 		"chat_id":    chatID,
 		"text":       caption,
 		"parse_mode": "Markdown",
 	})
+	if err != nil && strings.Contains(err.Error(), "Telegram HTTP 400") {
+		// Fallback to plain text if Markdown entity parsing fails on unusual filenames.
+		return sendMethod("sendMessage", map[string]any{
+			"chat_id": chatID,
+			"text":    plainCaption,
+		})
+	}
+	return err
 }
 
 func sendWebhook(ctx context.Context, cfg map[string]string, msg Message) error {

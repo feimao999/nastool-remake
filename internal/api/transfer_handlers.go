@@ -32,7 +32,7 @@ func (s *Server) handleRecognizeTest(w http.ResponseWriter, r *http.Request, _ *
 		body.TMDBID,
 		body.MediaType,
 		nil,
-		recognizer.RecognizeOptions{BypassCache: true},
+		recognizer.RecognizeOptions{BypassCache: true, NoAIRetry: true},
 	)
 	writeJSON(w, http.StatusOK, res)
 }

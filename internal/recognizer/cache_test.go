@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/feimao999/nastool-remake/internal/db"
 )
@@ -197,5 +198,57 @@ func TestTMDBKeyValidationAndAIPriority(t *testing.T) {
 	}
 	if strings.Contains(joinedLogs, "System Prompt") || strings.Contains(joinedLogs, "SECRET_TAVILY_SNIPPET") || strings.Contains(joinedLogs, "[Tavily") {
 		t.Fatalf("expected prompts and Tavily details to be hidden in compact mode, got:\n%s", joinedLogs)
+	}
+
+	// Verify episode 3 without year hits the cache written by AI for episode 2 (no duplicate AI call).
+	callsBefore := aiCalls.Load()
+	res3 := svc.RecognizeWithOptions(ctx, "[LoliHouse] 葬送的芙莉莲 - 03.mkv", 0, MediaTypeTV, nil, RecognizeOptions{})
+	if !res3.Matched || res3.Method != "cache" {
+		t.Fatalf("expected cache hit for ep 3 after AI match, got method=%q matched=%v", res3.Method, res3.Matched)
+	}
+	if aiCalls.Load() != callsBefore {
+		t.Fatalf("expected zero extra AI calls on cache hit, before=%d after=%d", callsBefore, aiCalls.Load())
+	}
+
+	// Verify 503 retry logic (3 retries -> succeeds on 3rd attempt) and NoAIRetry fast-fail.
+	var flakyCalls atomic.Int32
+	flakySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := flakyCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if n <= 2 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"code":503,"message":"overloaded"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"title\":\"葬送的芙莉莲\",\"search_keywords\":[\"葬送的芙莉莲\"],\"type\":\"tv\",\"year\":\"2023\",\"season\":1,\"episode\":4}"}}]}`))
+	}))
+	defer flakySrv.Close()
+
+	svc.AI().retryDelay = 5 * time.Millisecond
+	_, _ = svc.SaveAIConfig(ctx, AIConfig{
+		Enabled:  true,
+		Priority: true,
+		Provider: "openai",
+		BaseURL:  flakySrv.URL,
+		APIKey:   "sk-test",
+		Model:    "gpt-4o-mini",
+	})
+
+	// With NoAIRetry=true (interactive filename test), 503 fails fast after 1 attempt without waiting.
+	flakyCalls.Store(0)
+	_, err = svc.AI().ExtractMediaName(WithNoAIRetry(ctx), AIConfig{
+		Enabled: true, Provider: "openai", BaseURL: flakySrv.URL, APIKey: "sk-test", Model: "gpt-4o-mini",
+	}, "", "test-ep4.mkv")
+	if err == nil || flakyCalls.Load() != 1 {
+		t.Fatalf("expected NoAIRetry fast-fail after 1 attempt, calls=%d err=%v", flakyCalls.Load(), err)
+	}
+
+	// With normal retry enabled, 503 retries and succeeds on attempt #3.
+	flakyCalls.Store(0)
+	ext, err := svc.AI().ExtractMediaName(ctx, AIConfig{
+		Enabled: true, Provider: "openai", BaseURL: flakySrv.URL, APIKey: "sk-test", Model: "gpt-4o-mini",
+	}, "", "test-ep4.mkv")
+	if err != nil || ext == nil || flakyCalls.Load() != 3 {
+		t.Fatalf("expected 503 retry success on 3rd attempt, calls=%d err=%v ext=%+v", flakyCalls.Load(), err, ext)
 	}
 }

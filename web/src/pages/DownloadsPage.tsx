@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
   ArrowDown,
@@ -18,6 +18,7 @@ import {
 import {
   ApiError,
   DownloaderDashboardData,
+  DownloaderStatus,
   MultiDownloadersResponse,
   TorrentItem,
   apiRequest,
@@ -51,6 +52,7 @@ export function DownloadsPage() {
   const [addPaused, setAddPaused] = useState(false)
   const [deleteFiles, setDeleteFiles] = useState(false)
   const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null)
+  const [lastFreeDisk, setLastFreeDisk] = useState(0)
 
   const dlSettingsQuery = useQuery({
     queryKey: ['settings-downloaders'],
@@ -68,6 +70,18 @@ export function DownloadsPage() {
 
   const activeClientId = selectedClientId || multiCfg?.defaultId || ''
   const activeClient = clients.find((c) => c.id === activeClientId) || clients[0]
+  const speedPollSec = multiCfg?.speedPollSeconds ?? 10
+
+  // Lightweight stats query decoupled from torrent list filter so top cards never vanish when switching filters.
+  const statsQuery = useQuery({
+    queryKey: ['downloader-stats', activeClientId],
+    queryFn: () => {
+      const qs = activeClientId ? `?id=${encodeURIComponent(activeClientId)}` : ''
+      return apiRequest<DownloaderStatus>(`/api/downloader/stats${qs}`)
+    },
+    placeholderData: keepPreviousData,
+    refetchInterval: speedPollSec > 0 ? speedPollSec * 1000 : false,
+  })
 
   const dlQuery = useQuery({
     queryKey: ['downloader-overview', activeClientId, filter, ignoreIsolation],
@@ -78,6 +92,7 @@ export function DownloadsPage() {
       if (ignoreIsolation) qs.set('ignoreIsolation', '1')
       return apiRequest<DownloaderDashboardData>(`/api/downloader/overview?${qs.toString()}`)
     },
+    placeholderData: keepPreviousData,
     refetchInterval: torrentPollSec > 0 ? torrentPollSec * 1000 : false,
   })
 
@@ -142,7 +157,30 @@ export function DownloadsPage() {
     },
   })
 
-  const status = dlQuery.data?.status
+  useEffect(() => {
+    setLastFreeDisk(0)
+  }, [activeClientId])
+
+  useEffect(() => {
+    const free = dlQuery.data?.status?.freeDiskBytes ?? 0
+    if (free > 0) {
+      setLastFreeDisk(free)
+    }
+  }, [dlQuery.data?.status?.freeDiskBytes])
+
+  const status: DownloaderStatus | undefined = useMemo(() => {
+    const ovSt = dlQuery.data?.status
+    const spSt = statsQuery.data
+    if (!ovSt && !spSt) return undefined
+    const base = ovSt ?? spSt!
+    return {
+      ...base,
+      online: spSt ? spSt.online : base.online,
+      downloadSpeed: spSt && spSt.online ? spSt.downloadSpeed : base.downloadSpeed,
+      uploadSpeed: spSt && spSt.online ? spSt.uploadSpeed : base.uploadSpeed,
+      freeDiskBytes: (ovSt?.freeDiskBytes ?? 0) > 0 ? ovSt!.freeDiskBytes : lastFreeDisk,
+    }
+  }, [dlQuery.data?.status, statsQuery.data, lastFreeDisk])
   const filteredTorrents = useMemo(() => {
     const list = dlQuery.data?.torrents || []
     const q = searchText.trim().toLowerCase()
@@ -202,7 +240,10 @@ export function DownloadsPage() {
           <Button
             variant="outline"
             size="sm"
-            onClick={() => void dlQuery.refetch()}
+            onClick={() => {
+              void statsQuery.refetch()
+              void dlQuery.refetch()
+            }}
             disabled={dlQuery.isFetching}
           >
             <RefreshCw className={`h-4 w-4 ${dlQuery.isFetching ? 'animate-spin' : ''}`} />
