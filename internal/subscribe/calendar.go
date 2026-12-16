@@ -5,10 +5,47 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 )
+
+var mikanEpKeyRe = regexp.MustCompile(`(?i)^S(\d+)E(\d+)$`)
+
+func parseMikanDownloadedEpisodes(rawJSON string, targetSeason int) []int {
+	if strings.TrimSpace(rawJSON) == "" {
+		return nil
+	}
+	var strKeys []string
+	if err := json.Unmarshal([]byte(rawJSON), &strKeys); err == nil && len(strKeys) > 0 {
+		out := make([]int, 0, len(strKeys))
+		seen := make(map[int]bool, len(strKeys))
+		for _, k := range strKeys {
+			k = strings.TrimSpace(k)
+			if m := mikanEpKeyRe.FindStringSubmatch(k); len(m) == 3 {
+				sNum, _ := strconv.Atoi(m[1])
+				eNum, _ := strconv.Atoi(m[2])
+				if eNum > 0 && (targetSeason <= 0 || sNum == targetSeason) && !seen[eNum] {
+					seen[eNum] = true
+					out = append(out, eNum)
+				}
+				continue
+			}
+			if eNum, err := strconv.Atoi(strings.TrimPrefix(strings.ToUpper(k), "E")); err == nil && eNum > 0 && !seen[eNum] {
+				seen[eNum] = true
+				out = append(out, eNum)
+			}
+		}
+		return out
+	}
+	var intSlice []int
+	if err := json.Unmarshal([]byte(rawJSON), &intSlice); err == nil {
+		return intSlice
+	}
+	return nil
+}
 
 type calendarSeasonGroup struct {
 	tmdbID             int
@@ -71,11 +108,11 @@ func (s *Service) GetCalendar(ctx context.Context) (*CalendarResponse, error) {
 			}
 	}
 
-	// Merge Mikan subscriptions (enabled) matching legacy MikanManager().get_calendar_mediainfos()
+	// Merge visible Mikan subscriptions (both "仅订阅" and "订阅和下载", excluding hidden posters).
 	rows, err := s.db.SQL().QueryContext(ctx, `
 		SELECT id, name, tmdb_id, season, poster_url, air_weekday, total_episodes, downloaded_episodes_json
 		FROM mikan_subscriptions
-		WHERE enabled = 1
+		WHERE hidden = 0
 		ORDER BY updated_at DESC`)
 	if err == nil {
 		defer func() { _ = rows.Close() }()
@@ -88,8 +125,7 @@ func (s *Service) GetCalendar(ctx context.Context) (*CalendarResponse, error) {
 			if season <= 0 {
 				season = 1
 			}
-			var dlSlice []int
-			_ = json.Unmarshal([]byte(dlJSON), &dlSlice)
+			dlSlice := parseMikanDownloadedEpisodes(dlJSON, season)
 			out.MikanWeekly = append(out.MikanWeekly, CalendarMikanItem{
 				ID:         id,
 				Name:       name,
@@ -176,7 +212,7 @@ func (s *Service) GetCalendar(ctx context.Context) (*CalendarResponse, error) {
 				if airDate == "" {
 					continue
 				}
-				title := fmt.Sprintf("%s 第%d季第%d集", grp.subName, grp.season, ep.EpisodeNumber)
+				title := fmt.Sprintf("%s 第%d季 第%d集", grp.subName, grp.season, ep.EpisodeNumber)
 				if grp.season == 1 {
 					title = fmt.Sprintf("%s 第%d集", grp.subName, ep.EpisodeNumber)
 				}

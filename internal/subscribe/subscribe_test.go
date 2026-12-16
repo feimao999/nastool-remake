@@ -144,3 +144,63 @@ func TestSubscriptionsAndCustomRSSTask(t *testing.T) {
 		t.Fatalf("expected LackEpisodes=[3] after RSS download, got %+v", updated)
 	}
 }
+
+func TestGetCalendarIncludesOnlyVisibleMikanSubs(t *testing.T) {
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	tmdbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/tv/316891/season/1":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name": "第 1 季",
+				"episodes": []map[string]any{
+					{"episode_number": 1, "name": "冷淡的佐藤同学", "air_date": "2026-10-06"},
+					{"episode_number": 2, "name": "第二次的初恋", "air_date": "2026-10-13"},
+				},
+			})
+		case "/tv/888888/season/1":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name": "第 1 季",
+				"episodes": []map[string]any{
+					{"episode_number": 1, "name": "隐藏番剧", "air_date": "2026-10-07"},
+				},
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+		}
+	}))
+	defer tmdbSrv.Close()
+
+	ctx := context.Background()
+	_ = database.SetConfig(ctx, "system.basic", map[string]any{"tmdbKey": "test-key"})
+
+	// Insert one "仅订阅" (enabled=0, hidden=0) Mikan sub with S01E01 downloaded, and one hidden (enabled=1, hidden=1) sub.
+	_, err = database.SQL().ExecContext(ctx, `
+		INSERT INTO mikan_subscriptions (id, rss_url, name, tmdb_id, season, enabled, hidden, total_episodes, downloaded_episodes_json, created_at, updated_at)
+		VALUES
+			('m1', 'https://mikan.test/1', '冷淡的佐藤同学只对我撒娇', 316891, 1, 0, 0, 12, '["S01E01"]', '2026-10-01', '2026-10-01'),
+			('m2', 'https://mikan.test/2', '已隐藏测试番', 888888, 1, 1, 1, 12, '[]', '2026-10-01', '2026-10-01')
+	`)
+	if err != nil {
+		t.Fatalf("insert mikan subs: %v", err)
+	}
+
+	recSvc := recognizer.NewService(database)
+	recSvc.SetTMDBBaseURL(tmdbSrv.URL)
+	svc := NewService(database, recSvc, nil, nil)
+
+	cal, err := svc.GetCalendar(ctx)
+	if err != nil {
+		t.Fatalf("GetCalendar failed: %v", err)
+	}
+	if len(cal.Events) != 2 {
+		t.Fatalf("expected 2 events from visible 仅订阅 Mikan sub (excluding hidden), got %d: %+v", len(cal.Events), cal.Events)
+	}
+	if !cal.Events[0].Downloaded || cal.Events[1].Downloaded {
+		t.Fatalf("expected E01 downloaded=true and E02 downloaded=false, got E01=%v E02=%v", cal.Events[0].Downloaded, cal.Events[1].Downloaded)
+	}
+}

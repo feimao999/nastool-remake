@@ -32,9 +32,17 @@ func TestFormatRelativeDestAndSubtitles(t *testing.T) {
 	}
 
 	gotTV := FormatRelativeDest(DefaultTVFormat, parsed, info, true)
-	wantTV := filepath.Join("庆余年 (2019)", "Season 02", "庆余年 - S02E12 - 第 12 集")
+	wantTV := filepath.Join("庆余年 (2019)", "Season 02", "庆余年 - S02E12 - 第12集")
 	if gotTV != wantTV {
 		t.Fatalf("FormatRelativeDest TV = %q, want %q", gotTV, wantTV)
+	}
+
+	parsedTVPart := parsed
+	parsedTVPart.Part = "Part1"
+	gotTVPart := FormatRelativeDest(DefaultTVFormat, parsedTVPart, info, true)
+	wantTVPart := filepath.Join("庆余年 (2019)", "Season 02", "庆余年-Part1 - S02E12 - 第12集")
+	if gotTVPart != wantTVPart {
+		t.Fatalf("FormatRelativeDest TV with part = %q, want %q", gotTVPart, wantTVPart)
 	}
 
 	parsedMovie := recognizer.ParsedMeta{
@@ -52,6 +60,14 @@ func TestFormatRelativeDestAndSubtitles(t *testing.T) {
 	wantMovie := filepath.Join("流浪地球2 (2023)", "流浪地球2 (2023) - 2160p")
 	if gotMovie != wantMovie {
 		t.Fatalf("FormatRelativeDest Movie = %q, want %q", gotMovie, wantMovie)
+	}
+
+	parsedMoviePart := parsedMovie
+	parsedMoviePart.Part = "CD1"
+	gotMoviePart := FormatRelativeDest(DefaultMovieFormat, parsedMoviePart, infoMovie, false)
+	wantMoviePart := filepath.Join("流浪地球2 (2023)", "流浪地球2-CD1 (2023) - 2160p")
+	if gotMoviePart != wantMoviePart {
+		t.Fatalf("FormatRelativeDest Movie with part = %q, want %q", gotMoviePart, wantMoviePart)
 	}
 
 	// Subtitle transfer check
@@ -213,8 +229,8 @@ func TestCollectionTransferScrapingUnmatchedAndWatcher(t *testing.T) {
 		filepath.Join(showDir, "fanart.jpg"),
 		filepath.Join(showDir, "文件夹内容说明.txt"),
 		filepath.Join(showDir, "Season 01", "season.nfo"),
-		filepath.Join(showDir, "Season 01", "葬送的芙莉莲 - S01E01 - 第 01 集.mkv"),
-		filepath.Join(showDir, "Season 01", "葬送的芙莉莲 - S01E01 - 第 01 集.nfo"),
+		filepath.Join(showDir, "Season 01", "葬送的芙莉莲 - S01E01 - 第01集.mkv"),
+		filepath.Join(showDir, "Season 01", "葬送的芙莉莲 - S01E01 - 第01集.nfo"),
 	} {
 		if _, err := os.Stat(mustExist); err != nil {
 			t.Fatalf("expected artifact missing (%s): %v", mustExist, err)

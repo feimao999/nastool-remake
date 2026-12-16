@@ -95,10 +95,10 @@ func (s *Service) GetSettings(ctx context.Context) (Settings, error) {
 	if cfg.OverwriteMode == "" {
 		cfg.OverwriteMode = OverwriteSize
 	}
-	if strings.TrimSpace(cfg.MovieFormat) == "" {
+	if strings.TrimSpace(cfg.MovieFormat) == "" || strings.TrimSpace(cfg.MovieFormat) == legacyDefaultMovieFmt {
 		cfg.MovieFormat = DefaultMovieFormat
 	}
-	if strings.TrimSpace(cfg.TVFormat) == "" {
+	if strings.TrimSpace(cfg.TVFormat) == "" || strings.TrimSpace(cfg.TVFormat) == legacyDefaultTVFmt {
 		cfg.TVFormat = DefaultTVFormat
 	}
 	cfg.MediaRefreshMode = normalizeRefreshMode(cfg.MediaRefreshMode, cfg.RefreshMediaServer)

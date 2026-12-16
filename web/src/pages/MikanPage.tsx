@@ -126,6 +126,7 @@ export function MikanPage() {
   const [tab, setTab] = useState<MikanTab>('subs')
   const [notice, setNotice] = useState('')
   const [errorMsg, setErrorMsg] = useState('')
+  const [dialogFeedback, setDialogFeedback] = useState<{ ok: boolean; msg: string } | null>(null)
   const [selectMode, setSelectMode] = useState(false)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [showHidden, setShowHidden] = useState(false)
@@ -243,14 +244,40 @@ export function MikanPage() {
     }
   }, [settingsQuery.data, settingsDraft])
 
-  function flash(msg: string) {
+  function flash(msg: string, forceOuter = false) {
+    if (!forceOuter && detailDlgRef.current?.open) {
+      setDialogFeedback({ ok: true, msg })
+      return
+    }
     setErrorMsg('')
     setNotice(msg)
   }
 
   function flashErr(err: unknown) {
+    const msg = err instanceof Error ? err.message : '操作失败'
+    if (detailDlgRef.current?.open) {
+      setDialogFeedback({ ok: false, msg })
+      return
+    }
     setNotice('')
-    setErrorMsg(err instanceof Error ? err.message : '操作失败')
+    setErrorMsg(msg)
+  }
+
+  function syncSubDownloadState(updated: MikanSubscription) {
+    setActiveSub(updated)
+    setEditSub((prev) =>
+      prev && prev.id === updated.id
+        ? {
+            ...prev,
+            downloadedEnclosures: updated.downloadedEnclosures,
+            downloadedEpisodes: updated.downloadedEpisodes,
+            episodeVersions: updated.episodeVersions,
+            failedEnclosures: updated.failedEnclosures,
+            downloadCount: updated.downloadCount,
+            updatedAt: updated.updatedAt,
+          }
+        : updated,
+    )
   }
 
   const createMutation = useMutation({
@@ -271,6 +298,7 @@ export function MikanPage() {
       }),
     onSuccess: (res) => {
       void qc.invalidateQueries({ queryKey: ['mikan-subs'] })
+      void qc.invalidateQueries({ queryKey: ['subscribe-calendar'] })
       addDlgRef.current?.close()
       setAddPreview(null)
       flash(
@@ -307,6 +335,7 @@ export function MikanPage() {
     onSuccess: (res) => {
       void qc.invalidateQueries({ queryKey: ['mikan-subs'] })
       void qc.invalidateQueries({ queryKey: ['mikan-history'] })
+      void qc.invalidateQueries({ queryKey: ['subscribe-calendar'] })
       if (activeSub?.id) {
         void qc.invalidateQueries({ queryKey: ['mikan-missing', activeSub.id] })
       }
@@ -327,6 +356,7 @@ export function MikanPage() {
         setEditSub(updated)
       }
       void qc.invalidateQueries({ queryKey: ['mikan-subs'] })
+      void qc.invalidateQueries({ queryKey: ['subscribe-calendar'] })
     },
     onError: flashErr,
   })
@@ -337,9 +367,11 @@ export function MikanPage() {
       if (activeSub?.id === id) {
         detailDlgRef.current?.close()
         setActiveSub(null)
+        setDialogFeedback(null)
       }
       void qc.invalidateQueries({ queryKey: ['mikan-subs'] })
-      flash('已删除该 Mikan 订阅')
+      void qc.invalidateQueries({ queryKey: ['subscribe-calendar'] })
+      flash('已删除该 Mikan 订阅', true)
     },
     onError: flashErr,
   })
@@ -373,28 +405,37 @@ export function MikanPage() {
       }
       setSelectedIds([])
       void qc.invalidateQueries({ queryKey: ['mikan-subs'] })
+      void qc.invalidateQueries({ queryKey: ['subscribe-calendar'] })
       flash(`批量「${labelMap[action] || action}」完成，影响 ${res.affected} 项`)
     },
     onError: flashErr,
   })
 
   const updateSubMutation = useMutation({
-    mutationFn: (sub: MikanSubscription) =>
-      apiRequest<MikanSubscription>(`/api/mikan/subs/${sub.id}`, {
+    mutationFn: (vars: { sub: MikanSubscription; closeOnSuccess?: boolean; label?: string }) =>
+      apiRequest<MikanSubscription>(`/api/mikan/subs/${vars.sub.id}`, {
         method: 'PUT',
-        body: JSON.stringify(sub),
+        body: JSON.stringify(vars.sub),
       }),
-    onSuccess: (updated, submitted) => {
-      const rssChanged = Boolean(activeSub && activeSub.rssUrl !== submitted.rssUrl)
+    onSuccess: (updated, vars) => {
+      const rssChanged = Boolean(activeSub && activeSub.rssUrl !== vars.sub.rssUrl)
       setActiveSub(updated)
       setEditSub(updated)
       setRescrapeSeason(String(updated.season || 1))
       void qc.invalidateQueries({ queryKey: ['mikan-subs'] })
       void qc.invalidateQueries({ queryKey: ['mikan-missing', updated.id] })
+      void qc.invalidateQueries({ queryKey: ['subscribe-calendar'] })
       if (rssChanged) {
         void qc.invalidateQueries({ queryKey: ['mikan-preview', updated.id] })
       }
-      flash(`已保存《${updated.name}》配置`)
+      const suffix = vars.label || '配置'
+      if (vars.closeOnSuccess) {
+        setDialogFeedback(null)
+        detailDlgRef.current?.close()
+        flash(`已保存《${updated.name}》${suffix}`, true)
+      } else {
+        flash(`已保存《${updated.name}》${suffix}`)
+      }
     },
     onError: flashErr,
   })
@@ -417,6 +458,7 @@ export function MikanPage() {
       void qc.invalidateQueries({ queryKey: ['mikan-subs'] })
       void qc.invalidateQueries({ queryKey: ['mikan-missing', updated.id] })
       void qc.invalidateQueries({ queryKey: ['mikan-tmdb-episodes', updated.id] })
+      void qc.invalidateQueries({ queryKey: ['subscribe-calendar'] })
       flash(
         `已重新匹配 TMDB：《${updated.name}》S${String(updated.season).padStart(2, '0')}（共 ${updated.totalEpisodes} 集）`,
       )
@@ -437,14 +479,18 @@ export function MikanPage() {
         body: JSON.stringify(vars),
       }),
     onSuccess: (updated, vars) => {
-      setActiveSub(updated)
-      setEditSub(updated)
+      syncSubDownloadState(updated)
       void qc.invalidateQueries({ queryKey: ['mikan-subs'] })
       void qc.invalidateQueries({ queryKey: ['mikan-missing', updated.id] })
+      void qc.invalidateQueries({ queryKey: ['subscribe-calendar'] })
       if (vars.action === 'clear_history') {
         flash(`已清空《${updated.name}》的已下记录，下次检查可重新下载`)
       } else if (vars.action === 'reset_failed') {
         flash('已重置下载失败重试计数')
+      } else if (vars.action === 'mark_downloaded') {
+        flash(vars.episodeKeys && vars.episodeKeys.length > 1 ? '已批量标记为已下载' : '已标记为已下载')
+      } else if (vars.action === 'unmark_downloaded') {
+        flash(vars.episodeKeys && vars.episodeKeys.length > 1 ? '已批量取消已下载标记' : '已取消已下载标记')
       }
     },
     onError: flashErr,
@@ -452,14 +498,19 @@ export function MikanPage() {
 
   const downloadItemMutation = useMutation({
     mutationFn: (vars: { enclosure: string; title: string }) =>
-      apiRequest(`/api/mikan/subs/${activeSub?.id}/download`, {
+      apiRequest<{ ok: boolean; subscription?: MikanSubscription }>(`/api/mikan/subs/${activeSub?.id}/download`, {
         method: 'POST',
         body: JSON.stringify(vars),
       }),
-    onSuccess: () => {
+    onSuccess: (res) => {
+      if (res.subscription) {
+        syncSubDownloadState(res.subscription)
+      }
       void qc.invalidateQueries({ queryKey: ['mikan-subs'] })
       void qc.invalidateQueries({ queryKey: ['mikan-missing', activeSub?.id] })
-      flash('已推送单集下载任务到下载器')
+      void qc.invalidateQueries({ queryKey: ['mikan-tmdb-episodes', activeSub?.id] })
+      void qc.invalidateQueries({ queryKey: ['subscribe-calendar'] })
+      flash('已推送单集下载任务到下载器并标记为已下载')
     },
     onError: flashErr,
   })
@@ -508,6 +559,7 @@ export function MikanPage() {
     onSuccess: (res) => {
       void qc.invalidateQueries({ queryKey: ['mikan-history'] })
       void qc.invalidateQueries({ queryKey: ['mikan-subs'] })
+      void qc.invalidateQueries({ queryKey: ['subscribe-calendar'] })
       flash(`已重新订阅：《${res.item.name}》（${res.item.enabled ? '订阅和下载' : '仅订阅'}）`)
     },
     onError: flashErr,
@@ -533,6 +585,7 @@ export function MikanPage() {
     setRescrapeSeason(String(sub.season || 1))
     setViewedTMDBSeason(sub.season || 1)
     setPreviewStatusFilter('all')
+    setDialogFeedback(null)
     setDetailTab(initialTab)
     detailDlgRef.current?.showModal()
   }
@@ -1094,7 +1147,7 @@ export function MikanPage() {
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
           {WEEKDAYS.map((day) => {
-            const list = subs.filter((s) => (s.airWeekday ?? -1) === day.id)
+            const list = visibleSubs.filter((s) => (s.airWeekday ?? -1) === day.id)
             return (
               <Card key={day.id}>
                 <CardHeader className="pb-2">
@@ -1711,6 +1764,28 @@ export function MikanPage() {
               </div>
             </div>
 
+            {dialogFeedback ? (
+              <div
+                role="status"
+                className={cn(
+                  'flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs font-medium',
+                  dialogFeedback.ok
+                    ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                    : 'border-rose-500/35 bg-rose-500/12 text-rose-700 dark:text-rose-300',
+                )}
+              >
+                <span>{dialogFeedback.msg}</span>
+                <button
+                  type="button"
+                  onClick={() => setDialogFeedback(null)}
+                  aria-label="关闭提示"
+                  className="shrink-0 opacity-70 hover:opacity-100 cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ) : null}
+
             <div className="tablist-scroll" role="tablist" aria-label="番剧编辑页签">
               <button
                 type="button"
@@ -1953,7 +2028,13 @@ export function MikanPage() {
                       <Button
                         type="button"
                         size="sm"
-                        onClick={() => updateSubMutation.mutate(editSub)}
+                        onClick={() =>
+                          updateSubMutation.mutate({
+                            sub: editSub,
+                            closeOnSuccess: true,
+                            label: '配置',
+                          })
+                        }
                         disabled={updateSubMutation.isPending}
                       >
                         保存修改
@@ -2161,7 +2242,13 @@ export function MikanPage() {
                       <Button
                         type="button"
                         size="sm"
-                        onClick={() => updateSubMutation.mutate(editSub)}
+                        onClick={() =>
+                          updateSubMutation.mutate({
+                            sub: editSub,
+                            closeOnSuccess: false,
+                            label: '过滤规则',
+                          })
+                        }
                         disabled={updateSubMutation.isPending}
                       >
                         保存过滤规则

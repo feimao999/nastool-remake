@@ -371,9 +371,11 @@ func (s *Service) RecognizeWithOptions(ctx context.Context, input string, hintTM
 	// Helper to run two-phase AI recognition (extract clean queries -> TMDB lookup -> AI select).
 	runAIRecognition := func(modeLabel string) (*RecognizeResult, bool) {
 		normAI := NormalizeAIConfig(aiCfg)
-		s.logAI("INFO", "[%s] 输入: %q | 规则预解析: title=%q year=%q type=%s queries=%v | 模型: %s/%s | 原生联网=%v Tavily=%v",
-			modeLabel, input, parsed.Title, parsed.Year, parsed.Type, parsed.SearchQueries,
-			normAI.Provider, normAI.Model, normAI.WebSearch && normAI.Provider != "local", normAI.TavilyEnabled && normAI.TavilyAPIKey != "")
+		if !normAI.CompactLog {
+			s.logAI("INFO", "[%s] 输入: %q | 规则预解析: title=%q year=%q type=%s queries=%v | 模型: %s/%s | 原生联网=%v Tavily=%v",
+				modeLabel, input, parsed.Title, parsed.Year, parsed.Type, parsed.SearchQueries,
+				normAI.Provider, normAI.Model, normAI.WebSearch && normAI.Provider != "local", normAI.TavilyEnabled && normAI.TavilyAPIKey != "")
+		}
 		extracted, err := s.ai.ExtractMediaName(ctx, aiCfg, proxy, input)
 		if err != nil {
 			res.Warnings = append(res.Warnings, "AI 第一阶段解析失败: "+err.Error())
@@ -415,8 +417,10 @@ func (s *Service) RecognizeWithOptions(ctx context.Context, input string, hintTM
 			}
 			addCands(cands)
 		}
-		s.logAI("INFO", "[AI 关键词查 TMDB] 提取片名=%q 英文名=%q 关键词=%v | 汇总候选=%d 条",
-			extracted.Title, extracted.EnTitle, aiQueries, len(collectedCandidates))
+		if !normAI.CompactLog {
+			s.logAI("INFO", "[AI 关键词查 TMDB] 提取片名=%q 英文名=%q 关键词=%v | 汇总候选=%d 条",
+				extracted.Title, extracted.EnTitle, aiQueries, len(collectedCandidates))
+		}
 
 		if len(collectedCandidates) == 0 {
 			s.logAI("WARN", "[AI 识别未匹配] TMDB 未返回任何候选结果")

@@ -501,6 +501,7 @@ export function AISettingsPanel() {
   const [tavilyEnabled, setTavilyEnabled] = useState(false)
   const [tavilyApiKey, setTavilyApiKey] = useState('')
   const [smartEpisodeOffset, setSmartEpisodeOffset] = useState(false)
+  const [compactLog, setCompactLog] = useState(false)
   const [collectionGuideTxt, setCollectionGuideTxt] = useState(true)
   const [availableModels, setAvailableModels] = useState<string[]>([])
   const [manualModelInput, setManualModelInput] = useState(false)
@@ -519,6 +520,7 @@ export function AISettingsPanel() {
     setWebSearch(c.webSearch)
     setTavilyEnabled(c.tavilyEnabled)
     setSmartEpisodeOffset(Boolean(c.smartEpisodeOffset))
+    setCompactLog(Boolean(c.compactLog))
     setApiKey(c.hasApiKey ? SECRET_UNCHANGED : '')
     setTavilyApiKey(c.hasTavilyKey ? SECRET_UNCHANGED : '')
     hydratedRef.current = true
@@ -549,6 +551,7 @@ export function AISettingsPanel() {
     tavilyEnabled,
     tavilyApiKey,
     smartEpisodeOffset,
+    compactLog,
   })
 
   const fetchModelsMutation = useMutation({
@@ -797,6 +800,15 @@ export function AISettingsPanel() {
                 </p>
               </div>
               <Switch checked={tavilyEnabled} onCheckedChange={setTavilyEnabled} label="Tavily 回退" />
+            </div>
+            <div className="flex items-center justify-between rounded-xl border border-[var(--color-border)] px-3.5 py-2.5">
+              <div>
+                <p className="text-sm font-medium">缩减 AI 日志</p>
+                <p className="text-xs text-[var(--color-muted)]">
+                  开启后不再向实时日志输出完整提示词、AI 原始返回及 Tavily 搜索明细，仅保留成功调用 AI 与识别结果提示
+                </p>
+              </div>
+              <Switch checked={compactLog} onCheckedChange={setCompactLog} label="缩减 AI 日志" />
             </div>
           </div>
 

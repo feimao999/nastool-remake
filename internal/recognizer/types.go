@@ -206,6 +206,7 @@ type AIConfig struct {
 	TavilyEnabled      bool   `json:"tavilyEnabled"`
 	TavilyAPIKey       string `json:"tavilyApiKey,omitempty"`
 	SmartEpisodeOffset bool   `json:"smartEpisodeOffset"`
+	CompactLog         bool   `json:"compactLog"`
 }
 
 // AIConfigView is safe for returning to the UI without exposing secrets.
@@ -220,6 +221,7 @@ type AIConfigView struct {
 	TavilyEnabled      bool   `json:"tavilyEnabled"`
 	HasTavilyKey       bool   `json:"hasTavilyKey"`
 	SmartEpisodeOffset bool   `json:"smartEpisodeOffset"`
+	CompactLog         bool   `json:"compactLog"`
 }
 
 // CategoryRule defines ordered secondary directory classification rules.

@@ -168,7 +168,7 @@ export function SubscribeCalendarView({ onSelectTVSub }: SubscribeCalendarViewPr
       {calendarQuery.isPending ? (
         <Card>
           <CardContent className="py-12 text-center text-sm text-[var(--color-muted)]">
-            正在聚合电影、电视剧与 Mikan 的 TMDB 首播日历...
+            正在聚合电视剧与 Mikan 的 TMDB 首播日历...
           </CardContent>
         </Card>
       ) : (
@@ -321,7 +321,7 @@ export function SubscribeCalendarView({ onSelectTVSub }: SubscribeCalendarViewPr
 
           {monthEvents.length === 0 ? (
             <p className="hidden text-center text-xs text-[var(--color-muted)] md:block">
-              本月暂无电影上映或电视剧/Mikan 分集首播记录（可通过上方月份切换或绑定 TMDB ID 查看）
+              本月暂无电视剧 / Mikan 分集首播记录（可通过上方月份切换或绑定 TMDB ID 查看）
             </p>
           ) : null}
         </>

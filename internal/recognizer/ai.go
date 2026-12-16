@@ -153,6 +153,7 @@ func (c AIConfig) ToView() AIConfigView {
 		TavilyEnabled:      norm.TavilyEnabled,
 		HasTavilyKey:       norm.TavilyAPIKey != "",
 		SmartEpisodeOffset: norm.SmartEpisodeOffset,
+		CompactLog:         norm.CompactLog,
 	}
 }
 
@@ -371,10 +372,14 @@ func (a *AIClient) ExtractMediaName(ctx context.Context, cfg AIConfig, proxyURL,
 
 	if useNativeSearch {
 		if a.isSearchCooledDown(norm) {
-			a.emitLog("INFO", "[AI Stage1] 模型原生联网搜索处于 600s 冷却期内，将回退至 Tavily/离线模式")
+			if !norm.CompactLog {
+				a.emitLog("INFO", "[AI Stage1] 模型原生联网搜索处于 600s 冷却期内，将回退至 Tavily/离线模式")
+			}
 		} else {
-			a.emitLog("INFO", "[AI Stage1 发送提示词 (原生联网)] provider=%s model=%s\n--- System Prompt ---\n%s\n--- User Prompt ---\n%s",
-				norm.Provider, norm.Model, prompt, userMsg)
+			if !norm.CompactLog {
+				a.emitLog("INFO", "[AI Stage1 发送提示词 (原生联网)] provider=%s model=%s\n--- System Prompt ---\n%s\n--- User Prompt ---\n%s",
+					norm.Provider, norm.Model, prompt, userMsg)
+			}
 			start := time.Now()
 			raw, err = a.complete(ctx, norm, proxyURL, prompt, userMsg, true, true, 0)
 			elapsed := time.Since(start).Round(time.Millisecond)
@@ -382,6 +387,8 @@ func (a *AIClient) ExtractMediaName(ctx context.Context, cfg AIConfig, proxyURL,
 				a.emitLog("WARN", "[AI Stage1 原生联网调用失败] 耗时 %s | 错误: %v（已触发 600s 冷却并尝试降级）", elapsed, err)
 				a.markSearchCooldown(norm)
 				raw = ""
+			} else if norm.CompactLog {
+				a.emitLog("INFO", "[AI 调用成功] Stage1 (%s/%s · 原生联网) 耗时 %s | 输入: %q", norm.Provider, norm.Model, elapsed, filename)
 			} else {
 				a.emitLog("INFO", "[AI Stage1 返回结果 (原生联网)] 耗时 %s\n%s", elapsed, raw)
 			}
@@ -389,15 +396,19 @@ func (a *AIClient) ExtractMediaName(ctx context.Context, cfg AIConfig, proxyURL,
 	}
 
 	if raw == "" {
+		usedTavily := false
 		if norm.TavilyEnabled && norm.TavilyAPIKey != "" {
-			if ctxText := a.searchTavilyContext(ctx, norm.TavilyAPIKey, proxyURL, filename); ctxText != "" {
+			if ctxText := a.searchTavilyContext(ctx, norm.TavilyAPIKey, proxyURL, filename, norm.CompactLog); ctxText != "" {
+				usedTavily = true
 				userMsg += "\n\nWeb search reference results (for verifying official Chinese/original title & release year):\n" + ctxText
 			}
-		} else {
+		} else if !norm.CompactLog {
 			a.emitLog("INFO", "[Tavily] 未启用或未配置 Tavily API Key，跳过 Tavily 联网搜索")
 		}
-		a.emitLog("INFO", "[AI Stage1 发送提示词] provider=%s model=%s webSearch=false\n--- System Prompt ---\n%s\n--- User Prompt ---\n%s",
-			norm.Provider, norm.Model, prompt, userMsg)
+		if !norm.CompactLog {
+			a.emitLog("INFO", "[AI Stage1 发送提示词] provider=%s model=%s webSearch=false\n--- System Prompt ---\n%s\n--- User Prompt ---\n%s",
+				norm.Provider, norm.Model, prompt, userMsg)
+		}
 		start := time.Now()
 		raw, err = a.complete(ctx, norm, proxyURL, prompt, userMsg, true, false, 0)
 		elapsed := time.Since(start).Round(time.Millisecond)
@@ -405,7 +416,15 @@ func (a *AIClient) ExtractMediaName(ctx context.Context, cfg AIConfig, proxyURL,
 			a.emitLog("ERROR", "[AI Stage1 调用失败] 耗时 %s | 错误: %v", elapsed, err)
 			return nil, err
 		}
-		a.emitLog("INFO", "[AI Stage1 返回结果] 耗时 %s\n%s", elapsed, raw)
+		if norm.CompactLog {
+			searchTag := ""
+			if usedTavily {
+				searchTag = " · 含Tavily"
+			}
+			a.emitLog("INFO", "[AI 调用成功] Stage1 (%s/%s%s) 耗时 %s | 输入: %q", norm.Provider, norm.Model, searchTag, elapsed, filename)
+		} else {
+			a.emitLog("INFO", "[AI Stage1 返回结果] 耗时 %s\n%s", elapsed, raw)
+		}
 	}
 
 	jsonStr, ok := extractJSON(raw)
@@ -442,8 +461,10 @@ func (a *AIClient) SelectTMDBCandidate(ctx context.Context, cfg AIConfig, proxyU
 		"tmdb_candidates": candidates,
 	}
 	encoded, _ := json.Marshal(payload)
-	a.emitLog("INFO", "[AI Stage2 候选匹配发送提示词] provider=%s model=%s | 候选数=%d\n--- System Prompt ---\n%s\n--- User Payload ---\n%s",
-		norm.Provider, norm.Model, len(candidates), prompt, string(encoded))
+	if !norm.CompactLog {
+		a.emitLog("INFO", "[AI Stage2 候选匹配发送提示词] provider=%s model=%s | 候选数=%d\n--- System Prompt ---\n%s\n--- User Payload ---\n%s",
+			norm.Provider, norm.Model, len(candidates), prompt, string(encoded))
+	}
 	start := time.Now()
 	raw, err := a.complete(ctx, norm, proxyURL, prompt, string(encoded), true, false, 0)
 	elapsed := time.Since(start).Round(time.Millisecond)
@@ -451,7 +472,11 @@ func (a *AIClient) SelectTMDBCandidate(ctx context.Context, cfg AIConfig, proxyU
 		a.emitLog("ERROR", "[AI Stage2 候选匹配调用失败] 耗时 %s | 错误: %v", elapsed, err)
 		return nil, err
 	}
-	a.emitLog("INFO", "[AI Stage2 候选匹配返回结果] 耗时 %s\n%s", elapsed, raw)
+	if norm.CompactLog {
+		a.emitLog("INFO", "[AI 调用成功] Stage2 候选匹配 (%s/%s · %d条候选) 耗时 %s", norm.Provider, norm.Model, len(candidates), elapsed)
+	} else {
+		a.emitLog("INFO", "[AI Stage2 候选匹配返回结果] 耗时 %s\n%s", elapsed, raw)
+	}
 	jsonStr, ok := extractJSON(raw)
 	if !ok {
 		a.emitLog("WARN", "[AI Stage2 解析异常] 未返回有效 JSON")
@@ -553,8 +578,10 @@ func (a *AIClient) ResolveCourEpisodeOffset(
 	var raw string
 	var err error
 	if useNative && !a.isSearchCooledDown(norm) {
-		a.emitLog("INFO", "[AI 季集偏移推算 (原生联网)] 剧名=%s S%02d | model=%s\n--- User Prompt ---\n%s",
-			showTitle, subSeason, norm.Model, userMsg)
+		if !norm.CompactLog {
+			a.emitLog("INFO", "[AI 季集偏移推算 (原生联网)] 剧名=%s S%02d | model=%s\n--- User Prompt ---\n%s",
+				showTitle, subSeason, norm.Model, userMsg)
+		}
 		start := time.Now()
 		raw, err = a.complete(ctx, norm, proxyURL, systemPrompt, userMsg, true, true, 0)
 		elapsed := time.Since(start).Round(time.Millisecond)
@@ -562,6 +589,8 @@ func (a *AIClient) ResolveCourEpisodeOffset(
 			a.emitLog("WARN", "[AI 季集偏移原生联网失败] 耗时 %s | %v", elapsed, err)
 			a.markSearchCooldown(norm)
 			raw = ""
+		} else if norm.CompactLog {
+			a.emitLog("INFO", "[AI 调用成功] 季集偏移推算 (%s/%s · 原生联网) 剧名=%s S%02d | 耗时 %s", norm.Provider, norm.Model, showTitle, subSeason, elapsed)
 		} else {
 			a.emitLog("INFO", "[AI 季集偏移返回] 耗时 %s\n%s", elapsed, raw)
 		}
@@ -569,12 +598,14 @@ func (a *AIClient) ResolveCourEpisodeOffset(
 	if raw == "" {
 		if norm.TavilyEnabled && norm.TavilyAPIKey != "" {
 			q := strings.TrimSpace(showTitle + " season " + fmt.Sprintf("%d", subSeason) + " episodes")
-			if ctxText := a.searchTavilyContext(ctx, norm.TavilyAPIKey, proxyURL, q); ctxText != "" {
+			if ctxText := a.searchTavilyContext(ctx, norm.TavilyAPIKey, proxyURL, q, norm.CompactLog); ctxText != "" {
 				userMsg += "\n\nWeb search context:\n" + ctxText
 			}
 		}
-		a.emitLog("INFO", "[AI 季集偏移推算发送提示词] 剧名=%s S%02d | model=%s\n--- System Prompt ---\n%s\n--- User Prompt ---\n%s",
-			showTitle, subSeason, norm.Model, systemPrompt, userMsg)
+		if !norm.CompactLog {
+			a.emitLog("INFO", "[AI 季集偏移推算发送提示词] 剧名=%s S%02d | model=%s\n--- System Prompt ---\n%s\n--- User Prompt ---\n%s",
+				showTitle, subSeason, norm.Model, systemPrompt, userMsg)
+		}
 		start := time.Now()
 		raw, err = a.complete(ctx, norm, proxyURL, systemPrompt, userMsg, true, false, 0)
 		elapsed := time.Since(start).Round(time.Millisecond)
@@ -582,7 +613,11 @@ func (a *AIClient) ResolveCourEpisodeOffset(
 			a.emitLog("ERROR", "[AI 季集偏移调用失败] 耗时 %s | %v", elapsed, err)
 			return 0
 		}
-		a.emitLog("INFO", "[AI 季集偏移返回] 耗时 %s\n%s", elapsed, raw)
+		if norm.CompactLog {
+			a.emitLog("INFO", "[AI 调用成功] 季集偏移推算 (%s/%s) 剧名=%s S%02d | 耗时 %s", norm.Provider, norm.Model, showTitle, subSeason, elapsed)
+		} else {
+			a.emitLog("INFO", "[AI 季集偏移返回] 耗时 %s\n%s", elapsed, raw)
+		}
 	}
 
 	jsonStr, ok := extractJSON(raw)
@@ -780,22 +815,28 @@ func (a *AIClient) callGemini(ctx context.Context, client *http.Client, cfg AICo
 	return sb.String(), nil
 }
 
-func (a *AIClient) searchTavilyContext(ctx context.Context, apiKey, proxyURL, source string) string {
+func (a *AIClient) searchTavilyContext(ctx context.Context, apiKey, proxyURL, source string, compactLog bool) string {
 	query := buildTavilyQuery(source)
 	if query == "" {
-		a.emitLog("INFO", "[Tavily] 清洗后的搜索词为空，跳过搜索")
+		if !compactLog {
+			a.emitLog("INFO", "[Tavily] 清洗后的搜索词为空，跳过搜索")
+		}
 		return ""
 	}
 
 	a.mu.Lock()
 	if entry, ok := a.tavilyCache[query]; ok && time.Since(entry.at) < 2*time.Hour {
 		a.mu.Unlock()
-		a.emitLog("INFO", "[Tavily 命中 2 小时内存缓存] 搜索词: %q\n--- 缓存摘要 ---\n%s", query, entry.text)
+		if !compactLog {
+			a.emitLog("INFO", "[Tavily 命中 2 小时内存缓存] 搜索词: %q\n--- 缓存摘要 ---\n%s", query, entry.text)
+		}
 		return entry.text
 	}
 	a.mu.Unlock()
 
-	a.emitLog("INFO", "[Tavily 发起实时联网搜索] 搜索词: %q", query)
+	if !compactLog {
+		a.emitLog("INFO", "[Tavily 发起实时联网搜索] 搜索词: %q", query)
+	}
 	start := time.Now()
 	client := buildHTTPClient(a.tavilyEndpoint, proxyURL, 15*time.Second)
 	payload := map[string]any{
@@ -807,7 +848,9 @@ func (a *AIClient) searchTavilyContext(ctx context.Context, apiKey, proxyURL, so
 	raw, _ := json.Marshal(payload)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.tavilyEndpoint, bytes.NewReader(raw))
 	if err != nil {
-		a.emitLog("WARN", "[Tavily 请求构造失败] %v", err)
+		if !compactLog {
+			a.emitLog("WARN", "[Tavily 请求构造失败] %v", err)
+		}
 		return ""
 	}
 	req.Header.Set("Content-Type", "application/json")
@@ -816,7 +859,9 @@ func (a *AIClient) searchTavilyContext(ctx context.Context, apiKey, proxyURL, so
 	respBody, err := doAIRequest(client, req)
 	elapsed := time.Since(start).Round(time.Millisecond)
 	if err != nil {
-		a.emitLog("WARN", "[Tavily 搜索失败] 搜索词: %q | 耗时 %s | 错误: %v", query, elapsed, err)
+		if !compactLog {
+			a.emitLog("WARN", "[Tavily 搜索失败] 搜索词: %q | 耗时 %s | 错误: %v", query, elapsed, err)
+		}
 		return ""
 	}
 	var res struct {
@@ -828,7 +873,9 @@ func (a *AIClient) searchTavilyContext(ctx context.Context, apiKey, proxyURL, so
 		} `json:"results"`
 	}
 	if err := json.Unmarshal(respBody, &res); err != nil {
-		a.emitLog("WARN", "[Tavily 响应 JSON 解析失败] 耗时 %s | %v", elapsed, err)
+		if !compactLog {
+			a.emitLog("WARN", "[Tavily 响应 JSON 解析失败] 耗时 %s | %v", elapsed, err)
+		}
 		return ""
 	}
 
@@ -841,10 +888,14 @@ func (a *AIClient) searchTavilyContext(ctx context.Context, apiKey, proxyURL, so
 	}
 	joined := strings.Join(lines, "\n")
 	if joined == "" {
-		a.emitLog("INFO", "[Tavily 搜索返回空结果] 搜索词: %q | 耗时 %s", query, elapsed)
+		if !compactLog {
+			a.emitLog("INFO", "[Tavily 搜索返回空结果] 搜索词: %q | 耗时 %s", query, elapsed)
+		}
 		return ""
 	}
-	a.emitLog("INFO", "[Tavily 搜索返回] 搜索词: %q | 耗时 %s | 返回 %d 条结果\n%s", query, elapsed, len(res.Results), joined)
+	if !compactLog {
+		a.emitLog("INFO", "[Tavily 搜索返回] 搜索词: %q | 耗时 %s | 返回 %d 条结果\n%s", query, elapsed, len(res.Results), joined)
+	}
 
 	a.mu.Lock()
 	if len(a.tavilyOrder) >= maxTavilyCacheEntries {

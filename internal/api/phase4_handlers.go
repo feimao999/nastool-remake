@@ -355,11 +355,12 @@ func (s *Server) handleDownloadMikanItem(w http.ResponseWriter, r *http.Request,
 		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
-	if err := s.mikan.DownloadSingleItem(r.Context(), r.PathValue("id"), body.Enclosure, body.Title); err != nil {
+	sub, err := s.mikan.DownloadSingleItem(r.Context(), r.PathValue("id"), body.Enclosure, body.Title)
+	if err != nil {
 		writeError(w, http.StatusBadRequest, "mikan_download_failed", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "subscription": sub})
 }
 
 func (s *Server) handleMarkMikanEpisode(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {

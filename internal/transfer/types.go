@@ -22,8 +22,10 @@ const (
 )
 
 const (
-	DefaultMovieFormat = "{title} ({year})/{title} ({year})-{part} - {videoFormat}"
-	DefaultTVFormat    = "{title} ({year})/Season {season}/{title} - {season_episode}-{part} - 第 {episode} 集"
+	DefaultMovieFormat     = "{title} ({year})/{title}-{part} ({year}) - {videoFormat}"
+	DefaultTVFormat        = "{title} ({year})/Season {season}/{title}-{part} - {season_episode} - 第{episode}集"
+	legacyDefaultMovieFmt  = "{title} ({year})/{title} ({year})-{part} - {videoFormat}"
+	legacyDefaultTVFmt     = "{title} ({year})/Season {season}/{title} - {season_episode}-{part} - 第 {episode} 集"
 )
 
 const (

@@ -768,16 +768,16 @@ func (s *Service) notify(ctx context.Context, event, title, text string) {
 }
 
 // DownloadSingleItem pushes a specific RSS item enclosure immediately and marks it downloaded.
-func (s *Service) DownloadSingleItem(ctx context.Context, id, enclosure, title string) error {
+func (s *Service) DownloadSingleItem(ctx context.Context, id, enclosure, title string) (Subscription, error) {
 	sub, err := s.GetSubscription(ctx, id)
 	if err != nil {
-		return err
+		return Subscription{}, err
 	}
 	if strings.TrimSpace(enclosure) == "" {
-		return errors.New("缺少种子链接")
+		return Subscription{}, errors.New("缺少种子链接")
 	}
 	if s.downloader == nil {
-		return errors.New("下载服务未初始化")
+		return Subscription{}, errors.New("下载服务未初始化")
 	}
 	defaults, _ := s.GetDefaultSettings(ctx)
 	dlID := firstNonEmpty(sub.DownloaderID, defaults.DefaultDownloaderID)
@@ -789,7 +789,7 @@ func (s *Service) DownloadSingleItem(ctx context.Context, id, enclosure, title s
 		Category:     sub.Category,
 		Tags:         sub.Tags,
 	}); err != nil {
-		return err
+		return Subscription{}, err
 	}
 
 	sea, ep := ExtractEpisode(title, sub.Season)
@@ -810,7 +810,10 @@ func (s *Service) DownloadSingleItem(ctx context.Context, id, enclosure, title s
 	}
 	sub.DownloadCount++
 	sub.UpdatedAt = time.Now().Format(time.RFC3339)
-	return s.saveSubscription(ctx, sub)
+	if err := s.saveSubscription(ctx, sub); err != nil {
+		return Subscription{}, err
+	}
+	return sub, nil
 }
 
 // MarkEpisodeState manually updates episode downloaded state or resets failed retries / history.

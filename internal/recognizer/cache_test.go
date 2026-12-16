@@ -160,4 +160,42 @@ func TestTMDBKeyValidationAndAIPriority(t *testing.T) {
 	if aiCalls.Load() < 1 {
 		t.Fatalf("expected AI to be called in priority mode")
 	}
+
+	// Enable CompactLog and verify verbose prompts & Tavily details are suppressed while concise AI success remains.
+	tavilySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"answer":"Frieren official Chinese title is 葬送的芙莉莲","results":[{"title":"TMDB","url":"https://tmdb.test","content":"SECRET_TAVILY_SNIPPET"}]}`))
+	}))
+	defer tavilySrv.Close()
+	svc.AI().tavilyEndpoint = tavilySrv.URL
+
+	var logs []string
+	svc.SetAILogger(func(level, msg string) {
+		logs = append(logs, msg)
+	})
+	_, err = svc.SaveAIConfig(ctx, AIConfig{
+		Enabled:       true,
+		Priority:      true,
+		Provider:      "openai",
+		BaseURL:       aiSrv.URL,
+		APIKey:        "sk-test",
+		Model:         "gpt-4o-mini",
+		TavilyEnabled: true,
+		TavilyAPIKey:  "tvly-test",
+		CompactLog:    true,
+	})
+	if err != nil {
+		t.Fatalf("save compact ai config: %v", err)
+	}
+	res2 := svc.RecognizeWithOptions(ctx, "[LoliHouse] 葬送的芙莉莲 - 02.mkv", 0, MediaTypeTV, nil, RecognizeOptions{BypassCache: true})
+	if !res2.Matched || res2.Method != "ai+tmdb" {
+		t.Fatalf("expected compact ai+tmdb match, got %+v", res2)
+	}
+	joinedLogs := strings.Join(logs, "\n")
+	if !strings.Contains(joinedLogs, "[AI 调用成功]") {
+		t.Fatalf("expected concise AI success log in compact mode, got:\n%s", joinedLogs)
+	}
+	if strings.Contains(joinedLogs, "System Prompt") || strings.Contains(joinedLogs, "SECRET_TAVILY_SNIPPET") || strings.Contains(joinedLogs, "[Tavily") {
+		t.Fatalf("expected prompts and Tavily details to be hidden in compact mode, got:\n%s", joinedLogs)
+	}
 }

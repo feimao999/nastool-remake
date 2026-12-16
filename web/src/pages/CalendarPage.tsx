@@ -1,31 +1,16 @@
 import { useId, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Calendar as CalendarIcon, Tv, X } from 'lucide-react'
+import { X } from 'lucide-react'
 import {
-  MikanSubscription,
   SubscribeCalendarResponse,
   SubscribeMissingReport,
   apiRequest,
 } from '@/lib/api'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { SubscribeCalendarView } from '@/components/subscribe/SubscribeCalendarView'
 import { cn } from '@/lib/utils'
 
-const WEEKDAYS: { id: number; label: string }[] = [
-  { id: 1, label: '星期一' },
-  { id: 2, label: '星期二' },
-  { id: 3, label: '星期三' },
-  { id: 4, label: '星期四' },
-  { id: 5, label: '星期五' },
-  { id: 6, label: '星期六' },
-  { id: 0, label: '星期日' },
-  { id: -1, label: '未知 / 待定' },
-]
-
 export function CalendarPage() {
-  const [tab, setTab] = useState<'monthly' | 'weekly'>('monthly')
   const missDlgRef = useRef<HTMLDialogElement>(null)
   const missTitleId = useId()
   const [selectedSubId, setSelectedSubId] = useState<number | null>(null)
@@ -37,19 +22,11 @@ export function CalendarPage() {
     staleTime: 60_000,
   })
 
-  const mikanSubsQuery = useQuery({
-    queryKey: ['mikan-subs'],
-    queryFn: () => apiRequest<{ items: MikanSubscription[] }>('/api/mikan/subs'),
-    enabled: tab === 'weekly',
-  })
-
   const missingQuery = useQuery({
     queryKey: ['subscribe-missing', selectedSubId],
     queryFn: () => apiRequest<SubscribeMissingReport>(`/api/subscribe/items/${selectedSubId}/missing`),
     enabled: selectedSubId !== null,
   })
-
-  const mikanSubs = mikanSubsQuery.data?.items ?? []
 
   return (
     <div className="space-y-6">
@@ -57,89 +34,19 @@ export function CalendarPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">订阅日历</h1>
           <p className="text-sm text-[var(--color-muted)]">
-            聚合所有电视剧分集首播及 Mikan 番剧追更日程（参照 TMDB 与媒体库状态标注）
+            聚合所有电视剧分集首播及未隐藏的 Mikan 番剧追更日程（参照 TMDB 与媒体库状态标注）
           </p>
         </div>
       </div>
 
-      <div className="tablist-scroll" role="tablist" aria-label="订阅日历视图">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'monthly'}
-          onClick={() => setTab('monthly')}
-          className="inline-flex items-center gap-1.5"
-        >
-          <CalendarIcon className="h-4 w-4" />
-          订阅月历（电视剧 / Mikan）
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'weekly'}
-          onClick={() => setTab('weekly')}
-          className="inline-flex items-center gap-1.5"
-        >
-          <Tv className="h-4 w-4" />
-          Mikan 每周排期
-        </button>
-      </div>
-
-      <div role="tabpanel" hidden={tab !== 'monthly'}>
-        <SubscribeCalendarView
-          onSelectTVSub={(subId) => {
-            const match = (calQuery.data?.events ?? []).find((e) => e.subId === subId)
-            setSelectedSubId(subId)
-            setSelectedSubName(match?.subName || `订阅 #${subId}`)
-            missDlgRef.current?.showModal()
-          }}
-        />
-      </div>
-
-      <div role="tabpanel" hidden={tab !== 'weekly'}>
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
-          {WEEKDAYS.map((day) => {
-            const list = mikanSubs.filter((s) => (s.airWeekday ?? -1) === day.id)
-            return (
-              <Card key={day.id}>
-                <CardHeader className="pb-2">
-                  <CardTitle className="flex items-center justify-between text-sm">
-                    <span>{day.label}</span>
-                    <Badge variant="outline">{list.length}</Badge>
-                  </CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-2">
-                  {list.length === 0 ? (
-                    <p className="text-xs text-[var(--color-muted)]">无更新番剧</p>
-                  ) : (
-                    list.map((s) => (
-                      <div
-                        key={s.id}
-                        className="flex items-center gap-2.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/60 p-2"
-                      >
-                        {s.posterUrl ? (
-                          <img
-                            src={s.posterUrl}
-                            alt={s.name}
-                            className="h-12 w-9 shrink-0 rounded-md object-cover"
-                          />
-                        ) : null}
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate text-xs font-semibold">{s.name}</p>
-                          <p className="text-[11px] text-[var(--color-muted)]">
-                            {s.subgroupName || '未知字幕组'} · {s.downloadedEpisodes?.length ?? 0}/
-                            {s.totalEpisodes || '?'} 集
-                          </p>
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </CardContent>
-              </Card>
-            )
-          })}
-        </div>
-      </div>
+      <SubscribeCalendarView
+        onSelectTVSub={(subId) => {
+          const match = (calQuery.data?.events ?? []).find((e) => e.subId === subId)
+          setSelectedSubId(subId)
+          setSelectedSubName(match?.subName || `订阅 #${subId}`)
+          missDlgRef.current?.showModal()
+        }}
+      />
 
       {/* Missing Episodes Modal for clicked TV subscription */}
       <dialog

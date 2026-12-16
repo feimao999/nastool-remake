@@ -334,6 +334,7 @@ export interface AIConfigView {
   tavilyEnabled: boolean
   hasTavilyKey: boolean
   smartEpisodeOffset: boolean
+  compactLog: boolean
 }
 
 export type MediaRefreshMode = 'off' | 'immediate' | 'scheduled'
