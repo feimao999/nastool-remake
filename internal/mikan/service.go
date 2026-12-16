@@ -20,6 +20,7 @@ import (
 	"github.com/feimao999/nastool-remake/internal/db"
 	"github.com/feimao999/nastool-remake/internal/downloader"
 	"github.com/feimao999/nastool-remake/internal/media"
+	"github.com/feimao999/nastool-remake/internal/notify"
 	"github.com/feimao999/nastool-remake/internal/recognizer"
 	"github.com/feimao999/nastool-remake/internal/rss"
 )
@@ -39,13 +40,13 @@ type Service struct {
 	media      *media.Service
 	mu         sync.Mutex
 	schedMu    sync.Mutex
-	notifyFn   func(ctx context.Context, event, title, text string)
+	notifyFn   func(ctx context.Context, msg notify.Message)
 	lastRunAt  time.Time
 	nextRunAt  time.Time
 }
 
 // SetNotifier registers an optional callback for download & completion notifications.
-func (s *Service) SetNotifier(fn func(ctx context.Context, event, title, text string)) {
+func (s *Service) SetNotifier(fn func(ctx context.Context, msg notify.Message)) {
 	s.schedMu.Lock()
 	s.notifyFn = fn
 	s.schedMu.Unlock()
@@ -748,22 +749,80 @@ func (s *Service) CheckOne(ctx context.Context, id string) (int, error) {
 	// Refresh TMDB total episodes periodically if not manual, then archive if finished.
 	s.maybeRefreshTotalEpisodes(ctx, &sub)
 	if downloadedNow > 0 {
-		s.notify(ctx, "download", "Mikan 订阅推送下载", fmt.Sprintf("《%s》新推送 %d 集资源到 qBittorrent", sub.Name, downloadedNow))
+		s.notifyMikanDownload(ctx, sub, batchEps, downloadedNow)
 	}
 	if s.shouldAutoComplete(sub, defaults) {
 		if err := s.archiveCompleted(ctx, sub); err == nil {
-			s.notify(ctx, "subscribe", "Mikan 订阅完结归档", fmt.Sprintf("《%s》已集齐 %d 集并自动归档至历史记录", sub.Name, sub.TotalEpisodes))
+			disp := mikanDisplayTitle(sub)
+			s.notify(ctx, notify.Message{
+				Event:          notify.EventSubscribe,
+				Title:          fmt.Sprintf("%s 已完结归档", disp),
+				Text:           fmt.Sprintf("✨ 已集齐全部 %d 集，自动归档至完结历史", sub.TotalEpisodes),
+				SimplifiedText: fmt.Sprintf("已集齐 %d 集并自动归档", sub.TotalEpisodes),
+				Image:          firstNonEmpty(sub.BackdropURL, sub.PosterURL),
+				PosterImage:    sub.PosterURL,
+			})
 		}
 	}
 	return downloadedNow, nil
 }
 
-func (s *Service) notify(ctx context.Context, event, title, text string) {
+func mikanDisplayTitle(sub Subscription) string {
+	t := strings.TrimSpace(sub.Name)
+	y := strings.TrimSpace(sub.Year)
+	if y != "" && !strings.Contains(t, "("+y+")") {
+		return fmt.Sprintf("%s (%s)", t, y)
+	}
+	return t
+}
+
+func (s *Service) notifyMikanDownload(ctx context.Context, sub Subscription, batchEps map[string]struct{}, count int) {
+	disp := mikanDisplayTitle(sub)
+	sea := sub.Season
+	if sea <= 0 {
+		sea = 1
+	}
+	epKeys := make([]string, 0, len(batchEps))
+	for k := range batchEps {
+		epKeys = append(epKeys, k)
+	}
+	sort.Strings(epKeys)
+
+	var epLabel string
+	switch {
+	case count == 1 && len(epKeys) == 1:
+		epLabel = epKeys[0]
+	case count > 1:
+		epLabel = fmt.Sprintf("S%02d 共%d集", sea, count)
+	default:
+		epLabel = fmt.Sprintf("S%02d", sea)
+	}
+
+	sourceLine := "📺 来源：Mikan 订阅"
+	simpleSource := "Mikan 订阅"
+	if sg := strings.TrimSpace(sub.SubgroupName); sg != "" {
+		sourceLine += " · " + sg
+		simpleSource += " · " + sg
+	}
+	richText := fmt.Sprintf("%s\n⬇️ 推送：已推送 %d 个种子到 qBittorrent", sourceLine, count)
+	simpleText := fmt.Sprintf("%s，新推送 %d 集到 qBittorrent", simpleSource, count)
+
+	s.notify(ctx, notify.Message{
+		Event:          notify.EventDownload,
+		Title:          fmt.Sprintf("%s %s 开始下载", disp, epLabel),
+		Text:           richText,
+		SimplifiedText: simpleText,
+		Image:          firstNonEmpty(sub.BackdropURL, sub.PosterURL),
+		PosterImage:    sub.PosterURL,
+	})
+}
+
+func (s *Service) notify(_ context.Context, msg notify.Message) {
 	s.schedMu.Lock()
 	fn := s.notifyFn
 	s.schedMu.Unlock()
 	if fn != nil {
-		go fn(context.Background(), event, title, text)
+		go fn(context.Background(), msg)
 	}
 }
 

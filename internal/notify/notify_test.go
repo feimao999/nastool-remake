@@ -106,6 +106,136 @@ func TestChannelsSendAndSecretPreservation(t *testing.T) {
 	}
 }
 
+func TestRichPosterAndSimplifiedModesAndPosterTest(t *testing.T) {
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	svc := NewService(database)
+	ctx := context.Background()
+
+	var ntfyPayloads []map[string]any
+	ntfySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var p map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&p)
+		ntfyPayloads = append(ntfyPayloads, p)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ntfySrv.Close()
+
+	var tgPaths []string
+	var tgPayloads []map[string]any
+	tgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tgPaths = append(tgPaths, r.URL.Path)
+		var p map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&p)
+		tgPayloads = append(tgPayloads, p)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer tgSrv.Close()
+
+	// 1) Rich channels (default simplified=false)
+	richTG, err := svc.CreateChannel(ctx, Channel{
+		Name:    "TG海报",
+		Type:    ChannelTelegram,
+		Enabled: true,
+		Events:  []string{EventTransfer},
+		Config:  map[string]string{"botDomain": tgSrv.URL, "token": "bot1", "chatId": "100"},
+	})
+	if err != nil {
+		t.Fatalf("create rich tg: %v", err)
+	}
+	richNtfy, err := svc.CreateChannel(ctx, Channel{
+		Name:    "Ntfy海报",
+		Type:    ChannelNtfy,
+		Enabled: true,
+		Events:  []string{EventTransfer},
+		Config:  map[string]string{"server": ntfySrv.URL, "topic": "media", "tags": "rotating_light"},
+	})
+	if err != nil {
+		t.Fatalf("create rich ntfy: %v", err)
+	}
+
+	svc.SendEvent(ctx, Message{
+		Event:          EventTransfer,
+		Title:          "葬送的芙莉莲 (2023) S01E01-E12 共12集 已入库",
+		Text:           "⭐ 评分：8.8 · 动漫\n🎞️ 规格：1080p · VCB-Studio\n📦 总大小：8.65 GB（硬链接）",
+		SimplifiedText: "VCB-Studio，8.65 GB，1080p，类型：动漫",
+		Image:          "/backdrop.jpg",
+		PosterImage:    "/api/media/tmdb-image?path=%2Fposter.jpg",
+	})
+
+	if len(tgPaths) != 1 || tgPaths[0] != "/botbot1/sendPhoto" {
+		t.Fatalf("expected Telegram sendPhoto for rich mode, got paths=%v", tgPaths)
+	}
+	if tgPayloads[0]["photo"] != "https://image.tmdb.org/t/p/w780/backdrop.jpg" {
+		t.Fatalf("unexpected Telegram photo URL: %v", tgPayloads[0]["photo"])
+	}
+	if len(ntfyPayloads) != 1 {
+		t.Fatalf("expected 1 ntfy payload, got %d", len(ntfyPayloads))
+	}
+	if ntfyPayloads[0]["attach"] != "https://image.tmdb.org/t/p/w780/backdrop.jpg" ||
+		ntfyPayloads[0]["icon"] != "https://image.tmdb.org/t/p/w342/poster.jpg" {
+		t.Fatalf("expected ntfy attach & icon URLs, got %+v", ntfyPayloads[0])
+	}
+
+	// TestChannel in rich mode sends poster preview
+	simp, err := svc.TestChannel(ctx, richTG.ID)
+	if err != nil || simp {
+		t.Fatalf("TestChannel richTG failed: simp=%v err=%v", simp, err)
+	}
+	if len(tgPaths) != 2 || tgPaths[1] != "/botbot1/sendPhoto" {
+		t.Fatalf("expected TestChannel richTG to use sendPhoto, got %v", tgPaths)
+	}
+
+	// 2) Switch both channels to simplified=true -> no poster, uses SimplifiedText
+	tgPaths = nil
+	tgPayloads = nil
+	ntfyPayloads = nil
+
+	_, _ = svc.UpdateChannel(ctx, richTG.ID, Channel{
+		Name:    "TG精简",
+		Type:    ChannelTelegram,
+		Enabled: true,
+		Events:  []string{EventTransfer},
+		Config:  map[string]string{"botDomain": tgSrv.URL, "token": SecretUnchangedMarker, "chatId": "100", "simplified": "true"},
+	})
+	_, _ = svc.UpdateChannel(ctx, richNtfy.ID, Channel{
+		Name:    "Ntfy精简",
+		Type:    ChannelNtfy,
+		Enabled: true,
+		Events:  []string{EventTransfer},
+		Config:  map[string]string{"server": ntfySrv.URL, "topic": "media", "simplified": "true"},
+	})
+
+	svc.SendEvent(ctx, Message{
+		Event:          EventTransfer,
+		Title:          "葬送的芙莉莲 (2023) S01E01-E12 共12集 已入库",
+		Text:           "⭐ 评分：8.8 · 动漫",
+		SimplifiedText: "VCB-Studio，8.65 GB，1080p，类型：动漫",
+		Image:          "/backdrop.jpg",
+		PosterImage:    "/poster.jpg",
+	})
+
+	if len(tgPaths) != 1 || tgPaths[0] != "/botbot1/sendMessage" {
+		t.Fatalf("expected Telegram sendMessage (no poster) in simplified mode, got %v", tgPaths)
+	}
+	if _, hasAttach := ntfyPayloads[0]["attach"]; hasAttach {
+		t.Fatalf("expected ntfy simplified mode to omit attach, got %+v", ntfyPayloads[0])
+	}
+	if ntfyPayloads[0]["message"] != "VCB-Studio，8.65 GB，1080p，类型：动漫" {
+		t.Fatalf("expected ntfy simplified message body, got %v", ntfyPayloads[0]["message"])
+	}
+
+	simp, err = svc.TestChannel(ctx, richNtfy.ID)
+	if err != nil || !simp {
+		t.Fatalf("TestChannel simplified ntfy failed: simp=%v err=%v", simp, err)
+	}
+}
+
 func TestDownloaderOfflineDedupAndRecovery(t *testing.T) {
 	database, err := db.Open(t.TempDir())
 	if err != nil {

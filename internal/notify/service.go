@@ -10,9 +10,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -126,21 +128,23 @@ func (s *Service) DeleteChannel(ctx context.Context, id string) error {
 	return err
 }
 
-// TestChannel sends a test message through a saved channel ID.
-func (s *Service) TestChannel(ctx context.Context, id string) error {
+// TestChannel sends a realistic preview notification (with poster unless simplified) through a saved channel ID.
+func (s *Service) TestChannel(ctx context.Context, id string) (bool, error) {
 	ch, err := s.getRawChannel(ctx, id)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return s.dispatchToChannel(ctx, ch, Message{
-		Event: "test",
-		Title: "Nastool Remake 测试通知",
-		Text:  fmt.Sprintf("渠道「%s」(%s) 连通测试成功！", ch.Name, ch.Type),
-	})
+	eff := prepareChannelMessage(ch, s.buildSampleTestMessage(ctx, ch))
+	if err := s.dispatchPrepared(ctx, ch, eff); err != nil {
+		s.recordLog(ctx, ch, eff, "failed", err.Error())
+		return IsChannelSimplified(ch.Config), err
+	}
+	s.recordLog(ctx, ch, eff, "sent", "")
+	return IsChannelSimplified(ch.Config), nil
 }
 
-// TestDraftChannel validates and sends a test message for unsaved channel form settings.
-func (s *Service) TestDraftChannel(ctx context.Context, id string, input Channel) error {
+// TestDraftChannel validates and sends a realistic preview notification for unsaved channel form settings.
+func (s *Service) TestDraftChannel(ctx context.Context, id string, input Channel) (bool, error) {
 	var existing *Channel
 	if strings.TrimSpace(id) != "" {
 		if raw, err := s.getRawChannel(ctx, id); err == nil {
@@ -149,13 +153,10 @@ func (s *Service) TestDraftChannel(ctx context.Context, id string, input Channel
 	}
 	ch, err := s.normalizeInput(input, existing)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return s.dispatchToChannel(ctx, ch, Message{
-		Event: "test",
-		Title: "Nastool Remake 测试通知",
-		Text:  fmt.Sprintf("渠道「%s」(%s) 连通测试成功！", ch.Name, ch.Type),
-	})
+	eff := prepareChannelMessage(ch, s.buildSampleTestMessage(ctx, ch))
+	return IsChannelSimplified(ch.Config), s.dispatchPrepared(ctx, ch, eff)
 }
 
 // ListLogs returns recent notification delivery records.
@@ -205,11 +206,12 @@ func (s *Service) SendEvent(ctx context.Context, msg Message) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := s.dispatchToChannel(ctx, ch, msg); err != nil {
+			eff := prepareChannelMessage(ch, msg)
+			if err := s.dispatchPrepared(ctx, ch, eff); err != nil {
 				slog.Warn("notify send failed", "channel", ch.Name, "type", ch.Type, "err", err)
-				s.recordLog(ctx, ch, msg, "failed", err.Error())
+				s.recordLog(ctx, ch, eff, "failed", err.Error())
 			} else {
-				s.recordLog(ctx, ch, msg, "sent", "")
+				s.recordLog(ctx, ch, eff, "sent", "")
 			}
 		}()
 	}
@@ -239,9 +241,10 @@ func (s *Service) NotifyDownloaderOffline(ctx context.Context, reason string) bo
 		msgText += "\n原因：" + cleanReason
 	}
 	s.SendEvent(ctx, Message{
-		Event: EventOffline,
-		Title: "下载器离线告警",
-		Text:  msgText,
+		Event:   EventOffline,
+		Title:   "下载器离线告警",
+		Text:    msgText,
+		IsAlert: true,
 	})
 	return true
 }
@@ -258,7 +261,150 @@ func (s *Service) NotifyDownloaderRecovered() {
 	s.mu.Unlock()
 }
 
-func (s *Service) dispatchToChannel(ctx context.Context, ch Channel, msg Message) error {
+// ResolveExternalImageURL converts raw TMDB paths ("/abc.jpg") or local "/api/media/tmdb-image?path=..."
+// proxy URLs into externally reachable HTTPS image URLs suitable for Telegram and ntfy cards.
+func ResolveExternalImageURL(rawPath, size string) string {
+	p := strings.TrimSpace(rawPath)
+	if p == "" {
+		return ""
+	}
+	if size == "" {
+		size = "w780"
+	}
+	if strings.Contains(p, "tmdb-image?") {
+		if u, err := url.Parse(p); err == nil {
+			if inner := strings.TrimSpace(u.Query().Get("path")); inner != "" {
+				p = inner
+			}
+		}
+	}
+	lower := strings.ToLower(p)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		return p
+	}
+	if strings.HasPrefix(p, "/") {
+		return "https://image.tmdb.org/t/p/" + size + p
+	}
+	return ""
+}
+
+// IsChannelSimplified reports whether a channel has simplified text-only mode enabled.
+func IsChannelSimplified(cfg map[string]string) bool {
+	return strings.EqualFold(strings.TrimSpace(cfg["simplified"]), "true")
+}
+
+func prepareChannelMessage(ch Channel, msg Message) Message {
+	out := msg
+	if IsChannelSimplified(ch.Config) {
+		out.Image = ""
+		out.PosterImage = ""
+		if strings.TrimSpace(msg.SimplifiedText) != "" {
+			out.Text = strings.TrimSpace(msg.SimplifiedText)
+		}
+		return out
+	}
+	img := ResolveExternalImageURL(msg.Image, "w780")
+	poster := ResolveExternalImageURL(msg.PosterImage, "w342")
+	if img == "" && strings.TrimSpace(msg.PosterImage) != "" {
+		img = ResolveExternalImageURL(msg.PosterImage, "w500")
+	}
+	out.Image = img
+	out.PosterImage = poster
+	return out
+}
+
+const fallbackTestPosterURL = "https://image.tmdb.org/t/p/w500/dqZENchTd7lp5zht7BdlqM7RBhD.jpg"
+
+func (s *Service) buildSampleTestMessage(ctx context.Context, ch Channel) Message {
+	title := "葬送的芙莉莲"
+	year := "2023"
+	mediaType := "anime"
+	poster := ""
+	backdrop := ""
+
+	if s != nil && s.db != nil {
+		_ = s.db.SQL().QueryRowContext(ctx, `
+			SELECT title, year, media_type, poster_path, backdrop_path
+			FROM tmdb_cache
+			WHERE poster_path != '' OR backdrop_path != ''
+			ORDER BY updated_at DESC LIMIT 1`,
+		).Scan(&title, &year, &mediaType, &poster, &backdrop)
+
+		if poster == "" && backdrop == "" {
+			_ = s.db.SQL().QueryRowContext(ctx, `
+				SELECT name, year, poster_url, backdrop_url
+				FROM mikan_subscriptions
+				WHERE poster_url != '' OR backdrop_url != ''
+				ORDER BY updated_at DESC LIMIT 1`,
+			).Scan(&title, &year, &poster, &backdrop)
+			if poster != "" || backdrop != "" {
+				mediaType = "anime"
+			}
+		}
+
+		if poster == "" && backdrop == "" {
+			_ = s.db.SQL().QueryRowContext(ctx, `
+				SELECT name, year, media_type, poster_url
+				FROM media_subscriptions
+				WHERE poster_url != ''
+				ORDER BY updated_at DESC LIMIT 1`,
+			).Scan(&title, &year, &mediaType, &poster)
+		}
+	}
+
+	if strings.TrimSpace(title) == "" {
+		title = "葬送的芙莉莲"
+		year = "2023"
+		mediaType = "anime"
+	}
+	if strings.TrimSpace(poster) == "" && strings.TrimSpace(backdrop) == "" {
+		poster = fallbackTestPosterURL
+	}
+
+	displayTitle := strings.TrimSpace(title)
+	if strings.TrimSpace(year) != "" && !strings.Contains(displayTitle, "("+strings.TrimSpace(year)+")") {
+		displayTitle = fmt.Sprintf("%s (%s)", displayTitle, strings.TrimSpace(year))
+	}
+	chLabel := strings.TrimSpace(ch.Name)
+	if chLabel == "" {
+		chLabel = strings.ToUpper(ch.Type)
+	}
+
+	var msgTitle, richText, simpleText string
+	if strings.EqualFold(mediaType, "movie") {
+		msgTitle = fmt.Sprintf("【测试预览】%s 已入库", displayTitle)
+		richText = fmt.Sprintf("⭐ 评分：8.6 · 电影\n🎞️ 规格：2160p BluRay · WiKi\n📦 大小：18.40 GB（硬链接）\n🔔 渠道「%s」海报图文通知测试成功", chLabel)
+		simpleText = fmt.Sprintf("WiKi，18.40 GB，2160p BluRay，类型：电影（渠道「%s」精简通知测试成功）", chLabel)
+	} else {
+		typeLabel := "动漫"
+		if strings.EqualFold(mediaType, "tv") {
+			typeLabel = "电视剧"
+		}
+		msgTitle = fmt.Sprintf("【测试预览】%s S01E01-E12 共12集 已入库", displayTitle)
+		richText = fmt.Sprintf("⭐ 评分：8.8 · %s\n🎞️ 规格：1080p · VCB-Studio\n📦 总大小：8.65 GB（硬链接）\n🔔 渠道「%s」海报图文通知测试成功", typeLabel, chLabel)
+		simpleText = fmt.Sprintf("VCB-Studio，8.65 GB，1080p，类型：%s（渠道「%s」精简通知测试成功）", typeLabel, chLabel)
+	}
+
+	banner := backdrop
+	if strings.TrimSpace(banner) == "" {
+		banner = poster
+	}
+	thumb := poster
+	if strings.TrimSpace(thumb) == "" {
+		thumb = backdrop
+	}
+
+	return Message{
+		Event:          "test",
+		Title:          msgTitle,
+		Text:           richText,
+		SimplifiedText: simpleText,
+		Image:          banner,
+		PosterImage:    thumb,
+	}
+}
+
+func (s *Service) dispatchPrepared(ctx context.Context, ch Channel, msg Message) error {
 	proxyURL := s.loadProxyURL(ctx)
 	switch ch.Type {
 	case ChannelNtfy:
@@ -272,6 +418,34 @@ func (s *Service) dispatchToChannel(ctx context.Context, ch Channel, msg Message
 	}
 }
 
+func resolveNtfyTags(tagsRaw string, msg Message) []string {
+	trimmed := strings.TrimSpace(tagsRaw)
+	if trimmed != "" && !strings.EqualFold(trimmed, "rotating_light") {
+		var custom []string
+		for _, part := range strings.Split(trimmed, ",") {
+			if t := strings.TrimSpace(part); t != "" {
+				custom = append(custom, t)
+			}
+		}
+		if len(custom) > 0 {
+			return custom
+		}
+	}
+	if msg.IsAlert || msg.Event == EventOffline {
+		return []string{"rotating_light"}
+	}
+	switch msg.Event {
+	case EventTransfer:
+		return []string{"clapper", "white_check_mark"}
+	case EventDownload:
+		return []string{"arrow_down", "film_frames"}
+	case EventSubscribe:
+		return []string{"sparkles"}
+	default:
+		return []string{"clapper", "bell"}
+	}
+}
+
 func sendNtfy(ctx context.Context, cfg map[string]string, msg Message) error {
 	server := strings.TrimRight(strings.TrimSpace(cfg["server"]), "/")
 	topic := strings.TrimSpace(cfg["topic"])
@@ -279,20 +453,14 @@ func sendNtfy(ctx context.Context, cfg map[string]string, msg Message) error {
 	if server == "" || topic == "" {
 		return errors.New("ntfy 需要填写服务器地址与主题 (topic)")
 	}
-	priority := 4
+	priority := 3
+	if msg.IsAlert || msg.Event == EventOffline {
+		priority = 4
+	}
 	if p, err := strconv.Atoi(strings.TrimSpace(cfg["priority"])); err == nil && p >= 1 && p <= 5 {
 		priority = p
 	}
-	tagsRaw := strings.TrimSpace(cfg["tags"])
-	if tagsRaw == "" {
-		tagsRaw = "rotating_light"
-	}
-	var tags []string
-	for _, part := range strings.Split(tagsRaw, ",") {
-		if t := strings.TrimSpace(part); t != "" {
-			tags = append(tags, t)
-		}
-	}
+	tags := resolveNtfyTags(cfg["tags"], msg)
 
 	payload := map[string]any{
 		"topic":    topic,
@@ -300,6 +468,14 @@ func sendNtfy(ctx context.Context, cfg map[string]string, msg Message) error {
 		"message":  msg.Text,
 		"priority": priority,
 		"tags":     tags,
+	}
+	if strings.TrimSpace(msg.Image) != "" {
+		payload["attach"] = strings.TrimSpace(msg.Image)
+		iconURL := strings.TrimSpace(msg.PosterImage)
+		if iconURL == "" {
+			iconURL = strings.TrimSpace(msg.Image)
+		}
+		payload["icon"] = iconURL
 	}
 	if strings.TrimSpace(msg.LinkURL) != "" {
 		payload["click"] = strings.TrimSpace(msg.LinkURL)
@@ -402,6 +578,66 @@ func sendTelegram(ctx context.Context, cfg map[string]string, proxyURL string, m
 		return nil
 	}
 
+	sendPhotoUpload := func(imageURL, capText, parseMode string) error {
+		imgCli := buildHTTPClient(imageURL, activeProxy, 15*time.Second)
+		imgReq, err := http.NewRequestWithContext(ctx, http.MethodGet, imageURL, nil)
+		if err != nil {
+			return err
+		}
+		imgResp, err := imgCli.Do(imgReq)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = imgResp.Body.Close() }()
+		if imgResp.StatusCode != http.StatusOK {
+			return fmt.Errorf("fetch image HTTP %d", imgResp.StatusCode)
+		}
+		imgBytes, err := io.ReadAll(io.LimitReader(imgResp.Body, 8<<20))
+		if err != nil || len(imgBytes) == 0 {
+			return errors.New("empty image body")
+		}
+
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		_ = mw.WriteField("chat_id", chatID)
+		_ = mw.WriteField("caption", capText)
+		if parseMode != "" {
+			_ = mw.WriteField("parse_mode", parseMode)
+		}
+		if threadID != "" {
+			_ = mw.WriteField("message_thread_id", threadID)
+		}
+		fname := "poster.jpg"
+		if u, uErr := url.Parse(imageURL); uErr == nil && path.Base(u.Path) != "" && path.Base(u.Path) != "/" {
+			fname = path.Base(u.Path)
+		}
+		fw, err := mw.CreateFormFile("photo", fname)
+		if err != nil {
+			return err
+		}
+		if _, err := fw.Write(imgBytes); err != nil {
+			return err
+		}
+		_ = mw.Close()
+
+		endpoint := fmt.Sprintf("%s/bot%s/sendPhoto", domain, url.PathEscape(token))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, &buf)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		resp, err := cli.Do(req)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("Telegram upload HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		}
+		return nil
+	}
+
 	if strings.HasPrefix(strings.ToLower(msg.Image), "http") {
 		err := sendMethod("sendPhoto", map[string]any{
 			"chat_id":    chatID,
@@ -411,6 +647,23 @@ func sendTelegram(ctx context.Context, cfg map[string]string, proxyURL string, m
 		})
 		if err == nil {
 			return nil
+		}
+		if strings.Contains(strings.ToLower(err.Error()), "parse entities") {
+			if plainErr := sendMethod("sendPhoto", map[string]any{
+				"chat_id": chatID,
+				"photo":   msg.Image,
+				"caption": plainCaption,
+			}); plainErr == nil {
+				return nil
+			}
+		}
+		// Fallback: download image via Nastool's proxy and upload directly to Telegram.
+		if upErr := sendPhotoUpload(msg.Image, caption, "Markdown"); upErr == nil {
+			return nil
+		} else if strings.Contains(strings.ToLower(upErr.Error()), "parse entities") {
+			if plainUpErr := sendPhotoUpload(msg.Image, plainCaption, ""); plainUpErr == nil {
+				return nil
+			}
 		}
 	}
 

@@ -34,11 +34,14 @@ type Channel struct {
 
 // Message holds payload fields for outbound notifications.
 type Message struct {
-	Event   string `json:"event"`
-	Title   string `json:"title"`
-	Text    string `json:"text"`
-	Image   string `json:"image,omitempty"`
-	LinkURL string `json:"url,omitempty"`
+	Event          string `json:"event"`
+	Title          string `json:"title"`
+	Text           string `json:"text"`
+	SimplifiedText string `json:"simplifiedText,omitempty"`
+	Image          string `json:"image,omitempty"`
+	PosterImage    string `json:"posterImage,omitempty"`
+	LinkURL        string `json:"url,omitempty"`
+	IsAlert        bool   `json:"isAlert,omitempty"`
 }
 
 // DeliveryLog records one outbound notification attempt or deduplication outcome.

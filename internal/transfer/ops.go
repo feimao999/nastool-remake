@@ -24,7 +24,11 @@ var subtitleExts = map[string]struct{}{
 }
 
 var (
-	peripheralRe     = regexp.MustCompile(`(?i)(?:^|[\s._\[【(])(NCOP|NCED|PV\d*|CM\d*|Menu|Creditless|Teaser|Trailer|Preview|Sample)(?:[\s._\]】)0-9]|$)`)
+	peripheralNameRe = regexp.MustCompile(`(?i)(?:(?:^|[\s._\-\[\(【（])(?:NCOP|NCED|Creditless[\s._\-]*(?:OP|ED))\s*\d*(?:v\d+)?(?:$|[\s._\-\]\)】）])|[\[【(]\s*(?:PV|CM|Spot|Menu|BD[\s._\-]*Menu|Preview|Web[\s._\-]*Preview|Trailer|Teaser|Sample)\s*\d*(?:v\d+)?\s*[\]】)]|\s-\s*(?:NCOP|NCED|PV|CM|Menu|BD[\s._\-]*Menu|Preview|Web[\s._\-]*Preview|Trailer|Teaser|Sample)\s*\d*(?:v\d+)?(?:$|[\s\[【(._])|^(?:NCOP|NCED|PV|CM|Menu|BD[\s._\-]*Menu|Preview|Trailer|Teaser|Sample)\s*\d*(?:v\d+)?$)`)
+	peripheralDirRe  = regexp.MustCompile(`(?i)^(?:NCOPs?|NCEDs?|Menus?|BD[\s._\-]*Menus?|PVs?|CMs?|Trailers?|Previews?)$`)
+	ovaSpecialNameRe = regexp.MustCompile(`(?i)(?:(?:^|[\s._\-\[\(【（])(?:OVA|OAD|OAV)\s*\d*(?:v\d+)?(?:$|[\s._\-\]\)】）])|(?:^|[\s._\-\[\(【（])(?:SP|Special|Specials)\s*\d+(?:v\d+)?(?:$|[\s._\-\]\)】）])|[\[【(]\s*(?:SP|Special|Specials|特典|映像特典|特典映像|番外|番外篇|小剧场|ミニアニメ|Visual[\s._\-]*Commentary)\s*\d*(?:v\d+)?\s*[\]】)]|\s-\s*(?:OVA|OAD|OAV|SP|Special|特典|番外|Visual[\s._\-]*Commentary)\s*\d*(?:v\d+)?(?:$|[\s\[【(._])|\bS0+E\d{1,3}\b|(?:^|[\s._\-\[\(【（])(?:特典映像|映像特典|番外篇?)(?:$|[\s._\-\]\)】）\d]))`)
+	ovaSpecialDirRe  = regexp.MustCompile(`(?i)^(?:SPs?|Specials?|OVAs?|OADs?|OAVs?|特典|映像特典|Season[\s._\-]*0+|S0+)$`)
+	bonusHintRe      = regexp.MustCompile(`(?i)(?:CDs?|OST|Soundtrack|Radio|Drama|Scans?|Booklets?|SPs?|Specials?|Menus?|BDMV|\.(?:flac|wav|ape|cue|mka|tak|tta|png|jpg|webp|pdf|zip|rar|7z)$)`)
 	emptyTokenClean  = regexp.MustCompile(`[-_\s.]*\x00EMPTY`)
 	multiSpaceClean  = regexp.MustCompile(`\s{2,}`)
 	trailingSepClean = regexp.MustCompile(`[\s.\-_]+$`)
@@ -46,10 +50,36 @@ func IsSubtitleFile(path string) bool {
 	return ok
 }
 
-// IsPeripheralExtra returns true for NCOP/NCED/PV/Trailer/Menu bonus clips skipped in collection transfers.
+// IsPeripheralExtra returns true for NCOP/NCED/PV/CM/Trailer/Menu bonus clips skipped in collection transfers.
 func IsPeripheralExtra(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
 	base := filepath.Base(path)
-	return peripheralRe.MatchString(base)
+	stem := strings.TrimSuffix(base, filepath.Ext(base))
+	parent := filepath.Base(filepath.Dir(path))
+	if parent != "" && parent != "." && peripheralDirRe.MatchString(parent) {
+		return true
+	}
+	return peripheralNameRe.MatchString(stem)
+}
+
+// IsOVAOrSpecialVideo returns true for OVA/OAD/SP/特典/番外/S00 videos (excluding peripheral NCOP/PV/CM/Menu)
+// that should be placed under {ShowRoot}/Specials/{OriginalFilename}.
+func IsOVAOrSpecialVideo(path string, parsed recognizer.ParsedMeta) bool {
+	if strings.TrimSpace(path) == "" || IsPeripheralExtra(path) {
+		return false
+	}
+	if parsed.IsSpecial || (parsed.Season != nil && *parsed.Season == 0) {
+		return true
+	}
+	base := filepath.Base(path)
+	stem := strings.TrimSuffix(base, filepath.Ext(base))
+	parent := filepath.Base(filepath.Dir(path))
+	if parent != "" && parent != "." && ovaSpecialDirRe.MatchString(parent) {
+		return true
+	}
+	return ovaSpecialNameRe.MatchString(stem)
 }
 
 // NormalizeMode validates a transfer mode with a safe fallback.

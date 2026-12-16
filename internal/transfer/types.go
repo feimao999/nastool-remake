@@ -182,6 +182,23 @@ type TransferItemResult struct {
 	Title      string `json:"title,omitempty"`
 	TMDBID     int    `json:"tmdbId,omitempty"`
 	Category   string `json:"category,omitempty"`
+
+	// Internal rich notification & collection manifest fields
+	Year         string               `json:"-"`
+	MediaType    recognizer.MediaType `json:"-"`
+	Season       int                  `json:"-"`
+	Episodes     []int                `json:"-"`
+	IsSpecial    bool                 `json:"-"`
+	VoteAverage  float64              `json:"-"`
+	PosterPath   string               `json:"-"`
+	BackdropPath string               `json:"-"`
+	Resolution   string               `json:"-"`
+	Source       string               `json:"-"`
+	ReleaseGroup string               `json:"-"`
+	Effect       string               `json:"-"`
+	SizeBytes    int64                `json:"-"`
+	Mode         Mode                 `json:"-"`
+	ShowRoot     string               `json:"-"`
 }
 
 // BatchTransferReport summarizes a file or directory transfer run.

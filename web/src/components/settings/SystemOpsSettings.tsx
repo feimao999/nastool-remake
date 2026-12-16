@@ -76,7 +76,7 @@ export function NotificationsPanel() {
       type: 'ntfy',
       enabled: true,
       events: ['download', 'transfer', 'subscribe', 'offline'],
-      config: { server: 'https://ntfy.sh', topic: '', token: '', priority: '4', tags: 'rotating_light' },
+      config: { server: 'https://ntfy.sh', topic: '', token: '', priority: '3', tags: '', simplified: 'false' },
       hasToken: false,
     })
     dlgRef.current?.showModal()
@@ -88,6 +88,7 @@ export function NotificationsPanel() {
       ...ch,
       config: {
         ...ch.config,
+        tags: ch.config.tags === 'rotating_light' ? '' : ch.config.tags || '',
         token: ch.hasToken ? SECRET_UNCHANGED : ch.config.token || '',
       },
     })
@@ -96,8 +97,15 @@ export function NotificationsPanel() {
 
   const switchType = (nextType: NotifyChannel['type']) => {
     const defaults: Record<NotifyChannel['type'], Record<string, string>> = {
-      ntfy: { server: 'https://ntfy.sh', topic: '', token: '', priority: '4', tags: 'rotating_light' },
-      telegram: { botDomain: 'https://api.telegram.org', token: '', chatId: '', threadId: '', useProxy: 'true' },
+      ntfy: { server: 'https://ntfy.sh', topic: '', token: '', priority: '3', tags: '', simplified: 'false' },
+      telegram: {
+        botDomain: 'https://api.telegram.org',
+        token: '',
+        chatId: '',
+        threadId: '',
+        useProxy: 'true',
+        simplified: 'false',
+      },
       webhook: { url: '', method: 'POST', queryParams: '', jsonBody: '', token: '' },
     }
     setForm((prev) => ({
@@ -162,7 +170,10 @@ export function NotificationsPanel() {
   const testSavedMutation = useMutation({
     mutationFn: (id: string) =>
       apiRequest<{ message: string }>(`/api/notify/channels/${id}/test`, { method: 'POST' }),
-    onSuccess: (res) => setFeedback({ ok: true, msg: res.message }),
+    onSuccess: (res) => {
+      setFeedback({ ok: true, msg: res.message })
+      void qc.invalidateQueries({ queryKey: ['notify-logs'] })
+    },
     onError: (err: Error) => setFeedback({ ok: false, msg: err.message }),
   })
 
@@ -226,6 +237,11 @@ export function NotificationsPanel() {
                       <div className="flex items-center gap-2 min-w-0">
                         <span className="truncate font-semibold">{ch.name}</span>
                         <Badge variant="outline">{ch.type}</Badge>
+                        {ch.type !== 'webhook' ? (
+                          <Badge variant="outline">
+                            {ch.config?.simplified === 'true' ? '精简纯文字' : '海报图文'}
+                          </Badge>
+                        ) : null}
                       </div>
                       <Badge variant={ch.enabled ? 'success' : 'warning'}>
                         {ch.enabled ? '已启用' : '已暂停'}
@@ -247,7 +263,11 @@ export function NotificationsPanel() {
                       disabled={testSavedMutation.isPending}
                     >
                       <Send className="h-3.5 w-3.5" />
-                      发送测试
+                      {ch.type === 'webhook'
+                        ? '发送测试'
+                        : ch.config?.simplified === 'true'
+                          ? '发送精简测试'
+                          : '发送海报测试'}
                     </Button>
                     <Button size="sm" variant="outline" onClick={() => openEdit(ch)}>
                       编辑
@@ -397,22 +417,22 @@ export function NotificationsPanel() {
               </div>
               <div>
                 <label className="mb-1 block text-xs font-medium text-[var(--color-muted)]">
-                  优先级 (1-5) / Tags
+                  优先级 (1-5) / 自定义 Tags（留空按事件配图标）
                 </label>
                 <div className="grid grid-cols-2 gap-2">
                   <Input
-                    value={form.config.priority || '4'}
+                    value={form.config.priority ?? ''}
                     onChange={(e) =>
                       setForm({ ...form, config: { ...form.config, priority: e.target.value } })
                     }
-                    placeholder="4"
+                    placeholder="3"
                   />
                   <Input
-                    value={form.config.tags || 'rotating_light'}
+                    value={form.config.tags ?? ''}
                     onChange={(e) =>
                       setForm({ ...form, config: { ...form.config, tags: e.target.value } })
                     }
-                    placeholder="clapper,bell"
+                    placeholder="留空自动配图标"
                   />
                 </div>
               </div>
@@ -553,6 +573,27 @@ export function NotificationsPanel() {
             </div>
           </div>
 
+          {form.type !== 'webhook' ? (
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--color-border)] px-3.5 py-2.5">
+              <div>
+                <span className="block text-sm font-medium">精简通知（不带海报图片）</span>
+                <span className="block text-xs text-[var(--color-muted)]">
+                  开启后仅发送单行纯文字摘要，不附带 TMDB 剧照/海报卡片
+                </span>
+              </div>
+              <Switch
+                checked={form.config.simplified === 'true'}
+                onCheckedChange={(v) =>
+                  setForm({
+                    ...form,
+                    config: { ...form.config, simplified: v ? 'true' : 'false' },
+                  })
+                }
+                label="精简通知"
+              />
+            </div>
+          ) : null}
+
           <div className="flex items-center justify-between rounded-xl border border-[var(--color-border)] px-3.5 py-2">
             <span className="text-sm">启用此通知渠道</span>
             <Switch
@@ -586,7 +627,13 @@ export function NotificationsPanel() {
               disabled={testDraftMutation.isPending}
             >
               <Send className="h-3.5 w-3.5" />
-              {testDraftMutation.isPending ? '发送中...' : '测试连通'}
+              {testDraftMutation.isPending
+                ? '发送中...'
+                : form.type === 'webhook'
+                  ? '测试连通'
+                  : form.config.simplified === 'true'
+                    ? '测试精简通知'
+                    : '测试海报通知'}
             </Button>
             <Button type="button" variant="ghost" onClick={() => dlgRef.current?.close()}>
               取消

@@ -67,15 +67,12 @@ func main() {
 		dlSvc.ResetCooldown()
 	})
 
-	notifyHook := func(ctx context.Context, event, title, text string) {
-		notifySvc.SendEvent(ctx, notify.Message{Event: event, Title: title, Text: text})
-	}
 	dlSvc.SetOfflineHooks(func(reason string) {
 		go notifySvc.NotifyDownloaderOffline(context.Background(), reason)
 	}, notifySvc.NotifyDownloaderRecovered)
-	xferSvc.SetNotifier(notifyHook)
-	mikanSvc.SetNotifier(notifyHook)
-	subSvc.SetNotifier(notifyHook)
+	xferSvc.SetNotifier(notifySvc.SendEvent)
+	mikanSvc.SetNotifier(notifySvc.SendEvent)
+	subSvc.SetNotifier(notifySvc.SendEvent)
 
 	watchCtx, watchCancel := context.WithCancel(context.Background())
 	defer watchCancel()

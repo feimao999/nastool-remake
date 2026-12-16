@@ -528,18 +528,20 @@ func (a *AIClient) SelectTMDBCandidate(ctx context.Context, cfg AIConfig, proxyU
 	return &out, nil
 }
 
+var seasonZeroPadRe = regexp.MustCompile(`\bSeason\s+0+([1-9]\d*)\b`)
+
 // GenerateFolderSummary generates the Chinese 文件夹内容说明.txt body for transferred collection folders.
 func (a *AIClient) GenerateFolderSummary(ctx context.Context, cfg AIConfig, proxyURL, showTitle, srcRootName string, allRelFiles, transferredItems, skippedPeripherals []string) (string, error) {
 	if !cfg.isReady() {
 		return "", nil
 	}
 	norm := NormalizeAIConfig(cfg)
-	prompt := "你是家庭媒体库整理助手。请根据提供的「原下载文件夹完整文件列表」、「已自动转入媒体库的文件」和「已跳过的周边视频」，" +
+	prompt := "你是家庭媒体库整理助手。请根据提供的「原下载文件夹完整文件列表（含体积）」、「已自动转入媒体库的文件（箭头右侧为真实目标子文件夹与文件名）」和「已跳过的周边视频」，" +
 		"用清晰易读的中文纯文本（不要用 Markdown 代码块包裹）生成一份《文件夹内容说明》。\n" +
 		"要求包含以下三部分：\n" +
-		"一、【合集内容概览】：一眼看懂这个下载包里都有什么板块（例如正片共几集、是否有 OVA/OAD/SP 特典、是否附带 OST 原声音乐、Radio CD 广播剧、Booklet/Scans 扫图画册、NCOP/NCED/PV 花絮等）。\n" +
-		"二、【已转入媒体库】：概括哪些内容已整理到当前番剧目录的哪个子文件夹（如 Season X、Specials）。\n" +
-		"三、【未转移（保留在原下载目录）】：列出未转入媒体库的附属资源及其在原文件夹中的子目录位置，方便按需前往原目录取用。\n" +
+		"一、【合集内容概览】：一眼看懂这个下载包里都有什么板块（例如正片共几集、是否有 OVA/OAD/SP/评论音轨特典、是否附带 OST 原声音乐、Radio/Drama CD 广播剧、Booklet/Scans 扫图画册、NCOP/NCED/PV/CM 花絮等）。\n" +
+		"二、【已转入媒体库】：按「transferred_to_library」中箭头右侧真实的媒体库子目录分组概括已放入的内容（严格使用实际子文件夹名，例如 Season 1、Season 2、Specials；季号绝不补前导零，禁止写成 Season 01）。\n" +
+		"三、【未转移（保留在原下载目录）】：分类列出未转入媒体库的附属资源（如音乐 CD、广播剧、扫图画册、打包画廊、宣传花絮等）及其在原文件夹中的子目录位置，方便按需前往原目录取用。\n" +
 		"保持条理清晰、简洁实用。"
 
 	limit := func(s []string, n int) []string {
@@ -561,7 +563,9 @@ func (a *AIClient) GenerateFolderSummary(ctx context.Context, cfg AIConfig, prox
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(thinkTagRe.ReplaceAllString(res, "")), nil
+	cleaned := strings.TrimSpace(thinkTagRe.ReplaceAllString(res, ""))
+	cleaned = seasonZeroPadRe.ReplaceAllString(cleaned, "Season $1")
+	return cleaned, nil
 }
 
 // ResolveCourEpisodeOffset uses AI (and optional web search/Tavily) to locate the starting TMDB S01 episode

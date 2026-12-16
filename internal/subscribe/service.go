@@ -19,6 +19,7 @@ import (
 	"github.com/feimao999/nastool-remake/internal/downloader"
 	"github.com/feimao999/nastool-remake/internal/indexer"
 	"github.com/feimao999/nastool-remake/internal/media"
+	"github.com/feimao999/nastool-remake/internal/notify"
 	"github.com/feimao999/nastool-remake/internal/recognizer"
 	"github.com/feimao999/nastool-remake/internal/rss"
 )
@@ -34,7 +35,7 @@ type Service struct {
 	indexer    *indexer.Service
 	mu         sync.Mutex
 	schedMu    sync.Mutex
-	notifyFn   func(ctx context.Context, event, title, text string)
+	notifyFn   func(ctx context.Context, msg notify.Message)
 	lastRunAt  time.Time
 	nextRunAt  time.Time
 }
@@ -45,7 +46,7 @@ func (s *Service) SetIndexer(idx *indexer.Service) {
 }
 
 // SetNotifier registers an optional callback for RSS download push notifications.
-func (s *Service) SetNotifier(fn func(ctx context.Context, event, title, text string)) {
+func (s *Service) SetNotifier(fn func(ctx context.Context, msg notify.Message)) {
 	s.schedMu.Lock()
 	s.notifyFn = fn
 	s.schedMu.Unlock()
@@ -595,7 +596,22 @@ func (s *Service) searchBuiltinIndexersForSub(ctx context.Context, sub *MediaSub
 	}
 	if pushed > 0 {
 		slog.Info("builtin indexer pushed torrents for subscription", "sub", sub.Name, "pushed", pushed)
-		s.notify(ctx, "download", "内建索引器推送下载", fmt.Sprintf("订阅《%s》通过内建索引器命中并推送 %d 个资源到 qBittorrent", sub.Name, pushed))
+		disp := strings.TrimSpace(sub.Name)
+		if strings.TrimSpace(sub.Year) != "" && !strings.Contains(disp, "("+strings.TrimSpace(sub.Year)+")") {
+			disp = fmt.Sprintf("%s (%s)", disp, strings.TrimSpace(sub.Year))
+		}
+		msgTitle := fmt.Sprintf("%s 开始下载", disp)
+		if sub.MediaType == "tv" && sub.Season > 0 {
+			msgTitle = fmt.Sprintf("%s S%02d 开始下载", disp, sub.Season)
+		}
+		s.notify(ctx, notify.Message{
+			Event:          notify.EventDownload,
+			Title:          msgTitle,
+			Text:           fmt.Sprintf("🔎 来源：内建索引器订阅搜索\n⬇️ 推送：命中并推送 %d 个资源到 qBittorrent", pushed),
+			SimplifiedText: fmt.Sprintf("内建索引器搜索，推送 %d 个资源到 qBittorrent", pushed),
+			Image:          sub.PosterURL,
+			PosterImage:    sub.PosterURL,
+		})
 	}
 }
 
@@ -1003,17 +1019,22 @@ func (s *Service) RunRSSTask(ctx context.Context, id int64) (pushed int, err err
 
 	s.updateTaskStatus(ctx, task.ID, fmt.Sprintf("检查完成（共 %d 条，新推送 %d 条）", len(items), pushed))
 	if pushed > 0 {
-		s.notify(ctx, "download", "RSS 订阅推送下载", fmt.Sprintf("任务「%s」命中并推送了 %d 个种子到 qBittorrent", task.Name, pushed))
+		s.notify(ctx, notify.Message{
+			Event:          notify.EventDownload,
+			Title:          fmt.Sprintf("RSS 任务「%s」开始下载", task.Name),
+			Text:           fmt.Sprintf("📡 来源：自定义 RSS 订阅\n⬇️ 推送：命中并推送 %d 个种子到 qBittorrent", pushed),
+			SimplifiedText: fmt.Sprintf("自定义 RSS，新推送 %d 个种子到 qBittorrent", pushed),
+		})
 	}
 	return pushed, nil
 }
 
-func (s *Service) notify(ctx context.Context, event, title, text string) {
+func (s *Service) notify(_ context.Context, msg notify.Message) {
 	s.schedMu.Lock()
 	fn := s.notifyFn
 	s.schedMu.Unlock()
 	if fn != nil {
-		go fn(context.Background(), event, title, text)
+		go fn(context.Background(), msg)
 	}
 }
 

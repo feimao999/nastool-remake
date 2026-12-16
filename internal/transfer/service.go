@@ -9,12 +9,14 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/feimao999/nastool-remake/internal/db"
 	"github.com/feimao999/nastool-remake/internal/media"
+	"github.com/feimao999/nastool-remake/internal/notify"
 	"github.com/feimao999/nastool-remake/internal/recognizer"
 )
 
@@ -33,12 +35,12 @@ type Service struct {
 
 	mu                 sync.Mutex
 	watcher            *Watcher
-	notifyFn           func(ctx context.Context, event, title, text string)
+	notifyFn           func(ctx context.Context, msg notify.Message)
 	lastRefreshFailAt  time.Time
 }
 
 // SetNotifier registers an optional notification callback for transfer completions.
-func (s *Service) SetNotifier(fn func(ctx context.Context, event, title, text string)) {
+func (s *Service) SetNotifier(fn func(ctx context.Context, msg notify.Message)) {
 	s.mu.Lock()
 	s.notifyFn = fn
 	s.mu.Unlock()
@@ -378,36 +380,55 @@ func (s *Service) TransferPath(ctx context.Context, req TransferRequest) (BatchT
 		if report.Succeeded > 0 {
 			s.handlePostTransferMediaRefresh(ctx, settings, report.Succeeded)
 		}
-		s.emitTransferNotice(ctx, report)
+		s.emitTransferNotice(ctx, srcPath, mode, report)
 		return report, nil
 	}
 
-	// Directory collection walk
-	var allRelFiles []string
+	// Directory collection walk (0-byte metadata scan matching legacy collect_collection_folder_manifest)
+	const maxManifestScanFiles = 1000
+	seenRel := make(map[string]string)
 	var videoFiles []string
 	var skippedPeripherals []string
+	hasBonusHint := false
 	err = filepath.WalkDir(srcPath, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return nil
 		}
+		name := d.Name()
+		lowerName := strings.ToLower(name)
 		if d.IsDir() {
+			if p != srcPath && (strings.HasPrefix(name, ".") || lowerName == "@eadir" || lowerName == "thumbs" || lowerName == "$recycle.bin") {
+				return filepath.SkipDir
+			}
+			if p != srcPath && bonusHintRe.MatchString(name) {
+				hasBonusHint = true
+			}
+			return nil
+		}
+		if strings.HasPrefix(name, ".") || lowerName == "thumbs.db" || lowerName == "desktop.ini" || lowerName == ".ds_store" {
 			return nil
 		}
 		rel, _ := filepath.Rel(srcPath, p)
-		allRelFiles = append(allRelFiles, filepath.ToSlash(rel))
-		if !IsMediaFile(p) {
-			return nil
+		slashRel := filepath.ToSlash(rel)
+		if bonusHintRe.MatchString(slashRel) {
+			hasBonusHint = true
 		}
 		fi, err := d.Info()
 		if err != nil {
 			return nil
 		}
+		if len(seenRel) < maxManifestScanFiles {
+			seenRel[slashRel] = fmt.Sprintf("%s (%s)", slashRel, formatByteSize(fi.Size()))
+		}
+		if !IsMediaFile(p) {
+			return nil
+		}
 		if minBytes > 0 && fi.Size() < minBytes && renameEnabled {
-			skippedPeripherals = append(skippedPeripherals, filepath.ToSlash(rel))
+			skippedPeripherals = append(skippedPeripherals, slashRel)
 			return nil
 		}
 		if renameEnabled && IsPeripheralExtra(p) {
-			skippedPeripherals = append(skippedPeripherals, filepath.ToSlash(rel))
+			skippedPeripherals = append(skippedPeripherals, slashRel)
 			return nil
 		}
 		videoFiles = append(videoFiles, p)
@@ -427,14 +448,27 @@ func (s *Service) TransferPath(ctx context.Context, req TransferRequest) (BatchT
 			words, _ := s.rec.ListCustomWords(ctx)
 			parsedItems := make([]recognizer.ParsedMeta, 0, len(videoFiles))
 			for _, vf := range videoFiles {
-				parsedItems = append(parsedItems, recognizer.ParseFilename(vf, words))
+				if !IsOVAOrSpecialVideo(vf, recognizer.ParsedMeta{}) {
+					parsedItems = append(parsedItems, recognizer.ParseFilename(vf, words))
+				}
 			}
 			req.BatchStats = recognizer.BuildBatchSeasonStats(parsedItems)
 		}
 	}
+	sort.SliceStable(videoFiles, func(i, j int) bool {
+		si := IsOVAOrSpecialVideo(videoFiles[i], recognizer.ParsedMeta{})
+		sj := IsOVAOrSpecialVideo(videoFiles[j], recognizer.ParsedMeta{})
+		if si != sj {
+			return !si
+		}
+		return false
+	})
+
 	var transferredSummaryLines []string
 	var primaryRoot string
 	var showTitle string
+	var primaryTMDBID int
+	var primaryMediaType recognizer.MediaType
 
 	for _, vf := range videoFiles {
 		fi, _ := os.Stat(vf)
@@ -442,30 +476,67 @@ func (s *Service) TransferPath(ctx context.Context, req TransferRequest) (BatchT
 		if fi != nil {
 			sz = fi.Size()
 		}
-		item := s.transferSingleFile(ctx, settings, vf, srcPath, sz, req, mode, renameEnabled, true)
+		itemReq := req
+		if itemReq.TMDBID == 0 && primaryTMDBID > 0 && IsOVAOrSpecialVideo(vf, recognizer.ParsedMeta{}) {
+			itemReq.TMDBID = primaryTMDBID
+			itemReq.MediaType = primaryMediaType
+		}
+		item := s.transferSingleFile(ctx, settings, vf, srcPath, sz, itemReq, mode, renameEnabled, true)
 		report.Items = append(report.Items, item)
 		accumulateReport(&report, item.Status)
 		if item.Status == "success" || (item.Status == "skipped" && item.DestPath != "") {
+			if primaryTMDBID == 0 && item.TMDBID > 0 && item.MediaType != recognizer.MediaTypeMovie {
+				primaryTMDBID = item.TMDBID
+				primaryMediaType = item.MediaType
+			}
+			itemRoot := item.ShowRoot
+			if itemRoot == "" && item.DestPath != "" {
+				parent := filepath.Dir(item.DestPath)
+				if strings.HasPrefix(strings.ToLower(filepath.Base(parent)), "season") || strings.EqualFold(filepath.Base(parent), "specials") {
+					itemRoot = filepath.Dir(parent)
+				} else {
+					itemRoot = parent
+				}
+			}
+			if primaryRoot == "" && itemRoot != "" {
+				primaryRoot = itemRoot
+				showTitle = filepath.Base(itemRoot)
+				if showTitle == "" {
+					showTitle = item.Title
+				}
+			}
 			relSrc, _ := filepath.Rel(srcPath, vf)
-			line := fmt.Sprintf("%s -> %s", filepath.ToSlash(relSrc), filepath.Base(item.DestPath))
+			slashSrc := filepath.ToSlash(relSrc)
+			if _, ok := seenRel[slashSrc]; !ok && len(seenRel) < maxManifestScanFiles {
+				seenRel[slashSrc] = fmt.Sprintf("%s (%s)", slashSrc, formatByteSize(sz))
+			}
+			relDest := filepath.Base(item.DestPath)
+			baseRoot := firstNonEmpty(primaryRoot, itemRoot)
+			if baseRoot != "" && item.DestPath != "" {
+				if r, rErr := filepath.Rel(baseRoot, item.DestPath); rErr == nil && !strings.HasPrefix(r, "..") {
+					relDest = filepath.ToSlash(r)
+				}
+			}
+			line := fmt.Sprintf("%s -> %s", slashSrc, relDest)
 			if item.Status == "skipped" {
 				line += "（媒体库已存在）"
 			}
 			transferredSummaryLines = append(transferredSummaryLines, line)
-			if primaryRoot == "" && item.DestPath != "" {
-				// Show root is two levels up for `{show}/Season {n}/{file}` or one up for `{movie}/{file}`.
-				parent := filepath.Dir(item.DestPath)
-				if strings.HasPrefix(strings.ToLower(filepath.Base(parent)), "season") || strings.EqualFold(filepath.Base(parent), "specials") {
-					primaryRoot = filepath.Dir(parent)
-				} else {
-					primaryRoot = parent
-				}
-				showTitle = item.Title
-			}
 		}
 	}
 
-	if settings.CollectionGuideTxt && renameEnabled && report.Succeeded > 0 && len(transferredSummaryLines) >= 2 && primaryRoot != "" {
+	allRelKeys := make([]string, 0, len(seenRel))
+	for k := range seenRel {
+		allRelKeys = append(allRelKeys, k)
+	}
+	sort.Strings(allRelKeys)
+	allRelFiles := make([]string, 0, len(allRelKeys))
+	for _, k := range allRelKeys {
+		allRelFiles = append(allRelFiles, seenRel[k])
+	}
+
+	isCollection := len(transferredSummaryLines) >= 2 || (len(transferredSummaryLines) >= 1 && (len(skippedPeripherals) > 0 || (len(allRelFiles) >= 4 && hasBonusHint)))
+	if settings.CollectionGuideTxt && renameEnabled && report.Succeeded > 0 && isCollection && primaryRoot != "" {
 		aiCfg, _ := s.rec.GetAIConfig(ctx)
 		_, proxy := s.rec.LoadTMDBAndProxy(ctx)
 		if guidePath := MaybeWriteCollectionGuide(ctx, s.rec.AI(), aiCfg, proxy, srcPath, primaryRoot, showTitle, allRelFiles, transferredSummaryLines, skippedPeripherals); guidePath != "" {
@@ -476,32 +547,374 @@ func (s *Service) TransferPath(ctx context.Context, req TransferRequest) (BatchT
 	if report.Succeeded > 0 {
 		s.handlePostTransferMediaRefresh(ctx, settings, report.Succeeded)
 	}
-	s.emitTransferNotice(ctx, report)
+	s.emitTransferNotice(ctx, srcPath, mode, report)
 	return report, nil
 }
 
-func (s *Service) emitTransferNotice(ctx context.Context, report BatchTransferReport) {
-	if report.Succeeded == 0 {
-		return
-	}
+type transferNoticeGroup struct {
+	key          string
+	isRaw        bool
+	isMovie      bool
+	tmdbID       int
+	mediaType    recognizer.MediaType
+	title        string
+	year         string
+	category     string
+	season       int
+	vote         float64
+	posterPath   string
+	backdropPath string
+	resolution   string
+	source       string
+	releaseGroup string
+	effect       string
+	mode         Mode
+	totalBytes   int64
+	fileCount    int
+	specialCount int
+	skippedCount int
+	episodeSet   map[int]struct{}
+}
+
+func (s *Service) emitTransferNotice(ctx context.Context, srcPath string, defaultMode Mode, report BatchTransferReport) {
 	s.mu.Lock()
 	fn := s.notifyFn
 	s.mu.Unlock()
 	if fn == nil {
 		return
 	}
-	var names []string
+
+	if report.Succeeded == 0 {
+		failTotal := report.Failed + report.Unmatched
+		if failTotal == 0 {
+			return
+		}
+		reason := "未匹配到媒体信息或转移失败"
+		for _, it := range report.Items {
+			if (it.Status == "failed" || it.Status == "unmatched") && strings.TrimSpace(it.Message) != "" {
+				reason = strings.TrimSpace(it.Message)
+				break
+			}
+		}
+		srcBase := filepath.Base(strings.TrimRight(srcPath, `/\`))
+		msg := notify.Message{
+			Event:          notify.EventTransfer,
+			Title:          fmt.Sprintf("媒体入库失败（%d 个文件）", failTotal),
+			Text:           fmt.Sprintf("📂 源路径：%s\n⚠️ 原因：%s", srcBase, reason),
+			SimplifiedText: fmt.Sprintf("%s，原因：%s", srcBase, reason),
+			IsAlert:        true,
+		}
+		go fn(context.Background(), msg)
+		return
+	}
+
+	var order []string
+	groups := make(map[string]*transferNoticeGroup)
+
+	groupKeyFor := func(it TransferItemResult) string {
+		if it.TMDBID == 0 && it.Title == "" {
+			return "raw"
+		}
+		if it.MediaType == recognizer.MediaTypeMovie {
+			return fmt.Sprintf("movie:%d:%s", it.TMDBID, it.Title)
+		}
+		sea := it.Season
+		if it.IsSpecial && sea == 0 {
+			sea = 1
+		}
+		if sea <= 0 {
+			sea = 1
+		}
+		return fmt.Sprintf("tv:%d:%s:%d", it.TMDBID, it.Title, sea)
+	}
+
 	for _, it := range report.Items {
-		if it.Status == "success" && it.Title != "" && len(names) < 3 {
-			names = append(names, filepath.Base(it.DestPath))
+		if it.Status != "success" && it.Status != "skipped" {
+			continue
+		}
+		if it.Status == "skipped" && it.DestPath == "" {
+			continue
+		}
+		k := groupKeyFor(it)
+		grp, exists := groups[k]
+		if !exists {
+			if it.Status == "skipped" {
+				continue
+			}
+			sea := it.Season
+			if sea <= 0 {
+				sea = 1
+			}
+			m := it.Mode
+			if m == "" {
+				m = defaultMode
+			}
+			grp = &transferNoticeGroup{
+				key:          k,
+				isRaw:        k == "raw",
+				isMovie:      it.MediaType == recognizer.MediaTypeMovie,
+				tmdbID:       it.TMDBID,
+				mediaType:    it.MediaType,
+				title:        it.Title,
+				year:         it.Year,
+				category:     it.Category,
+				season:       sea,
+				vote:         it.VoteAverage,
+				posterPath:   it.PosterPath,
+				backdropPath: it.BackdropPath,
+				resolution:   it.Resolution,
+				source:       it.Source,
+				releaseGroup: it.ReleaseGroup,
+				effect:       it.Effect,
+				mode:         m,
+				episodeSet:   make(map[int]struct{}),
+			}
+			groups[k] = grp
+			order = append(order, k)
+		}
+		if it.Status == "skipped" {
+			grp.skippedCount++
+			continue
+		}
+		grp.fileCount++
+		grp.totalBytes += it.SizeBytes
+		if grp.backdropPath == "" && it.BackdropPath != "" {
+			grp.backdropPath = it.BackdropPath
+		}
+		if grp.posterPath == "" && it.PosterPath != "" {
+			grp.posterPath = it.PosterPath
+		}
+		if grp.resolution == "" && it.Resolution != "" {
+			grp.resolution = it.Resolution
+		}
+		if grp.source == "" && it.Source != "" {
+			grp.source = it.Source
+		}
+		if grp.releaseGroup == "" && it.ReleaseGroup != "" {
+			grp.releaseGroup = it.ReleaseGroup
+		}
+		if grp.effect == "" && it.Effect != "" {
+			grp.effect = it.Effect
+		}
+		if grp.vote == 0 && it.VoteAverage > 0 {
+			grp.vote = it.VoteAverage
+		}
+		if it.IsSpecial {
+			grp.specialCount++
+		} else {
+			for _, ep := range it.Episodes {
+				if ep > 0 {
+					grp.episodeSet[ep] = struct{}{}
+				}
+			}
 		}
 	}
-	summary := fmt.Sprintf("共处理 %d 个文件：成功 %d，失败 %d，未匹配 %d",
-		report.TotalFiles, report.Succeeded, report.Failed, report.Unmatched)
-	if len(names) > 0 {
-		summary += "\n内容：" + strings.Join(names, "、")
+
+	issueCount := report.Failed + report.Unmatched
+	var messages []notify.Message
+	for idx, k := range order {
+		grp := groups[k]
+		if grp.fileCount == 0 {
+			continue
+		}
+		attachIssue := idx == len(order)-1 && issueCount > 0
+		messages = append(messages, buildGroupTransferMessage(grp, srcPath, attachIssue, issueCount))
 	}
-	go fn(context.Background(), "transfer", "媒体整理入库完成", summary)
+
+	if len(messages) == 0 {
+		return
+	}
+	go func() {
+		for _, m := range messages {
+			fn(context.Background(), m)
+		}
+	}()
+}
+
+func buildGroupTransferMessage(grp *transferNoticeGroup, srcPath string, attachIssue bool, issueCount int) notify.Message {
+	modeStr := transferModeLabel(grp.mode)
+	sizeStr := formatByteSize(grp.totalBytes)
+
+	if grp.isRaw {
+		base := filepath.Base(strings.TrimRight(srcPath, `/\`))
+		title := fmt.Sprintf("%s 已同步入库", base)
+		if grp.fileCount > 1 {
+			title = fmt.Sprintf("%s 共%d个文件 已同步入库", base, grp.fileCount)
+		}
+		text := fmt.Sprintf("📦 大小：%s（%s）", sizeStr, modeStr)
+		return notify.Message{
+			Event:          notify.EventTransfer,
+			Title:          title,
+			Text:           text,
+			SimplifiedText: fmt.Sprintf("%s（%s）", sizeStr, modeStr),
+		}
+	}
+
+	displayTitle := strings.TrimSpace(grp.title)
+	if strings.TrimSpace(grp.year) != "" && !strings.Contains(displayTitle, "("+strings.TrimSpace(grp.year)+")") {
+		displayTitle = fmt.Sprintf("%s (%s)", displayTitle, strings.TrimSpace(grp.year))
+	}
+
+	quality := joinNonEmptyParts(" ", grp.source, grp.resolution)
+	spec := joinNonEmptyParts(" · ", quality, grp.releaseGroup)
+	teamCompact := joinNonEmptyParts(".", grp.effect, grp.releaseGroup)
+
+	var msgTitle string
+	var typeCat string
+	var sizePrefix string
+
+	if grp.isMovie {
+		msgTitle = fmt.Sprintf("%s 已入库", displayTitle)
+		typeCat = "电影"
+		if grp.category != "" && grp.category != "电影" {
+			typeCat = "电影 · " + grp.category
+		}
+		sizePrefix = "大小"
+	} else {
+		baseType := "电视剧"
+		if grp.mediaType == recognizer.MediaTypeAnime {
+			baseType = "动漫"
+		}
+		typeCat = baseType
+		if grp.category != "" && grp.category != baseType {
+			typeCat = baseType + " · " + grp.category
+		}
+
+		eps := make([]int, 0, len(grp.episodeSet))
+		for ep := range grp.episodeSet {
+			eps = append(eps, ep)
+		}
+		sort.Ints(eps)
+
+		var epTag string
+		switch {
+		case len(eps) == 1 && grp.specialCount == 0:
+			epTag = fmt.Sprintf("S%02dE%02d", grp.season, eps[0])
+		case len(eps) > 1:
+			if eps[len(eps)-1]-eps[0]+1 == len(eps) {
+				epTag = fmt.Sprintf("S%02dE%02d-E%02d 共%d集", grp.season, eps[0], eps[len(eps)-1], len(eps))
+			} else {
+				epTag = fmt.Sprintf("S%02d 共%d集", grp.season, len(eps))
+			}
+			if grp.specialCount > 0 {
+				epTag += fmt.Sprintf("（含%d个特典）", grp.specialCount)
+			}
+		case len(eps) == 0 && grp.specialCount > 0:
+			epTag = fmt.Sprintf("Specials 共%d个特典", grp.specialCount)
+		default:
+			if grp.fileCount > 1 {
+				epTag = fmt.Sprintf("S%02d 共%d集", grp.season, grp.fileCount)
+			} else {
+				epTag = fmt.Sprintf("S%02d", grp.season)
+			}
+		}
+		msgTitle = fmt.Sprintf("%s %s 已入库", displayTitle, epTag)
+		if grp.fileCount > 1 {
+			sizePrefix = "总大小"
+		} else {
+			sizePrefix = "大小"
+		}
+	}
+
+	var lines []string
+	if grp.vote > 0 {
+		lines = append(lines, fmt.Sprintf("⭐ 评分：%.1f · %s", grp.vote, typeCat))
+	} else {
+		icon := "📺"
+		if grp.isMovie {
+			icon = "🎬"
+		}
+		lines = append(lines, fmt.Sprintf("%s 类型：%s", icon, typeCat))
+	}
+	if spec != "" {
+		lines = append(lines, fmt.Sprintf("🎞️ 规格：%s", spec))
+	}
+	lines = append(lines, fmt.Sprintf("📦 %s：%s（%s）", sizePrefix, sizeStr, modeStr))
+	if grp.skippedCount > 0 {
+		lines = append(lines, fmt.Sprintf("⏭️ 已存在跳过：%d 个文件", grp.skippedCount))
+	}
+	if attachIssue && issueCount > 0 {
+		lines = append(lines, fmt.Sprintf("⚠️ 另有 %d 个文件未成功入库", issueCount))
+	}
+
+	var simpleParts []string
+	if teamCompact != "" {
+		simpleParts = append(simpleParts, teamCompact)
+	}
+	simpleParts = append(simpleParts, sizeStr)
+	if quality != "" {
+		simpleParts = append(simpleParts, quality)
+	}
+	simpleParts = append(simpleParts, "类型："+typeCat)
+	if grp.skippedCount > 0 {
+		simpleParts = append(simpleParts, fmt.Sprintf("%d个文件已存在", grp.skippedCount))
+	}
+	if attachIssue && issueCount > 0 {
+		simpleParts = append(simpleParts, fmt.Sprintf("%d个未成功", issueCount))
+	}
+
+	banner := grp.backdropPath
+	if banner == "" {
+		banner = grp.posterPath
+	}
+	poster := grp.posterPath
+	if poster == "" {
+		poster = grp.backdropPath
+	}
+
+	return notify.Message{
+		Event:          notify.EventTransfer,
+		Title:          msgTitle,
+		Text:           strings.Join(lines, "\n"),
+		SimplifiedText: strings.Join(simpleParts, "，"),
+		Image:          banner,
+		PosterImage:    poster,
+	}
+}
+
+func formatByteSize(n int64) string {
+	const (
+		kb = 1024.0
+		mb = kb * 1024
+		gb = mb * 1024
+		tb = gb * 1024
+	)
+	f := float64(n)
+	switch {
+	case f >= tb:
+		return fmt.Sprintf("%.2f TB", f/tb)
+	case f >= gb:
+		return fmt.Sprintf("%.2f GB", f/gb)
+	case f >= mb:
+		return fmt.Sprintf("%.1f MB", f/mb)
+	case f >= kb:
+		return fmt.Sprintf("%.0f KB", f/kb)
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
+}
+
+func transferModeLabel(m Mode) string {
+	switch NormalizeMode(m) {
+	case ModeCopy:
+		return "复制"
+	case ModeMove:
+		return "移动"
+	case ModeSoftlink:
+		return "软链接"
+	default:
+		return "硬链接"
+	}
+}
+
+func joinNonEmptyParts(sep string, parts ...string) string {
+	var out []string
+	for _, p := range parts {
+		if t := strings.TrimSpace(p); t != "" {
+			out = append(out, t)
+		}
+	}
+	return strings.Join(out, sep)
 }
 
 func (s *Service) transferSingleFile(ctx context.Context, settings Settings, filePath, rootDir string, sizeBytes int64, req TransferRequest, mode Mode, renameEnabled, fromDir bool) TransferItemResult {
@@ -549,7 +962,7 @@ func (s *Service) transferSingleFile(ctx context.Context, settings Settings, fil
 			TransferMatchingSubtitles(filePath, dst, mode, settings.OverwriteMode)
 			s.insertHistory(ctx, HistoryRecord{SourcePath: filePath, DestPath: dst, Mode: mode, MediaType: "unknown", Title: filepath.Base(filePath), SizeBytes: sizeBytes, Status: "success", Message: "同步完成（未重命名）"})
 		}
-		return TransferItemResult{SourcePath: filePath, DestPath: dst, Status: "success", Message: "同步完成"}
+		return TransferItemResult{SourcePath: filePath, DestPath: dst, Status: "success", Message: "同步完成", SizeBytes: sizeBytes, Mode: mode}
 	}
 
 	// Recognize file
@@ -638,6 +1051,19 @@ func (s *Service) transferSingleFile(ctx context.Context, settings Settings, fil
 		showRoot = filepath.Join(targetBase, strings.Split(relDestNoExt, string(filepath.Separator))[0])
 	}
 
+	isSpecial := isTV && IsOVAOrSpecialVideo(filePath, rec.Parsed)
+	if isSpecial {
+		destFull = filepath.Join(showRoot, "Specials", filepath.Base(filePath))
+	}
+
+	seasonNum := rec.Parsed.SeasonNumber()
+	if rec.Parsed.Season == nil && rec.TMDB.SeasonNumber > 0 {
+		seasonNum = rec.TMDB.SeasonNumber
+	}
+	if isSpecial {
+		seasonNum = 0
+	}
+
 	transferred, skipped, err := TransferFile(filePath, destFull, mode, settings.OverwriteMode)
 	if err != nil {
 		s.insertHistory(ctx, HistoryRecord{
@@ -658,23 +1084,55 @@ func (s *Service) transferSingleFile(ctx context.Context, settings Settings, fil
 		return TransferItemResult{SourcePath: filePath, DestPath: destFull, Status: "failed", Message: err.Error(), Title: rec.TMDB.Title, TMDBID: rec.TMDB.ID}
 	}
 
-	if skipped {
+	buildResult := func(status, message string) TransferItemResult {
 		return TransferItemResult{
-			SourcePath: filePath,
-			DestPath:   destFull,
-			Status:     "skipped",
-			Message:    "目标文件已存在且符合跳过规则",
-			Title:      rec.TMDB.Title,
-			TMDBID:     rec.TMDB.ID,
-			Category:   category,
+			SourcePath:   filePath,
+			DestPath:     destFull,
+			Status:       status,
+			Message:      message,
+			Title:        rec.TMDB.Title,
+			TMDBID:       rec.TMDB.ID,
+			Category:     category,
+			Year:         rec.TMDB.Year,
+			MediaType:    rec.MediaType,
+			Season:       seasonNum,
+			Episodes:     append([]int(nil), rec.Parsed.Episodes...),
+			IsSpecial:    isSpecial,
+			VoteAverage:  rec.TMDB.VoteAverage,
+			PosterPath:   firstNonEmpty(rec.TMDB.SeasonPosterPath, rec.TMDB.PosterPath),
+			BackdropPath: rec.TMDB.BackdropPath,
+			Resolution:   rec.Parsed.Resolution,
+			Source:       rec.Parsed.Source,
+			ReleaseGroup: rec.Parsed.ReleaseGroup,
+			Effect:       rec.Parsed.Effect,
+			SizeBytes:    sizeBytes,
+			Mode:         mode,
+			ShowRoot:     showRoot,
 		}
+	}
+
+	if skipped {
+		return buildResult("skipped", "目标文件已存在且符合跳过规则")
 	}
 
 	if transferred {
 		TransferMatchingSubtitles(filePath, destFull, mode, settings.OverwriteMode)
 		_, proxy := s.rec.LoadTMDBAndProxy(ctx)
 		if settings.ScrapeNFO || settings.ScrapeImages {
-			s.scraper.Scrape(ctx, settings, proxy, destFull, showRoot, rec.TMDB, rec.Parsed)
+			scrapeParsed := rec.Parsed
+			if isSpecial {
+				zero := 0
+				scrapeParsed.Season = &zero
+				scrapeParsed.Episodes = nil
+			}
+			s.scraper.Scrape(ctx, settings, proxy, destFull, showRoot, rec.TMDB, scrapeParsed)
+		}
+		histSeason := rec.Parsed.Season
+		histEpisode := rec.Parsed.EpisodeRangeString()
+		if isSpecial {
+			zero := 0
+			histSeason = &zero
+			histEpisode = "Specials"
 		}
 		s.markUnmatchedResolved(ctx, filePath)
 		s.insertHistory(ctx, HistoryRecord{
@@ -686,23 +1144,15 @@ func (s *Service) transferSingleFile(ctx context.Context, settings Settings, fil
 			Title:      rec.TMDB.Title,
 			Year:       rec.TMDB.Year,
 			Category:   category,
-			Season:     rec.Parsed.Season,
-			Episode:    rec.Parsed.EpisodeRangeString(),
+			Season:     histSeason,
+			Episode:    histEpisode,
 			SizeBytes:  sizeBytes,
 			Status:     "success",
 			Message:    "整理完成 (" + rec.Method + ")",
 		})
 	}
 
-	return TransferItemResult{
-		SourcePath: filePath,
-		DestPath:   destFull,
-		Status:     "success",
-		Message:    "整理完成",
-		Title:      rec.TMDB.Title,
-		TMDBID:     rec.TMDB.ID,
-		Category:   category,
-	}
+	return buildResult("success", "整理完成")
 }
 
 func resolveTargetDir(explicit string, settings Settings, mtype recognizer.MediaType) string {

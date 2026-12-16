@@ -64,11 +64,16 @@ func (s *Server) handleDeleteNotifyChannel(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleTestNotifyChannel(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
-	if err := s.notify.TestChannel(r.Context(), r.PathValue("id")); err != nil {
+	simplified, err := s.notify.TestChannel(r.Context(), r.PathValue("id"))
+	if err != nil {
 		writeError(w, http.StatusBadRequest, "notify_test_failed", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "测试通知发送成功！"})
+	msg := "带海报图文测试通知已发送，请在客户端查看效果！"
+	if simplified {
+		msg = "精简纯文字测试通知已发送，请在客户端查看效果！"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": msg})
 }
 
 func (s *Server) handleTestDraftNotifyChannel(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
@@ -77,11 +82,16 @@ func (s *Server) handleTestDraftNotifyChannel(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
-	if err := s.notify.TestDraftChannel(r.Context(), body.ID, body); err != nil {
+	simplified, err := s.notify.TestDraftChannel(r.Context(), body.ID, body)
+	if err != nil {
 		writeError(w, http.StatusBadRequest, "notify_test_failed", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "测试通知发送成功！"})
+	msg := "带海报图文测试通知已发送，请在客户端查看效果！"
+	if simplified {
+		msg = "精简纯文字测试通知已发送，请在客户端查看效果！"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": msg})
 }
 
 func (s *Server) handleListNotifyLogs(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {

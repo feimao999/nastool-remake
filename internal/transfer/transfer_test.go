@@ -8,10 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/feimao999/nastool-remake/internal/db"
+	"github.com/feimao999/nastool-remake/internal/notify"
 	"github.com/feimao999/nastool-remake/internal/recognizer"
 )
 
@@ -181,16 +183,24 @@ func TestCollectionTransferScrapingUnmatchedAndWatcher(t *testing.T) {
 
 	xferSvc := NewService(database, recSvc, nil)
 	xferSvc.SetScraperImageBaseURL(mockServer.URL + "/img")
+	var noticeMu sync.Mutex
+	var notices []notify.Message
+	xferSvc.SetNotifier(func(_ context.Context, msg notify.Message) {
+		noticeMu.Lock()
+		notices = append(notices, msg)
+		noticeMu.Unlock()
+	})
 
 	workspace := t.TempDir()
 	srcCollection := filepath.Join(workspace, "downloads", "FrierenCollection")
 	animeLib := filepath.Join(workspace, "library", "anime")
-	_ = os.MkdirAll(srcCollection, 0o755)
+	_ = os.MkdirAll(filepath.Join(srcCollection, "SPs"), 0o755)
 	_ = os.MkdirAll(animeLib, 0o755)
 
 	_ = os.WriteFile(filepath.Join(srcCollection, "[ANi] 葬送的芙莉莲 - 01 [1080P].mkv"), []byte("ep1"), 0o644)
 	_ = os.WriteFile(filepath.Join(srcCollection, "[ANi] 葬送的芙莉莲 - 02 [1080P].mkv"), []byte("ep2"), 0o644)
 	_ = os.WriteFile(filepath.Join(srcCollection, "[ANi] 葬送的芙莉莲 - NCOP [1080P].mkv"), []byte("ncop"), 0o644)
+	_ = os.WriteFile(filepath.Join(srcCollection, "SPs", "[ANi] 葬送的芙莉莲 [Visual Commentary 01].mkv"), []byte("sp1"), 0o644)
 
 	_, err = xferSvc.SaveSettings(ctx, Settings{
 		DefaultMode:        ModeCopy,
@@ -215,8 +225,8 @@ func TestCollectionTransferScrapingUnmatchedAndWatcher(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TransferPath collection: %v", err)
 	}
-	if report.TotalFiles != 2 || report.Succeeded != 2 {
-		t.Fatalf("expected 2 main episodes transferred (skipping NCOP), got %+v", report)
+	if report.TotalFiles != 3 || report.Succeeded != 3 {
+		t.Fatalf("expected 2 main episodes + 1 SPs special transferred (skipping NCOP), got %+v", report)
 	}
 	if report.GuideWritten == "" {
 		t.Fatalf("expected 文件夹内容说明.txt to be written")
@@ -231,10 +241,43 @@ func TestCollectionTransferScrapingUnmatchedAndWatcher(t *testing.T) {
 		filepath.Join(showDir, "Season 1", "season.nfo"),
 		filepath.Join(showDir, "Season 1", "葬送的芙莉莲 - S01E01 - 第01集.mkv"),
 		filepath.Join(showDir, "Season 1", "葬送的芙莉莲 - S01E01 - 第01集.nfo"),
+		filepath.Join(showDir, "Specials", "[ANi] 葬送的芙莉莲 [Visual Commentary 01].mkv"),
 	} {
 		if _, err := os.Stat(mustExist); err != nil {
 			t.Fatalf("expected artifact missing (%s): %v", mustExist, err)
 		}
+	}
+
+	guideRaw, err := os.ReadFile(filepath.Join(showDir, "文件夹内容说明.txt"))
+	if err != nil {
+		t.Fatalf("read guide txt: %v", err)
+	}
+	guideStr := string(guideRaw)
+	if strings.Contains(guideStr, "Season 01") || !strings.Contains(guideStr, "Season 1") {
+		t.Fatalf("expected Season 01 normalized to Season 1 in 文件夹内容说明.txt, got:\n%s", guideStr)
+	}
+
+	deadlineNotice := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadlineNotice) {
+		noticeMu.Lock()
+		n := len(notices)
+		noticeMu.Unlock()
+		if n >= 1 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	noticeMu.Lock()
+	if len(notices) != 1 {
+		t.Fatalf("expected 1 merged collection transfer notification, got %d: %+v", len(notices), notices)
+	}
+	gotNotice := notices[0]
+	noticeMu.Unlock()
+	if !strings.Contains(gotNotice.Title, "葬送的芙莉莲 (2023) S01E01-E02 共2集（含1个特典） 已入库") {
+		t.Fatalf("unexpected transfer notification title: %q", gotNotice.Title)
+	}
+	if gotNotice.Image != "/backdrop.jpg" || gotNotice.PosterImage != "/poster.jpg" || gotNotice.SimplifiedText == "" {
+		t.Fatalf("expected rich image + simplified text on transfer notification, got %+v", gotNotice)
 	}
 
 	// Unmatched manual resolution test

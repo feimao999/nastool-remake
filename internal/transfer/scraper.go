@@ -152,7 +152,9 @@ func (sc *Scraper) Scrape(ctx context.Context, settings Settings, proxyURL, dest
 		_ = writeXMLIfNeeded(filepath.Join(showRootDir, "tvshow.nfo"), showDoc, false)
 
 		seasonTitle := info.SeasonName
-		if seasonTitle == "" {
+		if seasonNum == 0 {
+			seasonTitle = "Specials"
+		} else if seasonTitle == "" {
 			seasonTitle = fmt.Sprintf("第 %d 季", seasonNum)
 		}
 		seasonDoc := seasonNFO{
@@ -206,18 +208,22 @@ func MaybeWriteCollectionGuide(ctx context.Context, ai *recognizer.AIClient, aiC
 	if ai == nil || !aiCfg.Enabled || srcDir == "" || primaryRoot == "" {
 		return ""
 	}
-	if len(transferredItems) < 2 && len(skippedPeripherals) == 0 {
+	if len(transferredItems) == 0 {
 		return ""
 	}
 	txtPath := filepath.Join(primaryRoot, "文件夹内容说明.txt")
 	if _, err := os.Stat(txtPath); err == nil {
 		return ""
 	}
-	body, err := ai.GenerateFolderSummary(ctx, aiCfg, proxyURL, showTitle, filepath.Base(srcDir), allRelFiles, transferredItems, skippedPeripherals)
+	headerTitle := strings.TrimSpace(showTitle)
+	if headerTitle == "" {
+		headerTitle = filepath.Base(primaryRoot)
+	}
+	body, err := ai.GenerateFolderSummary(ctx, aiCfg, proxyURL, headerTitle, filepath.Base(srcDir), allRelFiles, transferredItems, skippedPeripherals)
 	if err != nil || strings.TrimSpace(body) == "" {
 		return ""
 	}
-	header := fmt.Sprintf("《%s》合集文件夹结构与转移说明\n原下载目录：%s\n%s\n\n", showTitle, srcDir, strings.Repeat("=", 56))
+	header := fmt.Sprintf("《%s》合集文件夹结构与转移说明\n原下载目录：%s\n%s\n\n", headerTitle, srcDir, strings.Repeat("=", 56))
 	if err := os.WriteFile(txtPath, []byte(header+body+"\n"), 0o644); err != nil {
 		return ""
 	}
