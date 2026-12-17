@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import { AlertCircle, CheckCircle2, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
@@ -35,8 +35,8 @@ function FloatingToastCard({
       className={cn(
         'pointer-events-auto flex w-[min(92vw,24rem)] items-start gap-2.5 rounded-2xl border px-4 py-3 text-sm shadow-lg backdrop-blur-md transition-all',
         isSuccess
-          ? 'border-emerald-500/35 bg-[light-dark(rgba(236,253,245,0.95),rgba(6,78,59,0.9))] text-[light-dark(#065f46,#d1fae5)]'
-          : 'border-rose-500/35 bg-[light-dark(rgba(255,241,242,0.95),rgba(136,19,55,0.9))] text-[light-dark(#9f1239,#ffe4e6)]',
+          ? 'border-emerald-500/35 bg-[light-dark(rgba(236,253,245,0.96),rgba(6,78,59,0.92))] text-[light-dark(#065f46,#d1fae5)]'
+          : 'border-rose-500/35 bg-[light-dark(rgba(255,241,242,0.96),rgba(136,19,55,0.92))] text-[light-dark(#9f1239,#ffe4e6)]',
       )}
     >
       {isSuccess ? (
@@ -49,7 +49,7 @@ function FloatingToastCard({
         type="button"
         onClick={() => onDismiss(item.id)}
         aria-label="关闭提示"
-        className="shrink-0 rounded-lg p-0.5 opacity-70 transition-opacity hover:opacity-100 cursor-pointer"
+        className="shrink-0 cursor-pointer rounded-lg p-0.5 opacity-70 transition-opacity hover:opacity-100"
       >
         <X className="h-3.5 w-3.5" />
       </button>
@@ -62,11 +62,44 @@ export function FloatingToastStack({
   onDismiss,
   durationMs = 3800,
 }: FloatingToastStackProps) {
+  const containerRef = useRef<HTMLDivElement>(null)
+  const latestId = items.length > 0 ? items[items.length - 1].id : 0
+
+  // Promote toast container to browser top-layer whenever a new toast arrives,
+  // ensuring toasts always float cleanly above native <dialog> modals.
+  useLayoutEffect(() => {
+    const el = containerRef.current as
+      | (HTMLDivElement & { showPopover?: () => void; hidePopover?: () => void })
+      | null
+    if (!el || typeof el.showPopover !== 'function') return
+
+    if (items.length > 0) {
+      try {
+        if (el.matches(':popover-open')) {
+          el.hidePopover?.()
+        }
+        el.showPopover()
+      } catch {
+        // Fallback cleanly to fixed z-index positioning if popover API throws
+      }
+    } else {
+      try {
+        if (el.matches(':popover-open')) {
+          el.hidePopover?.()
+        }
+      } catch {
+        // Ignore
+      }
+    }
+  }, [items.length, latestId])
+
   if (items.length === 0) return null
   return (
     <div
+      ref={containerRef}
+      popover="manual"
       aria-live="polite"
-      className="pointer-events-none fixed top-16 right-4 z-50 flex flex-col gap-2 sm:right-6"
+      className="toast-popover pointer-events-none fixed top-4 right-4 z-[100] m-0 flex flex-col gap-2 border-0 bg-transparent p-0 sm:top-6 sm:right-6"
     >
       {items.map((item) => (
         <FloatingToastCard

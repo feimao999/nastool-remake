@@ -210,10 +210,8 @@ export function LoginPage({ authStatus }: LoginPageProps) {
             >
               <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
               <span>
-                已设置 <code className="font-mono text-xs">DISABLE_LOCAL_LOGIN=true</code>{' '}
-                禁用本地密码登录，但当前尚未启用并绑定 Authentik。请先在{' '}
-                <code className="font-mono text-xs">docker-compose.yml</code> 改回{' '}
-                <code className="font-mono text-xs">false</code> 登录后完成绑定。
+                当前已通过容器环境变量（<code className="font-mono text-xs">DISABLE_LOCAL_LOGIN=true</code>）关闭了本地密码登录，但尚未启用并绑定 Authentik。请先在部署配置（<code className="font-mono text-xs">docker-compose.yml</code>）中将其改回{' '}
+                <code className="font-mono text-xs">false</code> 并重启，登录后完成绑定即可。
               </span>
             </div>
           ) : null}

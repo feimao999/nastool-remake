@@ -127,7 +127,6 @@ export function MikanPage() {
   const [tab, setTab] = useState<MikanTab>('subs')
   const [toasts, setToasts] = useState<FloatingToastItem[]>([])
   const toastIdRef = useRef(1)
-  const [dialogFeedback, setDialogFeedback] = useState<{ ok: boolean; msg: string } | null>(null)
   const [selectMode, setSelectMode] = useState(false)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [showHidden, setShowHidden] = useState(false)
@@ -254,20 +253,12 @@ export function MikanPage() {
     setToasts((prev) => [...prev.slice(-2), { id, type, message }])
   }
 
-  function flash(msg: string, forceOuter = false) {
-    if (!forceOuter && detailDlgRef.current?.open) {
-      setDialogFeedback({ ok: true, msg })
-      return
-    }
+  function flash(msg: string) {
     pushToast('success', msg)
   }
 
   function flashErr(err: unknown) {
     const msg = err instanceof Error ? err.message : '操作失败'
-    if (detailDlgRef.current?.open) {
-      setDialogFeedback({ ok: false, msg })
-      return
-    }
     pushToast('error', msg)
   }
 
@@ -365,6 +356,7 @@ export function MikanPage() {
       }
       void qc.invalidateQueries({ queryKey: ['mikan-subs'] })
       void qc.invalidateQueries({ queryKey: ['subscribe-calendar'] })
+      flash(`《${updated.name}》已切换为「${updated.enabled ? '订阅和下载' : '仅订阅'}」`)
     },
     onError: flashErr,
   })
@@ -375,11 +367,10 @@ export function MikanPage() {
       if (activeSub?.id === id) {
         detailDlgRef.current?.close()
         setActiveSub(null)
-        setDialogFeedback(null)
       }
       void qc.invalidateQueries({ queryKey: ['mikan-subs'] })
       void qc.invalidateQueries({ queryKey: ['subscribe-calendar'] })
-      flash('已删除该 Mikan 订阅', true)
+      flash('已删除该 Mikan 订阅')
     },
     onError: flashErr,
   })
@@ -438,12 +429,9 @@ export function MikanPage() {
       }
       const suffix = vars.label || '配置'
       if (vars.closeOnSuccess) {
-        setDialogFeedback(null)
         detailDlgRef.current?.close()
-        flash(`已保存《${updated.name}》${suffix}`, true)
-      } else {
-        flash(`已保存《${updated.name}》${suffix}`)
       }
+      flash(`已保存《${updated.name}》${suffix}`)
     },
     onError: flashErr,
   })
@@ -593,7 +581,6 @@ export function MikanPage() {
     setRescrapeSeason(String(sub.season || 1))
     setViewedTMDBSeason(sub.season || 1)
     setPreviewStatusFilter('all')
-    setDialogFeedback(null)
     setDetailTab(initialTab)
     detailDlgRef.current?.showModal()
   }
@@ -1049,16 +1036,20 @@ export function MikanPage() {
                     <div>
                       <header className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <h3 className="truncate text-base font-semibold">{sub.name}</h3>
-                          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
+                          <button
+                            type="button"
+                            onClick={() => openDetail(sub, 'edit')}
+                            className="block max-w-full cursor-pointer truncate text-left text-base font-semibold hover:text-[var(--color-accent)]"
+                          >
+                            {sub.name}
+                          </button>
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
                             <Badge variant="outline">S{String(sub.season || 1).padStart(2, '0')}</Badge>
                             {sub.subgroupName ? <Badge>{sub.subgroupName}</Badge> : null}
                             {sub.enabled ? (
                               <Badge variant="success">订阅和下载</Badge>
                             ) : (
-                              <span className="inline-flex items-center rounded-full border border-rose-500/35 bg-rose-500/15 px-2.5 py-0.5 text-xs font-medium text-rose-600 dark:text-rose-400">
-                                仅订阅
-                              </span>
+                              <Badge variant="danger">仅订阅</Badge>
                             )}
                             {sub.hidden ? <Badge variant="warning">已隐藏</Badge> : null}
                             {sub.disableOffset ? <Badge variant="outline">禁用偏移</Badge> : null}
@@ -1111,10 +1102,11 @@ export function MikanPage() {
                         size="sm"
                         variant="outline"
                         onClick={() => quickUpdateSubMutation.mutate({ ...sub, enabled: !sub.enabled })}
+                        disabled={quickUpdateSubMutation.isPending}
                         title={sub.enabled ? '切换为「仅订阅」（海报变灰，不自动下载）' : '切换为「订阅和下载」'}
                       >
                         {sub.enabled ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-                        <span className="hidden sm:inline">{sub.enabled ? '仅订阅' : '下载'}</span>
+                        <span>{sub.enabled ? '仅订阅' : '下载'}</span>
                       </Button>
                       <Button
                         size="sm"
@@ -1762,28 +1754,6 @@ export function MikanPage() {
                 ) : null}
               </div>
             </div>
-
-            {dialogFeedback ? (
-              <div
-                role="status"
-                className={cn(
-                  'flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs font-medium',
-                  dialogFeedback.ok
-                    ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                    : 'border-rose-500/35 bg-rose-500/12 text-rose-700 dark:text-rose-300',
-                )}
-              >
-                <span>{dialogFeedback.msg}</span>
-                <button
-                  type="button"
-                  onClick={() => setDialogFeedback(null)}
-                  aria-label="关闭提示"
-                  className="shrink-0 opacity-70 hover:opacity-100 cursor-pointer"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            ) : null}
 
             <div className="tablist-scroll" role="tablist" aria-label="番剧编辑页签">
               <button

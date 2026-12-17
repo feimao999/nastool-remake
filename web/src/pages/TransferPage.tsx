@@ -46,10 +46,49 @@ import { cn } from '@/lib/utils'
 type TransferTabId = 'recognize' | 'unmatched' | 'sync' | 'history' | 'words' | 'tmdbcache'
 
 const MODE_LABELS: Record<TransferMode, string> = {
-  link: '硬链接 (link)',
-  softlink: '软链接 (softlink)',
-  copy: '复制 (copy)',
-  move: '移动 (move)',
+  link: '硬链接',
+  softlink: '软链接',
+  copy: '复制',
+  move: '移动',
+}
+
+const MEDIA_TYPE_LABELS: Record<string, string> = {
+  movie: '电影',
+  tv: '电视剧',
+  anime: '动漫',
+}
+
+const RECOGNIZE_METHOD_LABELS: Record<string, string> = {
+  tmdb: 'TMDB 匹配',
+  tmdb_cache: 'TMDB 缓存',
+  cache: '缓存命中',
+  ai: 'AI 识别',
+  'ai+tmdb': 'AI + TMDB',
+  regex: '规则解析',
+  manual: '手动指定',
+  unmatched: '未识别',
+}
+
+const TRANSFER_STATUS_LABELS: Record<string, string> = {
+  success: '成功',
+  failed: '失败',
+  skipped: '跳过',
+  unmatched: '未识别',
+}
+
+function formatRecognizeMethod(method: string): string {
+  const key = (method || '').toLowerCase()
+  return RECOGNIZE_METHOD_LABELS[key] || method || '未知'
+}
+
+function formatMediaType(mediaType: string): string {
+  const key = (mediaType || '').toLowerCase()
+  return MEDIA_TYPE_LABELS[key] || mediaType || '未知'
+}
+
+function formatTransferStatus(status: string): string {
+  const key = (status || '').toLowerCase()
+  return TRANSFER_STATUS_LABELS[key] || status || '未知'
 }
 
 function formatBytes(bytes: number): string {
@@ -259,9 +298,11 @@ function RecognizeAndRunPanel() {
             <div className="space-y-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/50 p-3.5 text-sm">
               <div className="flex flex-wrap items-center gap-2">
                 <Badge variant={recResult.matched ? 'success' : 'warning'}>
-                  {recResult.matched ? `已匹配 (${recResult.method})` : recResult.method}
+                  {recResult.matched
+                    ? `已匹配（${formatRecognizeMethod(recResult.method)}）`
+                    : formatRecognizeMethod(recResult.method)}
                 </Badge>
-                <Badge variant="default">类型：{recResult.mediaType}</Badge>
+                <Badge variant="default">类型：{formatMediaType(recResult.mediaType)}</Badge>
                 {recResult.category ? (
                   <Badge variant="outline">二级分类：{recResult.category}</Badge>
                 ) : null}
@@ -406,9 +447,9 @@ function RecognizeAndRunPanel() {
                   className="h-10 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)] px-3 text-sm"
                 >
                   <option value="">自动判断</option>
-                  <option value="movie">电影 (movie)</option>
-                  <option value="tv">电视剧 (tv)</option>
-                  <option value="anime">动漫 (anime)</option>
+                  <option value="movie">电影</option>
+                  <option value="tv">电视剧</option>
+                  <option value="anime">动漫</option>
                 </select>
               </div>
             </div>
@@ -444,7 +485,7 @@ function RecognizeAndRunPanel() {
               <ul className="max-h-48 space-y-1 overflow-y-auto pt-1">
                 {transferReport.items.map((it) => (
                   <li key={it.sourcePath} className="truncate text-[var(--color-muted)]">
-                    [{it.status}] {it.destPath || it.sourcePath} — {it.message}
+                    [{formatTransferStatus(it.status)}] {it.destPath || it.sourcePath} — {it.message}
                   </li>
                 ))}
               </ul>
@@ -855,7 +896,7 @@ function SyncDirsPanel() {
           <div>
             <CardTitle className="text-base">目录监控与同步</CardTitle>
             <CardDescription>
-              本地磁盘默认使用高性能 fsnotify 实时监听；挂载 SMB/NFS 网络盘时请开启兼容轮询模式
+              本地硬盘默认实时监控文件变化；挂载网络盘（SMB/NFS）时请开启兼容模式（定时扫描）
             </CardDescription>
           </div>
           <div className="flex gap-2">
@@ -900,7 +941,7 @@ function SyncDirsPanel() {
                     </Badge>
                     <Badge variant="outline">{MODE_LABELS[d.mode]}</Badge>
                     <Badge>{d.renameEnabled ? '识别重命名' : '仅直连同步'}</Badge>
-                    {d.compatibility ? <Badge variant="warning">兼容轮询模式</Badge> : null}
+                    {d.compatibility ? <Badge variant="warning">兼容模式（定时扫描）</Badge> : null}
                   </div>
                   <p className="text-sm font-medium break-all">
                     {d.sourceDir} → {d.targetDir || '（使用默认媒体库目录）'}
@@ -1020,7 +1061,7 @@ function SyncDirsPanel() {
                 <Switch checked={renameEnabled} onCheckedChange={setRenameEnabled} label="启用识别与重命名" />
               </div>
               <div className="flex items-center justify-between rounded-xl border border-[var(--color-border)] px-3 py-2">
-                <span className="text-sm">兼容模式（SMB/NFS 远程盘定期轮询）</span>
+                <span className="text-sm">兼容模式（SMB/NFS 网络盘定时扫描）</span>
                 <Switch checked={compatibility} onCheckedChange={setCompatibility} label="开启兼容模式" />
               </div>
               <div className="flex items-center justify-between rounded-xl border border-[var(--color-border)] px-3 py-2">
@@ -1143,7 +1184,7 @@ function HistoryPanel() {
                     <td data-label="分类 / 模式">
                       <div className="flex flex-wrap gap-1">
                         {r.category ? <Badge variant="outline">{r.category}</Badge> : null}
-                        <Badge>{r.mode}</Badge>
+                        <Badge>{MODE_LABELS[r.mode as TransferMode] || r.mode}</Badge>
                       </div>
                     </td>
                     <td data-label="路径" className="max-w-xs">
@@ -1166,7 +1207,7 @@ function HistoryPanel() {
                               : 'default'
                         }
                       >
-                        {r.status}
+                        {formatTransferStatus(r.status)}
                       </Badge>
                     </td>
                     <td data-label="时间" className="whitespace-nowrap text-xs text-[var(--color-muted)]">

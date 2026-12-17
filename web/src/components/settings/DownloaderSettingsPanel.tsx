@@ -271,9 +271,9 @@ export function DownloaderSettingsPanel() {
       {/* Global Monitor & Polling Intervals */}
       <Card>
         <CardHeader>
-          <CardTitle>下载器监控与页面轮询频率</CardTitle>
+          <CardTitle>下载器监控与自动刷新频率</CardTitle>
           <CardDescription>
-            将「实时速率」和「下载任务列表」拆开拉取以降低 qBittorrent 负担；设成 0 可关闭对应自动轮询（仍可手动刷新）。
+            将「实时速率」和「下载任务列表」拆开拉取以降低 qBittorrent 负担；设成 0 可关闭对应自动刷新（仍可手动刷新）。
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -342,7 +342,7 @@ export function DownloaderSettingsPanel() {
 
             <Button type="submit" size="sm" disabled={saveGlobalMutation.isPending}>
               <Save className="h-4 w-4" />
-              {saveGlobalMutation.isPending ? '保存中...' : '保存轮询设置'}
+              {saveGlobalMutation.isPending ? '保存中...' : '保存刷新设置'}
             </Button>
           </form>
         </CardContent>

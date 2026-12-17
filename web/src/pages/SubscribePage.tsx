@@ -14,6 +14,7 @@ import {
   LightbulbOff,
   ListChecks,
   Pause,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
@@ -250,7 +251,6 @@ export function SubscribePage() {
     note: '',
   })
   const [searchResults, setSearchResults] = useState<SubscribeSearchCandidate[] | null>(null)
-  const [addFeedback, setAddFeedback] = useState<{ ok: boolean; msg: string } | null>(null)
 
   // Global Defaults Dialog
   const defaultsDlgRef = useRef<HTMLDialogElement>(null)
@@ -268,7 +268,6 @@ export function SubscribePage() {
     defaultIncludeRule: '',
     defaultExcludeRule: '',
   })
-  const [defaultsFeedback, setDefaultsFeedback] = useState<{ ok: boolean; msg: string } | null>(null)
 
   // 3-Tab Detail / Filter / Episodes Dialog
   const detailDlgRef = useRef<HTMLDialogElement>(null)
@@ -279,7 +278,6 @@ export function SubscribePage() {
   const [previewFilter, setPreviewFilter] = useState<PreviewStatusFilter>('all')
   const [previewForceTick, setPreviewForceTick] = useState(0)
   const [inspectSeason, setInspectSeason] = useState<number>(1)
-  const [dialogFeedback, setDialogFeedback] = useState<{ ok: boolean; msg: string } | null>(null)
 
   // Add/Edit Custom RSS Task dialog
   const rssDlgRef = useRef<HTMLDialogElement>(null)
@@ -423,7 +421,7 @@ export function SubscribePage() {
         `/api/subscribe/search?q=${encodeURIComponent(addForm.name)}&type=${addForm.mediaType}`,
       ),
     onSuccess: (res) => setSearchResults(res.items),
-    onError: (err: Error) => setAddFeedback({ ok: false, msg: err.message }),
+    onError: flashErr,
   })
 
   const createSubMutation = useMutation({
@@ -444,7 +442,7 @@ export function SubscribePage() {
       addDlgRef.current?.close()
       flash(`已添加订阅《${saved.name}》`)
     },
-    onError: (err: Error) => setAddFeedback({ ok: false, msg: err.message }),
+    onError: flashErr,
   })
 
   const saveEditSubMutation = useMutation({
@@ -465,12 +463,10 @@ export function SubscribePage() {
       void qc.invalidateQueries({ queryKey: ['subscribe-defaults'] })
       if (closeOnDone) {
         detailDlgRef.current?.close()
-        flash(`已保存《${saved.name}》配置`)
-      } else {
-        setDialogFeedback({ ok: true, msg: label ? `${label}已保存` : '配置已保存' })
       }
+      flash(`已保存《${saved.name}》${label || '配置'}`)
     },
-    onError: (err: Error) => setDialogFeedback({ ok: false, msg: err.message }),
+    onError: flashErr,
   })
 
   const toggleSubModeMutation = useMutation({
@@ -546,7 +542,7 @@ export function SubscribePage() {
       defaultsDlgRef.current?.close()
       flash('影视订阅全局设置已保存')
     },
-    onError: (err: Error) => setDefaultsFeedback({ ok: false, msg: err.message }),
+    onError: flashErr,
   })
 
   const downloadPreviewItemMutation = useMutation({
@@ -570,9 +566,9 @@ export function SubscribePage() {
         syncUpdatedSub(res.subscription, true)
       }
       void qc.invalidateQueries({ queryKey: ['rss-history'] })
-      setDialogFeedback({ ok: true, msg: `已推送下载：${item.title}` })
+      flash(`已推送下载：${item.title}`)
     },
-    onError: (err: Error) => setDialogFeedback({ ok: false, msg: err.message }),
+    onError: flashErr,
   })
 
   const markEpisodeMutation = useMutation({
@@ -590,9 +586,9 @@ export function SubscribePage() {
       if (res.subscription) {
         syncUpdatedSub(res.subscription, true)
       }
-      setDialogFeedback({ ok: true, msg: '分集下载状态已更新' })
+      flash('分集下载状态已更新')
     },
-    onError: (err: Error) => setDialogFeedback({ ok: false, msg: err.message }),
+    onError: flashErr,
   })
 
   const setSubSeasonMutation = useMutation({
@@ -610,9 +606,9 @@ export function SubscribePage() {
     },
     onSuccess: (saved) => {
       syncUpdatedSub(saved)
-      setDialogFeedback({ ok: true, msg: `已将当前订阅季切换为第 ${saved.season} 季` })
+      flash(`已将当前订阅季切换为第 ${saved.season} 季`)
     },
-    onError: (err: Error) => setDialogFeedback({ ok: false, msg: err.message }),
+    onError: flashErr,
   })
 
   const resubscribeHistoryMutation = useMutation({
@@ -699,7 +695,6 @@ export function SubscribePage() {
   })
 
   function openAddMedia() {
-    setAddFeedback(null)
     setAddForm({
       mediaType: 'tv',
       name: '',
@@ -727,7 +722,6 @@ export function SubscribePage() {
   }
 
   function openDefaults() {
-    setDefaultsFeedback(null)
     if (defaults) {
       setDefaultsForm({
         ...defaults,
@@ -749,7 +743,6 @@ export function SubscribePage() {
     setPreviewFilter('all')
     setPreviewForceTick(0)
     setInspectSeason(item.season || 1)
-    setDialogFeedback(null)
     detailDlgRef.current?.showModal()
   }
 
@@ -1091,11 +1084,19 @@ export function SubscribePage() {
                         <img
                           src={item.posterUrl}
                           alt={item.name}
-                          className="aspect-[2/3] w-full rounded-xl bg-[var(--color-elevated)] object-cover"
+                          className={cn(
+                            'aspect-[2/3] w-full rounded-xl bg-[var(--color-elevated)] object-cover transition-all',
+                            !item.enabled && item.state !== 'completed' && 'grayscale opacity-75',
+                          )}
                           loading="lazy"
                         />
                       ) : (
-                        <div className="flex aspect-[2/3] w-full items-center justify-center rounded-xl bg-[var(--color-elevated)] text-xs text-[var(--color-muted)]">
+                        <div
+                          className={cn(
+                            'flex aspect-[2/3] w-full items-center justify-center rounded-xl bg-[var(--color-elevated)] text-xs text-[var(--color-muted)] transition-all',
+                            !item.enabled && item.state !== 'completed' && 'grayscale opacity-75',
+                          )}
+                        >
                           {item.mediaType === 'movie' ? (
                             <Film className="h-6 w-6" />
                           ) : (
@@ -1136,20 +1137,48 @@ export function SubscribePage() {
 
                       <div className="mt-2.5 space-y-1 text-xs text-[var(--color-muted)]">
                         {item.mediaType === 'tv' ? (
-                          <p>
-                            已推 {item.downloadedEpisodes?.length ?? 0} / {item.totalEpisodes || '?'} 集 ·
-                            待补缺集：
-                            <span
-                              className={cn(
-                                'ml-1 font-semibold',
-                                (item.lackEpisodes?.length ?? 0) > 0
-                                  ? 'text-rose-500'
-                                  : 'text-emerald-500',
-                              )}
-                            >
-                              {item.lackEpisodes?.length ?? 0} 集
-                            </span>
-                          </p>
+                          <>
+                            <div className="flex items-center justify-between gap-2">
+                              <span>
+                                已推 {item.downloadedEpisodes?.length ?? 0} / {item.totalEpisodes > 0 ? `${item.totalEpisodes} 集` : '未知总集数'}
+                              </span>
+                              <span>
+                                缺集{' '}
+                                <span
+                                  className={cn(
+                                    'font-semibold',
+                                    (item.lackEpisodes?.length ?? 0) > 0
+                                      ? 'text-rose-500'
+                                      : 'text-emerald-500',
+                                  )}
+                                >
+                                  {item.lackEpisodes?.length ?? 0}
+                                </span>
+                              </span>
+                            </div>
+                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--color-elevated)]">
+                              <div
+                                className={cn(
+                                  'h-full rounded-full transition-all',
+                                  item.enabled || item.state === 'completed'
+                                    ? 'bg-[var(--color-accent)]'
+                                    : 'bg-rose-400/75',
+                                )}
+                                style={{
+                                  width: `${
+                                    item.totalEpisodes > 0
+                                      ? Math.min(
+                                          100,
+                                          Math.round(
+                                            ((item.downloadedEpisodes?.length ?? 0) / item.totalEpisodes) * 100,
+                                          ),
+                                        )
+                                      : 0
+                                  }%`,
+                                }}
+                              />
+                            </div>
+                          </>
                         ) : (
                           <p>
                             状态：{item.state === 'completed' ? '已在媒体库或完成' : item.enabled ? '自动检索并等待入库' : '仅记录订阅（未自动下载）'}
@@ -1175,6 +1204,7 @@ export function SubscribePage() {
                         检查
                       </Button>
                       <Button size="sm" onClick={() => openDetail(item, 'base')}>
+                        <Pencil className="h-3.5 w-3.5" />
                         编辑
                       </Button>
                       <Button
@@ -1182,6 +1212,7 @@ export function SubscribePage() {
                         variant="outline"
                         onClick={() => toggleSubModeMutation.mutate(item)}
                         disabled={toggleSubModeMutation.isPending}
+                        title={item.enabled ? '切换为「仅订阅」（海报变灰，不自动下载）' : '切换为「订阅和下载」'}
                       >
                         {item.enabled ? (
                           <>
@@ -1297,7 +1328,7 @@ export function SubscribePage() {
         {tasks.length === 0 ? (
           <Card>
             <CardContent className="py-12 text-center text-sm text-[var(--color-muted)]">
-              暂无通用 RSS 任务。可点击右上角「添加 RSS 任务」配置 XML/JSON 订阅源定时匹配。
+              暂无通用 RSS 任务。可点击右上角「添加 RSS 任务」配置 RSS 订阅链接定时匹配。
             </CardContent>
           </Card>
         ) : (
@@ -1419,7 +1450,6 @@ export function SubscribePage() {
         <form
           onSubmit={(e: FormEvent) => {
             e.preventDefault()
-            setDefaultsFeedback(null)
             saveDefaultsMutation.mutate()
           }}
           className="space-y-4 p-5"
@@ -1576,12 +1606,6 @@ export function SubscribePage() {
             </div>
           </div>
 
-          {defaultsFeedback ? (
-            <p className={cn('text-xs', defaultsFeedback.ok ? 'text-emerald-500' : 'text-rose-500')}>
-              {defaultsFeedback.msg}
-            </p>
-          ) : null}
-
           <div className="flex justify-end gap-2 border-t border-[var(--color-border)] pt-3">
             <Button type="button" variant="ghost" onClick={() => defaultsDlgRef.current?.close()}>
               取消
@@ -1603,7 +1627,6 @@ export function SubscribePage() {
         <form
           onSubmit={(e: FormEvent) => {
             e.preventDefault()
-            setAddFeedback(null)
             createSubMutation.mutate()
           }}
           className="space-y-4 p-5"
@@ -1835,12 +1858,6 @@ export function SubscribePage() {
             </label>
           </div>
 
-          {addFeedback ? (
-            <p className={cn('text-xs', addFeedback.ok ? 'text-emerald-500' : 'text-rose-500')}>
-              {addFeedback.msg}
-            </p>
-          ) : null}
-
           <div className="flex justify-end gap-2 border-t border-[var(--color-border)] pt-3">
             <Button type="button" variant="ghost" onClick={() => addDlgRef.current?.close()}>
               取消
@@ -1898,28 +1915,12 @@ export function SubscribePage() {
               </Button>
             </div>
 
-            {dialogFeedback ? (
-              <div
-                className={cn(
-                  'rounded-xl border px-3.5 py-2 text-xs',
-                  dialogFeedback.ok
-                    ? 'border-emerald-500/30 bg-emerald-500/10 text-[light-dark(#047857,#6ee7b7)]'
-                    : 'border-rose-500/30 bg-rose-500/10 text-[light-dark(#be123c,#fda4af)]',
-                )}
-              >
-                {dialogFeedback.msg}
-              </div>
-            ) : null}
-
             <div className="tablist-scroll" role="tablist">
               <button
                 type="button"
                 role="tab"
                 aria-selected={detailTab === 'base'}
-                onClick={() => {
-                  setDetailTab('base')
-                  setDialogFeedback(null)
-                }}
+                onClick={() => setDetailTab('base')}
               >
                 基础与 TMDB 设置
               </button>
@@ -1927,10 +1928,7 @@ export function SubscribePage() {
                 type="button"
                 role="tab"
                 aria-selected={detailTab === 'preview'}
-                onClick={() => {
-                  setDetailTab('preview')
-                  setDialogFeedback(null)
-                }}
+                onClick={() => setDetailTab('preview')}
               >
                 资源搜索与过滤预览
               </button>
@@ -1939,10 +1937,7 @@ export function SubscribePage() {
                   type="button"
                   role="tab"
                   aria-selected={detailTab === 'missing'}
-                  onClick={() => {
-                    setDetailTab('missing')
-                    setDialogFeedback(null)
-                  }}
+                  onClick={() => setDetailTab('missing')}
                 >
                   <span className="inline-flex items-center gap-1">
                     <ListChecks className="h-3.5 w-3.5" />
@@ -1957,7 +1952,6 @@ export function SubscribePage() {
               <form
                 onSubmit={(e) => {
                   e.preventDefault()
-                  setDialogFeedback(null)
                   saveEditSubMutation.mutate({ closeOnDone: true })
                 }}
                 className="space-y-4"
@@ -2159,10 +2153,7 @@ export function SubscribePage() {
                     type="button"
                     variant="outline"
                     disabled={saveEditSubMutation.isPending}
-                    onClick={() => {
-                      setDialogFeedback(null)
-                      saveEditSubMutation.mutate({ closeOnDone: false, label: '配置' })
-                    }}
+                    onClick={() => saveEditSubMutation.mutate({ closeOnDone: false, label: '配置' })}
                   >
                     {saveEditSubMutation.isPending ? '保存中...' : '保存'}
                   </Button>
@@ -2316,10 +2307,9 @@ export function SubscribePage() {
                         type="button"
                         size="sm"
                         disabled={saveEditSubMutation.isPending}
-                        onClick={() => {
-                          setDialogFeedback(null)
+                        onClick={() =>
                           saveEditSubMutation.mutate({ closeOnDone: false, label: '过滤规则' })
-                        }}
+                        }
                       >
                         保存过滤规则
                       </Button>
@@ -2405,10 +2395,7 @@ export function SubscribePage() {
                               size="sm"
                               variant={it.status === 'downloaded' ? 'outline' : 'default'}
                               disabled={downloadPreviewItemMutation.isPending}
-                              onClick={() => {
-                                setDialogFeedback(null)
-                                downloadPreviewItemMutation.mutate(it)
-                              }}
+                              onClick={() => downloadPreviewItemMutation.mutate(it)}
                             >
                               <Download className="h-3.5 w-3.5" />
                               {it.status === 'downloaded' ? '重新下载' : '下载'}

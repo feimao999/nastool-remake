@@ -690,9 +690,9 @@ function AuthentikSettingsPanel() {
     <div className="grid gap-4 lg:grid-cols-5">
       <Card className="lg:col-span-3">
         <CardHeader>
-          <CardTitle>Authentik OIDC 配置</CardTitle>
+          <CardTitle>Authentik 单点登录配置</CardTitle>
           <CardDescription>
-            请在 Authentik 创建 OAuth2/OIDC Provider，并将下方回调地址填到 Redirect URIs 中
+            在 Authentik 后台新建 OAuth2/OIDC 提供程序，并将下方「回调地址」复制到 Authentik 的 Redirect URIs 中
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -705,7 +705,7 @@ function AuthentikSettingsPanel() {
             className="flex flex-col gap-4"
           >
             <div className="flex flex-col gap-1.5">
-              <span className="text-sm font-medium">回调地址（Callback / Redirect URI）</span>
+              <span className="text-sm font-medium">回调地址（复制到 Authentik 的 Redirect URI）</span>
               <div className="flex items-center gap-2">
                 <Input
                   readOnly
@@ -733,7 +733,7 @@ function AuthentikSettingsPanel() {
 
             <div className="flex flex-col gap-1.5">
               <label htmlFor="ak-issuer" className="text-sm font-medium">
-                Issuer / Discovery 地址
+                应用配置地址（Issuer / Discovery URL）
               </label>
               <Input
                 id="ak-issuer"
@@ -747,7 +747,7 @@ function AuthentikSettingsPanel() {
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
                 <label htmlFor="ak-client-id" className="text-sm font-medium">
-                  Client ID
+                  客户端 ID（Client ID）
                 </label>
                 <Input
                   id="ak-client-id"
@@ -759,7 +759,7 @@ function AuthentikSettingsPanel() {
 
               <div className="flex flex-col gap-1.5">
                 <label htmlFor="ak-client-secret" className="text-sm font-medium">
-                  Client Secret（可选）
+                  客户端密钥（Client Secret，可选）
                 </label>
                 <SecretInput
                   id="ak-client-secret"
@@ -767,7 +767,7 @@ function AuthentikSettingsPanel() {
                   onChange={setClientSecret}
                   hasSaved={Boolean(akQuery.data?.config.hasClientSecret)}
                   revealTarget="authentik"
-                  placeholder="Public 客户端可留空"
+                  placeholder="选择公开客户端（Public）时可留空"
                 />
               </div>
             </div>

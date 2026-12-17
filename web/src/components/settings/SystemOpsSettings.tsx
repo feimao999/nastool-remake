@@ -711,10 +711,10 @@ export function BackupPanel() {
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
             <ArchiveRestore className="h-4 w-4 text-[var(--color-accent)]" />
-            一键热备份与安全恢复
+            配置与数据备份与恢复
           </CardTitle>
           <CardDescription>
-            使用 SQLite 在线热备份技术导出整套系统配置与订阅数据（当前数据库：{formatBytes(infoQuery.data?.dbSizeBytes || 0)}），迁移新设备可直接上传还原
+            在线导出整套系统配置与订阅数据（当前数据大小：{formatBytes(infoQuery.data?.dbSizeBytes || 0)}），迁移新设备可直接上传还原
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-5">

@@ -215,8 +215,8 @@ export function DownloadsPage() {
           </div>
           <p className="text-sm text-[var(--color-muted)]">
             {torrentPollSec > 0
-              ? `每 ${torrentPollSec} 秒自动同步下载任务`
-              : '已关闭自动轮询，可点击右侧「立即刷新」手动更新'}
+              ? `每 ${torrentPollSec} 秒自动刷新下载任务`
+              : '已关闭自动刷新，可点击右侧「立即刷新」手动更新'}
           </p>
         </div>
 
