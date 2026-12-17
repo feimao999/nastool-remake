@@ -1,4 +1,4 @@
-import { FormEvent, useId, useMemo, useRef, useState } from 'react'
+import { FormEvent, useCallback, useId, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Archive,
@@ -44,6 +44,7 @@ import { formatBytes, formatRelativeTime } from '@/lib/format'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
+import { FloatingToastItem, FloatingToastStack } from '@/components/ui/floating-toast'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
@@ -130,6 +131,89 @@ function matchQuickAndCustomLive(
   return { ok: true, reason: '' }
 }
 
+function appendSubgroupToken(current: string, token: string): string {
+  const clean = token.trim()
+  if (!clean) return current
+  const parts = current
+    .split(/[|,，、;；]+/)
+    .map((p) => p.trim())
+    .filter(Boolean)
+  if (parts.some((p) => p.toLowerCase() === clean.toLowerCase())) {
+    return parts.join('|')
+  }
+  return [...parts, clean].join('|')
+}
+
+function SubgroupHistoryPills({
+  value,
+  history,
+  onSelect,
+  onRemove,
+  onClear,
+}: {
+  value: string
+  history: string[]
+  onSelect: (nextValue: string) => void
+  onRemove: (token: string) => void
+  onClear: () => void
+}) {
+  if (history.length === 0 && !value.trim()) return null
+  const activeTokens = new Set(
+    value
+      .split(/[|,，、;；]+/)
+      .map((p) => p.trim().toLowerCase())
+      .filter(Boolean),
+  )
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+      {history.length > 0 ? (
+        <span className="text-[11px] text-[var(--color-muted)]">常用字幕组：</span>
+      ) : null}
+      {history.map((sg) => {
+        const active = activeTokens.has(sg.toLowerCase())
+        return (
+          <span
+            key={sg}
+            className={cn(
+              'inline-flex items-center overflow-hidden rounded-full border text-[11px] transition-colors',
+              active
+                ? 'border-[var(--color-accent)] bg-[var(--color-accent)]/15 text-[var(--color-accent)]'
+                : 'border-[var(--color-border)] bg-[var(--color-elevated)] text-[var(--color-text)]',
+            )}
+          >
+            <button
+              type="button"
+              onClick={() => onSelect(appendSubgroupToken(value, sg))}
+              className="cursor-pointer px-2 py-0.5 hover:bg-[var(--color-accent)]/10"
+              title={`点击填入或追加「${sg}」`}
+            >
+              {sg}
+            </button>
+            <button
+              type="button"
+              onClick={() => onRemove(sg)}
+              aria-label={`从常用中移除 ${sg}`}
+              title="从常用胶囊中移除"
+              className="cursor-pointer border-l border-current/15 px-1.5 py-0.5 opacity-60 hover:bg-rose-500/15 hover:text-rose-500 hover:opacity-100"
+            >
+              <X className="h-2.5 w-2.5" />
+            </button>
+          </span>
+        )
+      })}
+      {value.trim() ? (
+        <button
+          type="button"
+          onClick={onClear}
+          className="cursor-pointer text-[11px] text-[var(--color-muted)] hover:text-rose-500 hover:underline"
+        >
+          清空
+        </button>
+      ) : null}
+    </div>
+  )
+}
+
 export function SubscribePage() {
   const qc = useQueryClient()
   const [tab, setTab] = useState<SubTab>('media')
@@ -137,8 +221,8 @@ export function SubscribePage() {
   const [showHidden, setShowHidden] = useState(false)
   const [batchMode, setBatchMode] = useState(false)
   const [selectedIds, setSelectedIds] = useState<number[]>([])
-  const [notice, setNotice] = useState('')
-  const [errorMsg, setErrorMsg] = useState('')
+  const [toasts, setToasts] = useState<FloatingToastItem[]>([])
+  const toastIdRef = useRef(1)
 
   // Add Media Subscription Dialog
   const addDlgRef = useRef<HTMLDialogElement>(null)
@@ -179,6 +263,8 @@ export function SubscribePage() {
     defaultDownloaderId: '',
     defaultSavePath: '',
     defaultQuickIncludes: [],
+    defaultSubgroup: '',
+    recentSubgroups: [],
     defaultIncludeRule: '',
     defaultExcludeRule: '',
   })
@@ -271,17 +357,45 @@ export function SubscribePage() {
 
   const presets = presetsQuery.data?.items ?? []
   const defaults = defaultsQuery.data
+  const recentSubgroups = defaults?.recentSubgroups ?? []
   const dlClients = dlSettingsQuery.data?.clients || []
 
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id))
+  }, [])
+
+  function pushToast(type: 'success' | 'error', message: string) {
+    const id = toastIdRef.current++
+    setToasts((prev) => [...prev.slice(-2), { id, type, message }])
+  }
+
   function flash(msg: string) {
-    setErrorMsg('')
-    setNotice(msg)
+    pushToast('success', msg)
   }
 
   function flashErr(err: unknown) {
-    setNotice('')
-    setErrorMsg(err instanceof Error ? err.message : '操作失败')
+    pushToast('error', err instanceof Error ? err.message : '操作失败')
   }
+
+  const removeRecentSubgroupMutation = useMutation({
+    mutationFn: (token: string) => {
+      const base: SubscribeDefaultSettings = defaults ?? defaultsForm
+      const nextRecent = (base.recentSubgroups ?? []).filter(
+        (s) => s.toLowerCase() !== token.toLowerCase(),
+      )
+      return apiRequest<SubscribeDefaultSettings>('/api/subscribe/defaults', {
+        method: 'PUT',
+        body: JSON.stringify({
+          ...base,
+          recentSubgroups: nextRecent,
+        }),
+      })
+    },
+    onSuccess: (saved) => {
+      qc.setQueryData(['subscribe-defaults'], saved)
+      setDefaultsForm((prev) => ({ ...prev, recentSubgroups: saved.recentSubgroups ?? [] }))
+    },
+  })
 
   function syncUpdatedSub(updated: MediaSubscription, keepFilterInputs = false) {
     setActiveSub(updated)
@@ -326,6 +440,7 @@ export function SubscribePage() {
       void qc.invalidateQueries({ queryKey: ['subscribe-items'] })
       void qc.invalidateQueries({ queryKey: ['subscribe-calendar'] })
       void qc.invalidateQueries({ queryKey: ['subscribe-completed-history'] })
+      void qc.invalidateQueries({ queryKey: ['subscribe-defaults'] })
       addDlgRef.current?.close()
       flash(`已添加订阅《${saved.name}》`)
     },
@@ -347,6 +462,7 @@ export function SubscribePage() {
     },
     onSuccess: ({ saved, closeOnDone, label }) => {
       syncUpdatedSub(saved)
+      void qc.invalidateQueries({ queryKey: ['subscribe-defaults'] })
       if (closeOnDone) {
         detailDlgRef.current?.close()
         flash(`已保存《${saved.name}》配置`)
@@ -592,7 +708,7 @@ export function SubscribePage() {
       season: 1,
       totalEpisodes: 0,
       keyword: '',
-      subgroup: '',
+      subgroup: defaults?.defaultSubgroup || '',
       quickIncludes: defaults?.defaultQuickIncludes ? [...defaults.defaultQuickIncludes] : [],
       includeRule: defaults?.defaultIncludeRule || '',
       excludeRule: defaults?.defaultExcludeRule || '',
@@ -615,6 +731,8 @@ export function SubscribePage() {
     if (defaults) {
       setDefaultsForm({
         ...defaults,
+        defaultSubgroup: defaults.defaultSubgroup || '',
+        recentSubgroups: defaults.recentSubgroups ? [...defaults.recentSubgroups] : [],
         defaultQuickIncludes: defaults.defaultQuickIncludes ? [...defaults.defaultQuickIncludes] : [],
       })
     }
@@ -798,16 +916,7 @@ export function SubscribePage() {
         </div>
       </div>
 
-      {notice ? (
-        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-sm text-[light-dark(#047857,#6ee7b7)]">
-          {notice}
-        </div>
-      ) : null}
-      {errorMsg ? (
-        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-sm text-[light-dark(#be123c,#fda4af)]">
-          {errorMsg}
-        </div>
-      ) : null}
+      <FloatingToastStack items={toasts} onDismiss={dismissToast} />
 
       {batchMode && tab === 'media' ? (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--color-accent)]/40 bg-[var(--color-accent)]/10 px-4 py-2.5 text-xs">
@@ -1437,6 +1546,17 @@ export function SubscribePage() {
             </div>
           </div>
 
+          <div>
+            <label className="mb-1 block text-xs text-[var(--color-muted)]">
+              默认过滤字幕组（可选，留空则新增订阅不自动预填）
+            </label>
+            <Input
+              value={defaultsForm.defaultSubgroup}
+              onChange={(e) => setDefaultsForm({ ...defaultsForm, defaultSubgroup: e.target.value })}
+              placeholder="例如：LoliHouse|桜都字幕组（留空不限）"
+            />
+          </div>
+
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs text-[var(--color-muted)]">默认包含词（正则）</label>
@@ -1633,6 +1753,13 @@ export function SubscribePage() {
               value={addForm.subgroup}
               onChange={(e) => setAddForm({ ...addForm, subgroup: e.target.value })}
               placeholder="例如：LoliHouse|桜都字幕组（留空不限）"
+            />
+            <SubgroupHistoryPills
+              value={addForm.subgroup}
+              history={recentSubgroups}
+              onSelect={(next) => setAddForm({ ...addForm, subgroup: next })}
+              onRemove={(sg) => removeRecentSubgroupMutation.mutate(sg)}
+              onClear={() => setAddForm({ ...addForm, subgroup: '' })}
             />
           </div>
 
@@ -1937,6 +2064,13 @@ export function SubscribePage() {
                     onChange={(e) => setEditSub({ ...editSub, subgroup: e.target.value })}
                     placeholder="例如：LoliHouse|桜都字幕组（留空不限）"
                   />
+                  <SubgroupHistoryPills
+                    value={editSub.subgroup ?? ''}
+                    history={recentSubgroups}
+                    onSelect={(next) => setEditSub({ ...editSub, subgroup: next })}
+                    onRemove={(sg) => removeRecentSubgroupMutation.mutate(sg)}
+                    onClear={() => setEditSub({ ...editSub, subgroup: '' })}
+                  />
                 </div>
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -2080,6 +2214,13 @@ export function SubscribePage() {
                         value={editSub.subgroup ?? ''}
                         onChange={(e) => setEditSub({ ...editSub, subgroup: e.target.value })}
                         placeholder="例如：LoliHouse|桜都字幕组"
+                      />
+                      <SubgroupHistoryPills
+                        value={editSub.subgroup ?? ''}
+                        history={recentSubgroups}
+                        onSelect={(next) => setEditSub({ ...editSub, subgroup: next })}
+                        onRemove={(sg) => removeRecentSubgroupMutation.mutate(sg)}
+                        onClear={() => setEditSub({ ...editSub, subgroup: '' })}
                       />
                     </div>
                     <div>

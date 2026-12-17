@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { FormEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import {
@@ -44,6 +44,7 @@ import { formatBytes, formatRelativeTime } from '@/lib/format'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { FloatingToastItem, FloatingToastStack } from '@/components/ui/floating-toast'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
@@ -124,8 +125,8 @@ function buildMikanBangumiUrl(sub: MikanSubscription, customDomain?: string): st
 export function MikanPage() {
   const qc = useQueryClient()
   const [tab, setTab] = useState<MikanTab>('subs')
-  const [notice, setNotice] = useState('')
-  const [errorMsg, setErrorMsg] = useState('')
+  const [toasts, setToasts] = useState<FloatingToastItem[]>([])
+  const toastIdRef = useRef(1)
   const [dialogFeedback, setDialogFeedback] = useState<{ ok: boolean; msg: string } | null>(null)
   const [selectMode, setSelectMode] = useState(false)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
@@ -244,13 +245,21 @@ export function MikanPage() {
     }
   }, [settingsQuery.data, settingsDraft])
 
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id))
+  }, [])
+
+  function pushToast(type: 'success' | 'error', message: string) {
+    const id = toastIdRef.current++
+    setToasts((prev) => [...prev.slice(-2), { id, type, message }])
+  }
+
   function flash(msg: string, forceOuter = false) {
     if (!forceOuter && detailDlgRef.current?.open) {
       setDialogFeedback({ ok: true, msg })
       return
     }
-    setErrorMsg('')
-    setNotice(msg)
+    pushToast('success', msg)
   }
 
   function flashErr(err: unknown) {
@@ -259,8 +268,7 @@ export function MikanPage() {
       setDialogFeedback({ ok: false, msg })
       return
     }
-    setNotice('')
-    setErrorMsg(msg)
+    pushToast('error', msg)
   }
 
   function syncSubDownloadState(updated: MikanSubscription) {
@@ -850,16 +858,7 @@ export function MikanPage() {
         </div>
       </div>
 
-      {notice ? (
-        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-sm text-emerald-500">
-          {notice}
-        </div>
-      ) : null}
-      {errorMsg ? (
-        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-sm text-rose-500">
-          {errorMsg}
-        </div>
-      ) : null}
+      <FloatingToastStack items={toasts} onDismiss={dismissToast} />
 
       <div className="tablist-scroll" role="tablist" aria-label="Mikan 订阅视图">
         <button

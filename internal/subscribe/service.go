@@ -331,6 +331,9 @@ func (s *Service) CreateSubscription(ctx context.Context, input MediaSubscriptio
 	if strings.TrimSpace(input.ExcludeRule) == "" {
 		input.ExcludeRule = defaults.DefaultExcludeRule
 	}
+	if strings.TrimSpace(input.Subgroup) != "" {
+		s.rememberSubgroupHistory(ctx, input.Subgroup)
+	}
 	if strings.TrimSpace(input.DownloaderID) == "" {
 		input.DownloaderID = defaults.DefaultDownloaderID
 	}
@@ -495,6 +498,9 @@ func (s *Service) UpdateSubscription(ctx context.Context, id int64, patch MediaS
 	cur.UpdatedAt = time.Now().Format(time.RFC3339)
 	if err := s.saveMediaSub(ctx, cur); err != nil {
 		return MediaSubscription{}, err
+	}
+	if cur.Subgroup != "" {
+		s.rememberSubgroupHistory(ctx, cur.Subgroup)
 	}
 	return cur, nil
 }

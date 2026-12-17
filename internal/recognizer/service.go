@@ -293,8 +293,9 @@ func (s *Service) TestTMDBKey(ctx context.Context, rawKey string) (string, error
 
 // RecognizeOptions controls optional behaviors during recognition (e.g. cache bypass / no AI retry for interactive tests).
 type RecognizeOptions struct {
-	BypassCache bool
-	NoAIRetry   bool
+	BypassCache    bool
+	NoAIRetry      bool
+	SkipAutoOffset bool
 }
 
 // Recognize identifies a filename/path using custom words, regex parser, TMDB API, and AI recognition.
@@ -330,6 +331,9 @@ func (s *Service) RecognizeWithOptions(ctx context.Context, input string, hintTM
 	aiCfg, _ := s.GetAIConfig(ctx)
 	cats, _ := s.GetCategoryConfig(ctx)
 
+	if opts.SkipAutoOffset {
+		aiCfg.SmartEpisodeOffset = false
+	}
 	res := RecognizeResult{
 		Parsed:    parsed,
 		MediaType: parsed.Type,
@@ -592,6 +596,10 @@ func (s *Service) buildMatchedResult(
 				parsed.Episodes = []int{newB, newE}
 			} else if newB > 0 {
 				parsed.Episodes = []int{newB}
+			}
+			// Clear redundant "PART2" suffix once split-cour offset has been applied to episode numbering.
+			if ExtractCourPartNumber(parsed.Part) >= 2 {
+				parsed.Part = ""
 			}
 		}
 	}

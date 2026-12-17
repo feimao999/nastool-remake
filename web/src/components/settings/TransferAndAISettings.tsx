@@ -521,6 +521,7 @@ export function AISettingsPanel() {
   const [tavilyEnabled, setTavilyEnabled] = useState(false)
   const [tavilyApiKey, setTavilyApiKey] = useState('')
   const [smartEpisodeOffset, setSmartEpisodeOffset] = useState(false)
+  const [smartCollectionPlan, setSmartCollectionPlan] = useState(false)
   const [compactLog, setCompactLog] = useState(false)
   const [collectionGuideTxt, setCollectionGuideTxt] = useState(true)
   const [availableModels, setAvailableModels] = useState<string[]>([])
@@ -540,6 +541,7 @@ export function AISettingsPanel() {
     setWebSearch(c.webSearch)
     setTavilyEnabled(c.tavilyEnabled)
     setSmartEpisodeOffset(Boolean(c.smartEpisodeOffset))
+    setSmartCollectionPlan(Boolean(c.smartCollectionPlan))
     setCompactLog(Boolean(c.compactLog))
     setApiKey(c.hasApiKey ? SECRET_UNCHANGED : '')
     setTavilyApiKey(c.hasTavilyKey ? SECRET_UNCHANGED : '')
@@ -571,6 +573,7 @@ export function AISettingsPanel() {
     tavilyEnabled,
     tavilyApiKey,
     smartEpisodeOffset,
+    smartCollectionPlan,
     compactLog,
   })
 
@@ -794,13 +797,26 @@ export function AISettingsPanel() {
               <div>
                 <p className="text-sm font-medium">启用智能季集偏移换算</p>
                 <p className="text-xs text-[var(--color-muted)]">
-                  遇到字幕组总集数连号或 TMDB 合并单季的分割放送番时，自动结合 TMDB 季集表、75 天断档期与 AI 换算并缓存 90 天（Mikan 可单番禁用）
+                  遇到字幕组总集数连号、Part 2 分割放送或 TMDB 合并单季时，自动结合 TMDB 季集表、75 天断档期与 AI 换算并缓存 90 天（Mikan 可单番禁用）
                 </p>
               </div>
               <Switch
                 checked={smartEpisodeOffset}
                 onCheckedChange={setSmartEpisodeOffset}
                 label="启用智能季集偏移换算"
+              />
+            </div>
+            <div className="flex items-center justify-between rounded-xl border border-[var(--color-border)] px-3.5 py-2.5">
+              <div>
+                <p className="text-sm font-medium">复杂合集智能规划与 Specials (Season 0) 自动匹配</p>
+                <p className="text-xs text-[var(--color-muted)]">
+                  整理多季异名合集或含 OVA / OAD / 剧场版目录时，按需结合 Tavily 查证并一次调用 AI 统筹分季与偏移；OVA 与剧场版优先匹配 TMDB Season 0 重命名为 S00Exx（关闭后原文件名直接放入 Specials/）
+                </p>
+              </div>
+              <Switch
+                checked={smartCollectionPlan}
+                onCheckedChange={setSmartCollectionPlan}
+                label="复杂合集智能规划与 Specials 自动匹配"
               />
             </div>
             <div className="flex items-center justify-between rounded-xl border border-[var(--color-border)] px-3.5 py-2.5">

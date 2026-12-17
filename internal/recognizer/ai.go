@@ -191,8 +191,9 @@ func (c AIConfig) ToView() AIConfigView {
 		WebSearch:          norm.WebSearch,
 		TavilyEnabled:      norm.TavilyEnabled,
 		HasTavilyKey:       norm.TavilyAPIKey != "",
-		SmartEpisodeOffset: norm.SmartEpisodeOffset,
-		CompactLog:         norm.CompactLog,
+		SmartEpisodeOffset:  norm.SmartEpisodeOffset,
+		SmartCollectionPlan: norm.SmartCollectionPlan,
+		CompactLog:          norm.CompactLog,
 	}
 }
 

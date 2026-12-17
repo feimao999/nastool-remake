@@ -489,11 +489,22 @@ func (s *Service) TransferPath(ctx context.Context, req TransferRequest) (BatchT
 		return false
 	})
 
+	var colPlan *recognizer.CollectionPlan
+	if renameEnabled && len(videoFiles) > 0 && req.TMDBID == 0 {
+		colPlan = s.rec.PlanComplexCollection(ctx, srcPath, videoFiles, func(p string) bool {
+			return IsOVAOrSpecialVideo(p, recognizer.ParsedMeta{})
+		})
+	}
+
 	var transferredSummaryLines []string
 	var primaryRoot string
 	var showTitle string
 	var primaryTMDBID int
 	var primaryMediaType recognizer.MediaType
+	if colPlan != nil && colPlan.PrimaryTMDBID > 0 {
+		primaryTMDBID = colPlan.PrimaryTMDBID
+		primaryMediaType = colPlan.PrimaryMediaType
+	}
 
 	for _, vf := range videoFiles {
 		fi, _ := os.Stat(vf)
@@ -502,7 +513,63 @@ func (s *Service) TransferPath(ctx context.Context, req TransferRequest) (BatchT
 			sz = fi.Size()
 		}
 		itemReq := req
-		if itemReq.TMDBID == 0 && primaryTMDBID > 0 && IsOVAOrSpecialVideo(vf, recognizer.ParsedMeta{}) {
+		relVF, relErr := filepath.Rel(srcPath, vf)
+		slashRelVF := filepath.ToSlash(relVF)
+		if relErr != nil {
+			slashRelVF = filepath.Base(vf)
+		}
+		dirKeyVF := filepath.ToSlash(filepath.Dir(relVF))
+		if dirKeyVF == "" || relErr != nil {
+			dirKeyVF = "."
+		}
+
+		appliedSpecialPlan := false
+		if colPlan != nil {
+			if sp, ok := colPlan.SpecialPlans[slashRelVF]; ok {
+				appliedSpecialPlan = true
+				switch sp.Action {
+				case "season0":
+					itemReq.TMDBID = firstNonZeroInt(sp.TMDBID, colPlan.PrimaryTMDBID)
+					itemReq.MediaType = colPlan.PrimaryMediaType
+					zero := 0
+					itemReq.SeasonOverride = &zero
+					itemReq.Season0EpisodeOverride = sp.Season0Episode
+					itemReq.Season0TitleOverride = sp.Season0Title
+					itemReq.SkipAutoOffset = true
+				case "movie":
+					itemReq.MediaType = recognizer.MediaTypeMovie
+					if sp.TMDBID > 0 {
+						itemReq.TMDBID = sp.TMDBID
+					}
+					itemReq.MovieTitleHint = strings.TrimSpace(sp.MovieTitle + " " + sp.MovieYear)
+					itemReq.SkipAutoOffset = true
+				default: // special_raw
+					itemReq.TMDBID = firstNonZeroInt(sp.TMDBID, colPlan.PrimaryTMDBID)
+					itemReq.MediaType = colPlan.PrimaryMediaType
+					itemReq.ForceSpecialRaw = true
+					itemReq.SkipAutoOffset = true
+				}
+			} else if dp, ok := colPlan.DirPlans[dirKeyVF]; ok {
+				if dp.TMDBID > 0 {
+					itemReq.TMDBID = dp.TMDBID
+				} else if colPlan.PrimaryTMDBID > 0 {
+					itemReq.TMDBID = colPlan.PrimaryTMDBID
+				}
+				if dp.MediaType != "" {
+					itemReq.MediaType = dp.MediaType
+				} else if colPlan.PrimaryMediaType != "" {
+					itemReq.MediaType = colPlan.PrimaryMediaType
+				}
+				if dp.Season > 0 {
+					sea := dp.Season
+					itemReq.SeasonOverride = &sea
+					itemReq.EpisodeOffsetOverride = dp.EpisodeOffset
+					itemReq.SkipAutoOffset = true
+				}
+			}
+		}
+
+		if !appliedSpecialPlan && itemReq.TMDBID == 0 && primaryTMDBID > 0 && IsOVAOrSpecialVideo(vf, recognizer.ParsedMeta{}) {
 			itemReq.TMDBID = primaryTMDBID
 			itemReq.MediaType = primaryMediaType
 		}
@@ -991,11 +1058,43 @@ func (s *Service) transferSingleFile(ctx context.Context, settings Settings, fil
 	}
 
 	// Recognize file
-	rec := s.rec.RecognizeWithBatch(ctx, filePath, req.TMDBID, req.MediaType, req.BatchStats)
+	recInput := filePath
+	if req.TMDBID == 0 && strings.TrimSpace(req.MovieTitleHint) != "" {
+		recInput = strings.TrimSpace(req.MovieTitleHint)
+	}
+	recOpts := recognizer.RecognizeOptions{SkipAutoOffset: req.SkipAutoOffset}
+	rec := s.rec.RecognizeWithOptions(ctx, recInput, req.TMDBID, req.MediaType, req.BatchStats, recOpts)
 	if req.SeasonOverride != nil {
-		rec.Parsed.Season = req.SeasonOverride
+		sea := *req.SeasonOverride
+		rec.Parsed.Season = &sea
 		if rec.TMDB != nil {
-			rec.TMDB.SeasonNumber = *req.SeasonOverride
+			rec.TMDB.SeasonNumber = sea
+		}
+	}
+	if req.EpisodeOffsetOverride != 0 && len(rec.Parsed.Episodes) > 0 {
+		shifted := make([]int, len(rec.Parsed.Episodes))
+		for i, ep := range rec.Parsed.Episodes {
+			if ep+req.EpisodeOffsetOverride > 0 {
+				shifted[i] = ep + req.EpisodeOffsetOverride
+			} else {
+				shifted[i] = ep
+			}
+		}
+		rec.Parsed.Episodes = shifted
+		if recognizer.ExtractCourPartNumber(rec.Parsed.Part) >= 2 {
+			rec.Parsed.Part = ""
+		}
+	}
+	if req.Season0EpisodeOverride > 0 {
+		zero := 0
+		rec.Parsed.Season = &zero
+		rec.Parsed.Episodes = []int{req.Season0EpisodeOverride}
+		rec.Parsed.IsSpecial = true
+		if rec.TMDB != nil {
+			rec.TMDB.SeasonNumber = 0
+			if req.Season0TitleOverride != "" {
+				rec.TMDB.EpisodeTitle = req.Season0TitleOverride
+			}
 		}
 	}
 
@@ -1076,9 +1175,20 @@ func (s *Service) transferSingleFile(ctx context.Context, settings Settings, fil
 		showRoot = filepath.Join(targetBase, strings.Split(relDestNoExt, string(filepath.Separator))[0])
 	}
 
-	isSpecial := isTV && IsOVAOrSpecialVideo(filePath, rec.Parsed)
+	isSpecial := isTV && (req.ForceSpecialRaw || req.Season0EpisodeOverride > 0 || IsOVAOrSpecialVideo(filePath, rec.Parsed))
 	if isSpecial {
-		destFull = filepath.Join(showRoot, "Specials", filepath.Base(filePath))
+		if req.Season0EpisodeOverride > 0 && !req.ForceSpecialRaw {
+			baseTitle := sanitizeSegment(firstNonEmpty(rec.TMDB.Title, rec.Parsed.Title))
+			epLabel := fmt.Sprintf("S00E%02d", req.Season0EpisodeOverride)
+			epTitle := sanitizeSegment(firstNonEmpty(req.Season0TitleOverride, rec.TMDB.EpisodeTitle))
+			specName := fmt.Sprintf("%s - %s", baseTitle, epLabel)
+			if epTitle != "" {
+				specName = fmt.Sprintf("%s - %s - %s", baseTitle, epLabel, epTitle)
+			}
+			destFull = filepath.Join(showRoot, "Specials", specName+ext)
+		} else {
+			destFull = filepath.Join(showRoot, "Specials", filepath.Base(filePath))
+		}
 	}
 
 	seasonNum := rec.Parsed.SeasonNumber()
@@ -1148,7 +1258,11 @@ func (s *Service) transferSingleFile(ctx context.Context, settings Settings, fil
 			if isSpecial {
 				zero := 0
 				scrapeParsed.Season = &zero
-				scrapeParsed.Episodes = nil
+				if req.Season0EpisodeOverride > 0 {
+					scrapeParsed.Episodes = []int{req.Season0EpisodeOverride}
+				} else {
+					scrapeParsed.Episodes = nil
+				}
 			}
 			s.scraper.Scrape(ctx, settings, proxy, destFull, showRoot, rec.TMDB, scrapeParsed)
 		}
@@ -1157,7 +1271,11 @@ func (s *Service) transferSingleFile(ctx context.Context, settings Settings, fil
 		if isSpecial {
 			zero := 0
 			histSeason = &zero
-			histEpisode = "Specials"
+			if req.Season0EpisodeOverride > 0 {
+				histEpisode = fmt.Sprintf("S00E%02d", req.Season0EpisodeOverride)
+			} else {
+				histEpisode = "Specials"
+			}
 		}
 		s.markUnmatchedResolved(ctx, filePath)
 		s.insertHistory(ctx, HistoryRecord{
@@ -1567,6 +1685,15 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+func firstNonZeroInt(vals ...int) int {
+	for _, v := range vals {
+		if v != 0 {
+			return v
+		}
+	}
+	return 0
 }
 
 func boolToInt(b bool) int {

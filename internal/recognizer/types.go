@@ -205,23 +205,25 @@ type AIConfig struct {
 	WebSearch          bool   `json:"webSearch"`
 	TavilyEnabled      bool   `json:"tavilyEnabled"`
 	TavilyAPIKey       string `json:"tavilyApiKey,omitempty"`
-	SmartEpisodeOffset bool   `json:"smartEpisodeOffset"`
-	CompactLog         bool   `json:"compactLog"`
+	SmartEpisodeOffset  bool   `json:"smartEpisodeOffset"`
+	SmartCollectionPlan bool   `json:"smartCollectionPlan"`
+	CompactLog          bool   `json:"compactLog"`
 }
 
 // AIConfigView is safe for returning to the UI without exposing secrets.
 type AIConfigView struct {
-	Enabled            bool   `json:"enabled"`
-	Priority           bool   `json:"priority"`
-	Provider           string `json:"provider"`
-	BaseURL            string `json:"baseUrl"`
-	HasAPIKey          bool   `json:"hasApiKey"`
-	Model              string `json:"model"`
-	WebSearch          bool   `json:"webSearch"`
-	TavilyEnabled      bool   `json:"tavilyEnabled"`
-	HasTavilyKey       bool   `json:"hasTavilyKey"`
-	SmartEpisodeOffset bool   `json:"smartEpisodeOffset"`
-	CompactLog         bool   `json:"compactLog"`
+	Enabled             bool   `json:"enabled"`
+	Priority            bool   `json:"priority"`
+	Provider            string `json:"provider"`
+	BaseURL             string `json:"baseUrl"`
+	HasAPIKey           bool   `json:"hasApiKey"`
+	Model               string `json:"model"`
+	WebSearch           bool   `json:"webSearch"`
+	TavilyEnabled       bool   `json:"tavilyEnabled"`
+	HasTavilyKey        bool   `json:"hasTavilyKey"`
+	SmartEpisodeOffset  bool   `json:"smartEpisodeOffset"`
+	SmartCollectionPlan bool   `json:"smartCollectionPlan"`
+	CompactLog          bool   `json:"compactLog"`
 }
 
 // CategoryRule defines ordered secondary directory classification rules.

@@ -33,6 +33,8 @@ type DefaultSettings struct {
 	DefaultDownloaderID   string   `json:"defaultDownloaderId"`
 	DefaultSavePath       string   `json:"defaultSavePath"`
 	DefaultQuickIncludes  []string `json:"defaultQuickIncludes"`
+	DefaultSubgroup       string   `json:"defaultSubgroup"`
+	RecentSubgroups       []string `json:"recentSubgroups"`
 	DefaultIncludeRule    string   `json:"defaultIncludeRule"`
 	DefaultExcludeRule    string   `json:"defaultExcludeRule"`
 }

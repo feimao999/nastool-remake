@@ -3,9 +3,57 @@ package recognizer
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 )
+
+var (
+	courPartNumRe = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(【（/\\])(?:part|cour)[\s._\-]*([2-4])(?:$|[\s._\-\]\)】）/\\])`)
+	courOrdinalRe = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(【（/\\])(2nd|3rd|4th)[\s._\-]*(?:cour|part)(?:$|[\s._\-\]\)】）/\\])`)
+	courRomanRe   = regexp.MustCompile(`(?:^|[\s._\-\[\(【（/\\])(?:Part|Cour)[\s._\-]*(II|III|IV)(?:$|[\s._\-\]\)】）/\\])`)
+	courCNRe      = regexp.MustCompile(`(?:下半季?|下篇|后篇|後半|後篇|第[2二]部分|第[2二]クール)`)
+)
+
+// ExtractCourPartNumber detects split-cour / second-half markers (e.g. "Part 2", "2nd Cour", "下半") in a path or filename.
+// Returns 2, 3, or 4 when found, or 0 otherwise.
+func ExtractCourPartNumber(sample string) int {
+	s := strings.TrimSpace(sample)
+	if s == "" {
+		return 0
+	}
+	if m := courPartNumRe.FindStringSubmatch(s); len(m) > 1 {
+		if n, err := strconv.Atoi(m[1]); err == nil && n >= 2 {
+			return n
+		}
+	}
+	if m := courOrdinalRe.FindStringSubmatch(s); len(m) > 1 {
+		switch strings.ToLower(m[1]) {
+		case "2nd":
+			return 2
+		case "3rd":
+			return 3
+		case "4th":
+			return 4
+		}
+	}
+	if m := courRomanRe.FindStringSubmatch(s); len(m) > 1 {
+		switch m[1] {
+		case "II":
+			return 2
+		case "III":
+			return 3
+		case "IV":
+			return 4
+		}
+	}
+	if courCNRe.MatchString(s) {
+		return 2
+	}
+	return 0
+}
 
 const (
 	configKeyCourOffsets = "recognizer.cour_offsets"
@@ -166,6 +214,21 @@ func (s *Service) MapEpisodeWithTMDBSeasons(
 		}
 	}
 
+	// Direction B-Part: Explicit split-cour marker inside an existing TMDB season (e.g. "S02 Part 2 - 01" -> S02E13).
+	if partNum := ExtractCourPartNumber(sampleName); partNum >= 2 && curSeason <= maxTMDBSeason {
+		if _, exists := seasonEpMap[curSeason]; exists {
+			if resolved := s.resolveSeasonPartOffset(ctx, info, curSeason, partNum, sampleName); resolved > 0 {
+				if beginEp <= resolved {
+					ne := endEp
+					if ne > 0 {
+						ne += resolved
+					}
+					return curSeason, beginEp + resolved, ne
+				}
+			}
+		}
+	}
+
 	// Direction B: TMDB has only Season 1, fansub labeled Season 2+
 	if len(regSeasons) == 1 && maxTMDBSeason == 1 && curSeason >= 2 {
 		s1Total := seasonEpMap[1]
@@ -215,6 +278,23 @@ func (s *Service) MapEpisodeWithTMDBSeasons(
 			return 1, beginEp, endEp
 		}
 		return curSeason, beginEp, endEp
+	}
+
+	// Direction B-Overflow: TMDB has >= 2 seasons, but fansub labeled a season beyond maxTMDBSeason
+	// (e.g. TMDB has S1 & S2 merged cour, fansub calls S2 Part 2 "S03E01").
+	if len(regSeasons) >= 2 && curSeason > maxTMDBSeason {
+		partIdx := curSeason - maxTMDBSeason + 1
+		lastTotal := seasonEpMap[maxTMDBSeason]
+		if resolved := s.resolveSeasonPartOffset(ctx, info, maxTMDBSeason, partIdx, sampleName); resolved > 0 {
+			if curMin > resolved && (curMax > curMin || (lastTotal > 0 && beginEp <= lastTotal && beginEp+resolved > lastTotal)) {
+				return maxTMDBSeason, beginEp, endEp
+			}
+			ne := endEp
+			if ne > 0 {
+				ne += resolved
+			}
+			return maxTMDBSeason, beginEp + resolved, ne
+		}
 	}
 
 	// Direction A: TMDB has >= 2 seasons, fansub used continuous episode numbering
@@ -272,10 +352,17 @@ func (s *Service) MapEpisodeWithTMDBSeasons(
 }
 
 func (s *Service) resolveMergedS1Offset(ctx context.Context, info *TMDBInfo, subSeason int, sampleName string) int {
-	if info == nil || info.ID <= 0 || subSeason < 2 {
+	return s.resolveSeasonPartOffset(ctx, info, 1, subSeason, sampleName)
+}
+
+func (s *Service) resolveSeasonPartOffset(ctx context.Context, info *TMDBInfo, tmdbSeason, partIdx int, sampleName string) int {
+	if info == nil || info.ID <= 0 || tmdbSeason <= 0 || partIdx < 2 {
 		return 0
 	}
-	cacheKey := fmt.Sprintf("%d:%d", info.ID, subSeason)
+	cacheKey := fmt.Sprintf("%d:%d", info.ID, partIdx)
+	if tmdbSeason > 1 {
+		cacheKey = fmt.Sprintf("%d:s%dp%d", info.ID, tmdbSeason, partIdx)
+	}
 	now := time.Now().Unix()
 
 	if off := s.getCachedCourOffset(ctx, cacheKey, now); off > 0 {
@@ -286,23 +373,23 @@ func (s *Service) resolveMergedS1Offset(ctx context.Context, info *TMDBInfo, sub
 	if tmdbKey == "" {
 		return 0
 	}
-	s1Detail, err := s.tmdb.GetSeasonDetail(ctx, tmdbKey, proxy, info.ID, 1)
-	if err != nil || s1Detail == nil || len(s1Detail.Episodes) == 0 {
+	detail, err := s.tmdb.GetSeasonDetail(ctx, tmdbKey, proxy, info.ID, tmdbSeason)
+	if err != nil || detail == nil || len(detail.Episodes) == 0 {
 		return 0
 	}
 
 	offset := 0
 	aiCfg, _ := s.GetAIConfig(ctx)
 	if aiCfg.isReady() && s.ai != nil {
-		offset = s.ai.ResolveCourEpisodeOffset(ctx, aiCfg, proxy, info.Title, info.OriginalTitle, subSeason, sampleName, s1Detail.Episodes)
+		offset = s.ai.ResolveCourEpisodeOffset(ctx, aiCfg, proxy, info.Title, info.OriginalTitle, partIdx, sampleName, detail.Episodes)
 	}
 	if offset <= 0 {
-		offset = InferOffsetFromAirDateGaps(s1Detail.Episodes, subSeason)
+		offset = InferOffsetFromAirDateGaps(detail.Episodes, partIdx)
 	}
 	if offset > 0 {
 		s.saveCachedCourOffset(ctx, cacheKey, cachedCourOffset{
 			TMDBID:    info.ID,
-			Season:    subSeason,
+			Season:    partIdx,
 			Offset:    offset,
 			UpdatedAt: now,
 		})

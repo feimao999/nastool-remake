@@ -377,4 +377,13 @@ func TestSubgroupFilterAndTMDBEpisodeCheckCadence(t *testing.T) {
 	if err != nil || refreshed.TotalEpisodes != 13 || refreshed.TMDBEpCheckCount != 1 {
 		t.Fatalf("expected unlocked check to refresh total=13 count=1, got %+v err=%v", refreshed, err)
 	}
+
+	// 6. Recent subgroup history is automatically remembered without duplicating entries.
+	defs, err := svc.GetDefaultSettings(ctx)
+	if err != nil {
+		t.Fatalf("GetDefaultSettings: %v", err)
+	}
+	if len(defs.RecentSubgroups) != 1 || defs.RecentSubgroups[0] != "LoliHouse" {
+		t.Fatalf("expected recentSubgroups=[LoliHouse], got %+v", defs.RecentSubgroups)
+	}
 }

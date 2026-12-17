@@ -174,9 +174,15 @@ type TransferRequest struct {
 	RenameEnabled  *bool                `json:"renameEnabled,omitempty"`
 	TMDBID         int                  `json:"tmdbId,omitempty"`
 	MediaType      recognizer.MediaType `json:"mediaType,omitempty"`
-	SeasonOverride *int                         `json:"seasonOverride,omitempty"`
-	MinSizeMB      *int                         `json:"minSizeMb,omitempty"`
-	BatchStats     *recognizer.BatchSeasonStats `json:"-"`
+	SeasonOverride         *int                         `json:"seasonOverride,omitempty"`
+	MinSizeMB              *int                         `json:"minSizeMb,omitempty"`
+	BatchStats             *recognizer.BatchSeasonStats `json:"-"`
+	EpisodeOffsetOverride  int                          `json:"-"`
+	Season0EpisodeOverride int                          `json:"-"`
+	Season0TitleOverride   string                       `json:"-"`
+	ForceSpecialRaw        bool                         `json:"-"`
+	SkipAutoOffset         bool                         `json:"-"`
+	MovieTitleHint         string                       `json:"-"`
 }
 
 // TransferItemResult summarizes one processed file.

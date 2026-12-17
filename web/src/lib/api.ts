@@ -334,6 +334,7 @@ export interface AIConfigView {
   tavilyEnabled: boolean
   hasTavilyKey: boolean
   smartEpisodeOffset: boolean
+  smartCollectionPlan: boolean
   compactLog: boolean
 }
 
@@ -683,6 +684,8 @@ export interface SubscribeDefaultSettings {
   defaultDownloaderId: string
   defaultSavePath: string
   defaultQuickIncludes: string[]
+  defaultSubgroup: string
+  recentSubgroups: string[]
   defaultIncludeRule: string
   defaultExcludeRule: string
 }

@@ -35,6 +35,7 @@ func (s *Service) GetDefaultSettings(ctx context.Context) (DefaultSettings, erro
 		IntervalMinutes:       defaultIntervalMins,
 		AutoComplete:          true,
 		DefaultQuickIncludes:  []string{},
+		RecentSubgroups:       []string{},
 	}
 	if s.db == nil {
 		return cfg, nil
@@ -52,6 +53,9 @@ func (s *Service) GetDefaultSettings(ctx context.Context) (DefaultSettings, erro
 	if cfg.DefaultQuickIncludes == nil {
 		cfg.DefaultQuickIncludes = []string{}
 	}
+	if cfg.RecentSubgroups == nil {
+		cfg.RecentSubgroups = []string{}
+	}
 	return cfg, nil
 }
 
@@ -65,15 +69,100 @@ func (s *Service) SaveDefaultSettings(ctx context.Context, next DefaultSettings)
 	}
 	next.DefaultDownloaderID = strings.TrimSpace(next.DefaultDownloaderID)
 	next.DefaultSavePath = strings.TrimSpace(next.DefaultSavePath)
+	next.DefaultSubgroup = strings.TrimSpace(next.DefaultSubgroup)
 	next.DefaultIncludeRule = strings.TrimSpace(next.DefaultIncludeRule)
 	next.DefaultExcludeRule = strings.TrimSpace(next.DefaultExcludeRule)
 	if next.DefaultQuickIncludes == nil {
 		next.DefaultQuickIncludes = []string{}
 	}
+	if next.RecentSubgroups == nil {
+		// Preserve existing history when caller didn't pass recentSubgroups explicitly.
+		if cur, err := s.GetDefaultSettings(ctx); err == nil {
+			next.RecentSubgroups = cur.RecentSubgroups
+		} else {
+			next.RecentSubgroups = []string{}
+		}
+	}
+	next.RecentSubgroups = normalizeRecentSubgroups(next.RecentSubgroups)
+	if next.DefaultSubgroup != "" {
+		next.RecentSubgroups = mergeRecentSubgroups(next.RecentSubgroups, next.DefaultSubgroup)
+	}
 	if err := s.db.SetConfig(ctx, configKeyDefaults, next); err != nil {
 		return DefaultSettings{}, err
 	}
 	return next, nil
+}
+
+const maxRecentSubgroups = 10
+
+func splitSubgroupTokens(raw string) []string {
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == '|' || r == ',' || r == '，' || r == '、' || r == ';' || r == '；'
+	})
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if t := strings.TrimSpace(p); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func normalizeRecentSubgroups(items []string) []string {
+	seen := make(map[string]bool, len(items))
+	out := make([]string, 0, len(items))
+	for _, it := range items {
+		t := strings.TrimSpace(it)
+		if t == "" {
+			continue
+		}
+		lk := strings.ToLower(t)
+		if seen[lk] {
+			continue
+		}
+		seen[lk] = true
+		out = append(out, t)
+		if len(out) >= maxRecentSubgroups {
+			break
+		}
+	}
+	return out
+}
+
+func mergeRecentSubgroups(existing []string, raw string) []string {
+	tokens := splitSubgroupTokens(raw)
+	if len(tokens) == 0 {
+		return normalizeRecentSubgroups(existing)
+	}
+	combined := make([]string, 0, len(tokens)+len(existing))
+	combined = append(combined, tokens...)
+	combined = append(combined, existing...)
+	return normalizeRecentSubgroups(combined)
+}
+
+func (s *Service) rememberSubgroupHistory(ctx context.Context, raw string) {
+	if s.db == nil || strings.TrimSpace(raw) == "" {
+		return
+	}
+	cfg, err := s.GetDefaultSettings(ctx)
+	if err != nil {
+		return
+	}
+	next := mergeRecentSubgroups(cfg.RecentSubgroups, raw)
+	if len(next) == len(cfg.RecentSubgroups) {
+		same := true
+		for i := range next {
+			if next[i] != cfg.RecentSubgroups[i] {
+				same = false
+				break
+			}
+		}
+		if same {
+			return
+		}
+	}
+	cfg.RecentSubgroups = next
+	_ = s.db.SetConfig(ctx, configKeyDefaults, cfg)
 }
 
 // MatchSubgroup checks whether title matches an optional subgroup/fansub filter.

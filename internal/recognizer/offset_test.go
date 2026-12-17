@@ -130,3 +130,155 @@ func TestSmartEpisodeOffsetEndToEndWithMockTMDBAndAI(t *testing.T) {
 		t.Fatalf("expected enriched episode title 第13集, got %+v", res.TMDB)
 	}
 }
+
+func TestMultiSeasonPart2AndOverflowOffsetAndSeason0Plan(t *testing.T) {
+	if got := ExtractCourPartNumber("ReZero S02 Part 2 - 01.mkv"); got != 2 {
+		t.Fatalf("expected Part 2 -> 2, got %d", got)
+	}
+	if got := ExtractCourPartNumber("无职转生 第2季 下半 - 01.mkv"); got != 2 {
+		t.Fatalf("expected 下半 -> 2, got %d", got)
+	}
+
+	s0List := []SeasonEpisodeInfo{
+		{EpisodeNumber: 1, Name: "Memory Snow 记忆雪", AirDate: "2018-10-06"},
+		{EpisodeNumber: 2, Name: "冰结之绊", AirDate: "2019-11-08"},
+		{EpisodeNumber: 3, Name: "OVA 1 特别篇", AirDate: "2020-01-01"},
+	}
+	if ep, title, ok := MatchSeasonZeroEpisodeLocal("[LoliHouse] ReZero - S00E01.mkv", s0List); !ok || ep != 1 || title == "" {
+		t.Fatalf("expected S00E01 local match, got ep=%d title=%q ok=%v", ep, title, ok)
+	}
+	if ep, _, ok := MatchSeasonZeroEpisodeLocal("[VCB] 冰结之绊 [1080p].mkv", s0List); !ok || ep != 2 {
+		t.Fatalf("expected 冰结之绊 -> S00E02, got ep=%d ok=%v", ep, ok)
+	}
+	if ep, _, ok := MatchSeasonZeroEpisodeLocal("[VCB] Visual Commentary 01.mkv", s0List); ok || ep != 0 {
+		t.Fatalf("expected commentary not matched locally, got ep=%d ok=%v", ep, ok)
+	}
+
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	// Multi-season show: S1 (12 eps), S2 (24 eps split across >75-day break at E13), S0 (2 specials).
+	tmdbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/tv/4004":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": 4004, "name": "示例多季番", "original_name": "Sample Multi", "first_air_date": "2023-01-01",
+				"genres": []map[string]any{{"id": 16, "name": "动画"}},
+				"seasons": []map[string]any{
+					{"season_number": 0, "episode_count": 2, "name": "特别篇"},
+					{"season_number": 1, "episode_count": 12, "name": "第 1 季", "air_date": "2023-01-01"},
+					{"season_number": 2, "episode_count": 24, "name": "第 2 季", "air_date": "2024-01-05"},
+				},
+			})
+		case "/search/tv":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"results": []map[string]any{
+					{"id": 4004, "name": "示例多季番", "original_name": "Sample Multi", "first_air_date": "2023-01-01"},
+				},
+			})
+		case "/tv/4004/season/2":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"season_number": 2, "name": "第 2 季",
+				"episodes": []map[string]any{
+					{"episode_number": 1, "name": "S2E1", "air_date": "2024-01-05"},
+					{"episode_number": 12, "name": "S2E12", "air_date": "2024-03-22"},
+					{"episode_number": 13, "name": "S2E13", "air_date": "2024-07-05"},
+					{"episode_number": 24, "name": "S2E24", "air_date": "2024-09-20"},
+				},
+			})
+		case "/tv/4004/season/0":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"season_number": 0, "name": "特别篇",
+				"episodes": []map[string]any{
+					{"episode_number": 1, "name": "记忆雪", "air_date": "2023-10-01"},
+					{"episode_number": 2, "name": "冰结之绊", "air_date": "2024-05-01"},
+				},
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"results": []any{}})
+		}
+	}))
+	defer tmdbSrv.Close()
+
+	tavilyHits := 0
+	tavilySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tavilyHits++
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"answer":  "异名续作《示例异名副标题》是《示例多季番》第 2 季下半部分，接第 13 集开始。",
+			"results": []map[string]any{{"title": "Wiki", "url": "https://example.test", "content": "第2季下半从13集开始"}},
+		})
+	}))
+	defer tavilySrv.Close()
+
+	aiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reply := `{"dirs":[{"dir":"示例异名副标题","tmdb_id":4004,"media_type":"tv","season":2,"episode_offset":12,"reason":"Tavily证实为S2下半"}],"specials":[{"rel_path":"SPs/Special_Bond.mkv","action":"season0","season0_episode":2,"reason":"冰结之绊"},{"rel_path":"SPs/Hallucinated_Bonus.mkv","action":"season0","season0_episode":99,"reason":"不存在的集号测试防幻觉"}]}`
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": reply}}},
+		})
+	}))
+	defer aiSrv.Close()
+
+	ctx := context.Background()
+	_ = database.SetConfig(ctx, configKeySystemBasic, map[string]any{"tmdbKey": "test-key"})
+	svc := NewService(database)
+	svc.SetTMDBBaseURL(tmdbSrv.URL)
+	svc.AI().tavilyEndpoint = tavilySrv.URL
+	if _, err := svc.SaveAIConfig(ctx, AIConfig{
+		Enabled:             true,
+		Provider:            "openai",
+		BaseURL:             aiSrv.URL,
+		APIKey:              "sk-test",
+		Model:               "gpt-4o-mini",
+		TavilyEnabled:       true,
+		TavilyAPIKey:        "tvly-test",
+		SmartEpisodeOffset:  true,
+		SmartCollectionPlan: true,
+	}); err != nil {
+		t.Fatalf("SaveAIConfig: %v", err)
+	}
+
+	// 1. S02 Part 2 - 01 -> S02E13 and clears redundant PART2
+	rPart2 := svc.Recognize(ctx, "示例多季番 S02 Part 2 - 01.mkv", 4004, MediaTypeTV)
+	if rPart2.Parsed.SeasonNumber() != 2 || len(rPart2.Parsed.Episodes) == 0 || rPart2.Parsed.Episodes[0] != 13 {
+		t.Fatalf("expected S02 Part 2 - 01 -> S02E13, got S=%v Eps=%v", rPart2.Parsed.Season, rPart2.Parsed.Episodes)
+	}
+	if rPart2.Parsed.Part != "" {
+		t.Fatalf("expected redundant PART2 cleared after offset, got %q", rPart2.Parsed.Part)
+	}
+
+	// 2. Overflow season S03E01 (when TMDB only has 2 seasons) -> S02E13
+	rOver := svc.Recognize(ctx, "示例多季番 S03E01.mkv", 4004, MediaTypeTV)
+	if rOver.Parsed.SeasonNumber() != 2 || len(rOver.Parsed.Episodes) == 0 || rOver.Parsed.Episodes[0] != 13 {
+		t.Fatalf("expected overflow S03E01 -> S02E13, got S=%v Eps=%v", rOver.Parsed.Season, rOver.Parsed.Episodes)
+	}
+
+	// 3. Complex collection planning: proactive Tavily + 1 AI call + anti-hallucination Season 0 guard
+	root := t.TempDir()
+	files := []string{
+		root + "/Season 1/示例多季番 - 01.mkv",
+		root + "/示例异名副标题/示例异名副标题 - 01.mkv",
+		root + "/SPs/Special_Bond.mkv",
+		root + "/SPs/Hallucinated_Bonus.mkv",
+	}
+	plan := svc.PlanComplexCollection(ctx, root, files, func(p string) bool {
+		return p == files[2] || p == files[3]
+	})
+	if plan == nil || !plan.UsedAI || !plan.UsedTavily || tavilyHits == 0 {
+		t.Fatalf("expected holistic AI + proactive Tavily plan, got plan=%+v tavilyHits=%d", plan, tavilyHits)
+	}
+	dp, ok := plan.DirPlans["示例异名副标题"]
+	if !ok || dp.Season != 2 || dp.EpisodeOffset != 12 {
+		t.Fatalf("expected alias subdir -> S2 +12, got %+v ok=%v", dp, ok)
+	}
+	spValid, ok := plan.SpecialPlans["SPs/Special_Bond.mkv"]
+	if !ok || spValid.Action != "season0" || spValid.Season0Episode != 2 || spValid.Season0Title != "冰结之绊" {
+		t.Fatalf("expected valid Season 0 match S00E02, got %+v ok=%v", spValid, ok)
+	}
+	spGuard, ok := plan.SpecialPlans["SPs/Hallucinated_Bonus.mkv"]
+	if !ok || spGuard.Action != "special_raw" {
+		t.Fatalf("expected hallucinated S00E99 downgraded to special_raw, got %+v ok=%v", spGuard, ok)
+	}
+}
