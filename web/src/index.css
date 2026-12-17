@@ -137,8 +137,8 @@ dialog::backdrop {
 .responsive-table thead th {
   position: sticky;
   inset-block-start: 0;
-  z-index: 1;
-  background: var(--color-elevated);
+  z-index: 2;
+  background: var(--color-surface);
   border-bottom: 1px solid var(--color-border);
   text-align: left;
   padding: 0.625rem 0.875rem;
@@ -151,7 +151,7 @@ dialog::backdrop {
 .responsive-table tbody th {
   padding: 0.625rem 0.875rem;
   border-bottom: 1px solid var(--color-border);
-  vertical-align: top;
+  vertical-align: middle;
 }
 
 @container (width < 620px) {

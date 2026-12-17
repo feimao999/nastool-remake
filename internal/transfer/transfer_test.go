@@ -348,3 +348,40 @@ func TestCollectionTransferScrapingUnmatchedAndWatcher(t *testing.T) {
 		t.Fatalf("expected fsnotify watcher to auto-transfer %s within 4s", dropped)
 	}
 }
+
+func TestHistoryPaginationAndMaxRecordsPruning(t *testing.T) {
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	ctx := context.Background()
+	svc := NewService(database, nil, nil)
+	maxThree := 3
+	if _, err := svc.SaveSettings(ctx, Settings{
+		DefaultMode:       ModeCopy,
+		HistoryMaxRecords: &maxThree,
+	}); err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+
+	for i := 1; i <= 5; i++ {
+		svc.insertHistory(ctx, HistoryRecord{
+			SourcePath: filepath.Join("/dl", "ep"+string(rune('0'+i))+".mkv"),
+			DestPath:   filepath.Join("/lib", "ep"+string(rune('0'+i))+".mkv"),
+			Mode:       ModeCopy,
+			Title:      "测试剧集",
+			Status:     "success",
+		})
+	}
+
+	page1, total, err := svc.ListHistoryPage(ctx, "", 2, 0)
+	if err != nil || total != 3 || len(page1) != 2 {
+		t.Fatalf("expected total=3 pruned and page1 len=2, got total=%d len=%d err=%v", total, len(page1), err)
+	}
+	page2, total2, err := svc.ListHistoryPage(ctx, "", 2, 2)
+	if err != nil || total2 != 3 || len(page2) != 1 {
+		t.Fatalf("expected page2 len=1, got total=%d len=%d err=%v", total2, len(page2), err)
+	}
+}

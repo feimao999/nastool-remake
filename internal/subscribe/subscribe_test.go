@@ -204,3 +204,74 @@ func TestGetCalendarIncludesOnlyVisibleMikanSubs(t *testing.T) {
 		t.Fatalf("expected E01 downloaded=true and E02 downloaded=false, got E01=%v E02=%v", cal.Events[0].Downloaded, cal.Events[1].Downloaded)
 	}
 }
+
+func TestSubscribeMikanParityFeatures(t *testing.T) {
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	ctx := context.Background()
+	svc := NewService(database, nil, nil, nil)
+
+	// Defaults: default subscribe-only (Enabled=false) + AutoComplete=true
+	defs, err := svc.SaveDefaultSettings(ctx, DefaultSettings{
+		DefaultEnableDownload: false,
+		GlobalIntervalEnable:  true,
+		IntervalMinutes:       90,
+		AutoComplete:          true,
+		DefaultQuickIncludes:  []string{"1080p", "chs"},
+	})
+	if err != nil || defs.IntervalMinutes != 90 || defs.DefaultEnableDownload {
+		t.Fatalf("unexpected saved defaults: %+v err=%v", defs, err)
+	}
+
+	sub, err := svc.CreateSubscription(ctx, MediaSubscription{
+		MediaType:     "tv",
+		Name:          "庆余年",
+		Year:          "2019",
+		TMDBID:        95842,
+		Season:        1,
+		TotalEpisodes: 3,
+	})
+	if err != nil {
+		t.Fatalf("CreateSubscription failed: %v", err)
+	}
+	if sub.Enabled || sub.State != "paused" || len(sub.QuickIncludes) != 2 {
+		t.Fatalf("expected new sub to inherit defaults (subscribe-only + quickIncludes), got %+v", sub)
+	}
+
+	// Mark single episode downloaded + batch hide/enable
+	sub, err = svc.MarkEpisodeState(ctx, sub.ID, "mark_downloaded", 2)
+	if err != nil || len(sub.DownloadedEpisodes) != 1 || sub.DownloadedEpisodes[0] != 2 {
+		t.Fatalf("MarkEpisodeState failed: %+v err=%v", sub, err)
+	}
+	if affected, err := svc.BatchAction(ctx, []int64{sub.ID}, "enable"); err != nil || affected != 1 {
+		t.Fatalf("BatchAction enable failed: affected=%d err=%v", affected, err)
+	}
+	if affected, err := svc.BatchAction(ctx, []int64{sub.ID}, "hide"); err != nil || affected != 1 {
+		t.Fatalf("BatchAction hide failed: affected=%d err=%v", affected, err)
+	}
+	reloaded, _ := svc.GetSubscription(ctx, sub.ID)
+	if !reloaded.Enabled || !reloaded.Hidden {
+		t.Fatalf("expected enabled=true hidden=true after batch actions, got %+v", reloaded)
+	}
+
+	// Archive completed & resubscribe
+	if err := svc.archiveCompleted(ctx, reloaded); err != nil {
+		t.Fatalf("archiveCompleted failed: %v", err)
+	}
+	hist, err := svc.ListCompletedHistory(ctx, 50)
+	if err != nil || len(hist) != 1 || hist[0].Name != "庆余年" {
+		t.Fatalf("expected 1 archived history item, got %+v err=%v", hist, err)
+	}
+	resub, err := svc.ResubscribeHistory(ctx, hist[0].ID)
+	if err != nil || resub.Name != "庆余年" || resub.AutoComplete {
+		t.Fatalf("ResubscribeHistory failed: %+v err=%v", resub, err)
+	}
+	histAfter, _ := svc.ListCompletedHistory(ctx, 50)
+	if len(histAfter) != 0 {
+		t.Fatalf("expected history row deleted after resubscribe, got %d", len(histAfter))
+	}
+}

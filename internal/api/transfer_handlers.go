@@ -355,8 +355,23 @@ func (s *Server) handleRunTransfer(w http.ResponseWriter, r *http.Request, _ *au
 
 func (s *Server) handleListTransferHistory(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
 	q := r.URL.Query().Get("q")
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	items, total, err := s.transfer.ListHistory(r.Context(), q, limit)
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	pageSize, _ := strconv.Atoi(r.URL.Query().Get("pageSize"))
+	if pageSize <= 0 {
+		pageSize, _ = strconv.Atoi(r.URL.Query().Get("limit"))
+	}
+	if pageSize <= 0 || pageSize > 200 {
+		pageSize = 50
+	}
+	if page < 1 {
+		page = 1
+	}
+	offset := (page - 1) * pageSize
+	if rawOffset, err := strconv.Atoi(r.URL.Query().Get("offset")); err == nil && rawOffset >= 0 && r.URL.Query().Get("page") == "" {
+		offset = rawOffset
+		page = offset/pageSize + 1
+	}
+	items, total, err := s.transfer.ListHistoryPage(r.Context(), q, pageSize, offset)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "db_error", err.Error())
 		return
@@ -365,8 +380,10 @@ func (s *Server) handleListTransferHistory(w http.ResponseWriter, r *http.Reques
 		items = []transfer.HistoryRecord{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"items": items,
-		"total": total,
+		"items":    items,
+		"total":    total,
+		"page":     page,
+		"pageSize": pageSize,
 	})
 }
 

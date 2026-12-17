@@ -1046,13 +1046,15 @@ function SyncDirsPanel() {
 function HistoryPanel() {
   const queryClient = useQueryClient()
   const [search, setSearch] = useState('')
+  const [page, setPage] = useState(1)
+  const pageSize = 50
   const captionId = useId()
 
   const historyQuery = useQuery({
-    queryKey: ['transfer-history', search],
+    queryKey: ['transfer-history', search, page, pageSize],
     queryFn: () =>
-      apiRequest<{ items: TransferHistoryRecord[]; total: number }>(
-        `/api/transfer/history?q=${encodeURIComponent(search)}&limit=100`,
+      apiRequest<{ items: TransferHistoryRecord[]; total: number; page: number; pageSize: number }>(
+        `/api/transfer/history?q=${encodeURIComponent(search)}&page=${page}&pageSize=${pageSize}`,
       ),
   })
 
@@ -1063,10 +1065,15 @@ function HistoryPanel() {
 
   const clearMutation = useMutation({
     mutationFn: () => apiRequest('/api/transfer/history', { method: 'DELETE' }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['transfer-history'] }),
+    onSuccess: () => {
+      setPage(1)
+      queryClient.invalidateQueries({ queryKey: ['transfer-history'] })
+    },
   })
 
   const rows = historyQuery.data?.items || []
+  const total = historyQuery.data?.total ?? 0
+  const totalPages = Math.max(1, Math.ceil(total / pageSize))
 
   return (
     <Card>
@@ -1074,21 +1081,24 @@ function HistoryPanel() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <CardTitle id={captionId} className="text-base">
-              整理历史记录（共 {historyQuery.data?.total ?? 0} 条）
+              整理历史记录（共 {total} 条）
             </CardTitle>
-            <CardDescription>记录每次硬链接、复制或移动的源文件与媒体库落盘路径</CardDescription>
+            <CardDescription>记录每次硬链接、复制或移动的源文件与媒体库落盘路径（保留上限可在「系统设置 → 整理与分类」调整）</CardDescription>
           </div>
           <div className="flex flex-wrap gap-2">
             <Input
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                setSearch(e.target.value)
+                setPage(1)
+              }}
               placeholder="搜索片名或路径..."
               className="w-48"
             />
             <Button
               variant="outline"
               size="sm"
-              disabled={rows.length === 0 || clearMutation.isPending}
+              disabled={total === 0 || clearMutation.isPending}
               onClick={() => clearMutation.mutate()}
             >
               清空历史
@@ -1178,6 +1188,31 @@ function HistoryPanel() {
             </table>
           </div>
         )}
+        {total > pageSize ? (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--color-muted)]">
+            <span>
+              第 {page} / {totalPages} 页 · 每页 {pageSize} 条 · 共 {total} 条
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={page <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+              >
+                上一页
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={page >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              >
+                下一页
+              </Button>
+            </div>
+          </div>
+        ) : null}
       </CardContent>
     </Card>
   )

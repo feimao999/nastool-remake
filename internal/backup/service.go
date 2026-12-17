@@ -30,6 +30,7 @@ var historyTables = []string{
 	"transfer_history",
 	"unmatched_items",
 	"mikan_history",
+	"media_subscribe_history",
 	"rss_history",
 	"notification_logs",
 	"sessions",

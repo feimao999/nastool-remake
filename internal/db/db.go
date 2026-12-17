@@ -358,6 +358,37 @@ ALTER TABLE mikan_subscriptions ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE mikan_subscriptions ADD COLUMN cached_ep_offset_json TEXT NOT NULL DEFAULT '';
 `,
 	},
+	{
+		version: 9,
+		name:    "media_subscriptions_mikan_parity",
+		upSQL: `
+ALTER TABLE media_subscriptions ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE media_subscriptions ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE media_subscriptions ADD COLUMN auto_complete INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE media_subscriptions ADD COLUMN quick_includes_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE media_subscriptions ADD COLUMN downloaded_enclosures_json TEXT NOT NULL DEFAULT '[]';
+UPDATE media_subscriptions SET enabled = 0 WHERE state = 'paused';
+
+CREATE TABLE IF NOT EXISTS media_subscribe_history (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	sub_id INTEGER NOT NULL DEFAULT 0,
+	media_type TEXT NOT NULL DEFAULT 'tv',
+	name TEXT NOT NULL,
+	year TEXT NOT NULL DEFAULT '',
+	tmdb_id INTEGER NOT NULL DEFAULT 0,
+	season INTEGER NOT NULL DEFAULT 1,
+	poster_url TEXT NOT NULL DEFAULT '',
+	overview TEXT NOT NULL DEFAULT '',
+	total_episodes INTEGER NOT NULL DEFAULT 0,
+	downloaded_count INTEGER NOT NULL DEFAULT 0,
+	quick_includes_json TEXT NOT NULL DEFAULT '[]',
+	include_rule TEXT NOT NULL DEFAULT '',
+	exclude_rule TEXT NOT NULL DEFAULT '',
+	finished_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_media_sub_history_finished ON media_subscribe_history(finished_at DESC);
+`,
+	},
 }
 
 func openSQLite(dbPath string) (*sql.DB, error) {

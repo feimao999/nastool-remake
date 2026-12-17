@@ -24,10 +24,11 @@ type systemBasicSlice struct {
 
 // Service coordinates custom words, local parsing, TMDB lookup, AI fallback, and secondary categories.
 type Service struct {
-	db      *db.DB
-	tmdb    *TMDBClient
-	ai      *AIClient
-	aiLogFn func(level, msg string)
+	db            *db.DB
+	tmdb          *TMDBClient
+	ai            *AIClient
+	aiLogFn       func(level, msg string)
+	transferLogFn func(level, msg string)
 }
 
 // NewService constructs a recognition service backed by SQLite config.
@@ -47,9 +48,20 @@ func (s *Service) SetAILogger(fn func(level, msg string)) {
 	}
 }
 
+// SetTransferLogger wires a trace logger for non-AI recognition steps (TMDB cache hits / direct TMDB rule matches).
+func (s *Service) SetTransferLogger(fn func(level, msg string)) {
+	s.transferLogFn = fn
+}
+
 func (s *Service) logAI(level, format string, args ...any) {
 	if s.aiLogFn != nil {
 		s.aiLogFn(level, fmt.Sprintf(format, args...))
+	}
+}
+
+func (s *Service) logTransfer(level, format string, args ...any) {
+	if s.transferLogFn != nil {
+		s.transferLogFn(level, fmt.Sprintf(format, args...))
 	}
 }
 
@@ -350,14 +362,14 @@ func (s *Service) RecognizeWithOptions(ctx context.Context, input string, hintTM
 
 	// Stage 0: Check persistent TMDB recognition cache (unless bypassed by recognition test).
 	if opts.BypassCache {
-		s.logAI("INFO", "[名称识别测试] 输入: %q | 已强制跳过本地 TMDB 缓存，执行全新识别并刷新缓存", input)
+		s.logTransfer("INFO", "[名称识别测试] 输入: %q | 已强制跳过本地 TMDB 缓存，执行全新识别并刷新缓存", input)
 	} else if cacheKey, _ := BuildTMDBCacheKey(parsed); cacheKey != "" {
 		if entry, ok := s.LookupTMDBCache(ctx, cacheKey); ok {
 			if info, err := s.tmdb.GetDetail(ctx, tmdbKey, proxy, entry.MediaType, entry.TMDBID); err == nil {
 				if strings.TrimSpace(entry.Title) != "" {
 					info.Title = entry.Title
 				}
-				s.logAI("INFO", "[识别流程] 输入: %q | 命中 TMDB 持久缓存 《%s》(#%d)，跳过 TMDB/AI 重复查询", input, info.Title, info.ID)
+				s.logTransfer("INFO", "[识别流程] 输入: %q | 命中 TMDB 持久缓存 《%s》(#%d)，跳过 TMDB/AI 重复查询", input, info.Title, info.ID)
 				return s.buildMatchedResult(ctx, tmdbKey, proxy, aiCfg, cats, info, parsed, batch, input, "cache", 0.98)
 			}
 		}
@@ -480,7 +492,7 @@ func (s *Service) RecognizeWithOptions(ctx context.Context, input string, hintTM
 		}
 		s.logAI("INFO", "[AI 优先识别回退] 未直接匹配，自动回退至常规规则 + TMDB 搜索")
 	} else if opts.BypassCache && !aiCfg.isReady() {
-		s.logAI("INFO", "[识别流程] AI 识别未启用或未配置完整（enabled=%v provider=%s model=%s），仅执行常规规则 + TMDB",
+		s.logTransfer("INFO", "[识别流程] AI 识别未启用或未配置完整（enabled=%v provider=%s model=%s），仅执行常规规则 + TMDB",
 			aiCfg.Enabled, aiCfg.Provider, aiCfg.Model)
 	}
 
@@ -509,7 +521,7 @@ func (s *Service) RecognizeWithOptions(ctx context.Context, input string, hintTM
 			info, err := s.tmdb.GetDetail(ctx, tmdbKey, proxy, best.Type, best.ID)
 			if err == nil {
 				if aiCfg.isReady() && !aiCfg.Priority {
-					s.logAI("INFO", "[识别流程] 规则 + TMDB 直接精确命中 《%s》(#%d)，未开启「优先使用 AI 识别」故未调用 AI", info.Title, info.ID)
+					s.logTransfer("INFO", "[识别流程] 规则 + TMDB 直接精确命中 《%s》(#%d)，未开启「优先使用 AI 识别」故未调用 AI", info.Title, info.ID)
 				}
 				s.SaveTMDBCache(ctx, cacheParsed, info, "tmdb")
 				return s.buildMatchedResult(aiCtx, tmdbKey, proxy, aiCfg, cats, info, parsed, batch, input, "tmdb", conf)
@@ -524,7 +536,7 @@ func (s *Service) RecognizeWithOptions(ctx context.Context, input string, hintTM
 			if best, conf := pickExactCandidate(ctx, s.tmdb, tmdbKey, proxy, parsed, parsed.SearchQueries[0], multi); best != nil {
 				if info, err := s.tmdb.GetDetail(ctx, tmdbKey, proxy, best.Type, best.ID); err == nil {
 					if aiCfg.isReady() && !aiCfg.Priority {
-						s.logAI("INFO", "[识别流程] 规则 + TMDB 综合搜索精确命中 《%s》(#%d)，未开启「优先使用 AI 识别」故未调用 AI", info.Title, info.ID)
+						s.logTransfer("INFO", "[识别流程] 规则 + TMDB 综合搜索精确命中 《%s》(#%d)，未开启「优先使用 AI 识别」故未调用 AI", info.Title, info.ID)
 					}
 					s.SaveTMDBCache(ctx, cacheParsed, info, "tmdb")
 					return s.buildMatchedResult(aiCtx, tmdbKey, proxy, aiCfg, cats, info, parsed, batch, input, "tmdb", conf)

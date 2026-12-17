@@ -501,18 +501,168 @@ func (s *Server) handleCheckSubscribeItem(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, item)
 }
 
+func (s *Server) handleSubscribePresets(w http.ResponseWriter, _ *http.Request, _ *auth.SessionInfo) {
+	writeJSON(w, http.StatusOK, map[string]any{"items": subscribe.DefaultMediaQuickPresets})
+}
+
+func (s *Server) handleGetSubscribeDefaults(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	cfg, err := s.subscribe.GetDefaultSettings(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "subscribe_defaults_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, cfg)
+}
+
+func (s *Server) handleUpdateSubscribeDefaults(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	var body subscribe.DefaultSettings
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	saved, err := s.subscribe.SaveDefaultSettings(r.Context(), body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "subscribe_defaults_save_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, saved)
+}
+
+func (s *Server) handleBatchSubscribeItems(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	var body struct {
+		IDs    []int64 `json:"ids"`
+		Action string  `json:"action"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	affected, err := s.subscribe.BatchAction(r.Context(), body.IDs, body.Action)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "subscribe_batch_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "affected": affected})
+}
+
 func (s *Server) handleSubscribeItemMissing(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_id", "订阅 ID 无效")
 		return
 	}
-	rep, err := s.subscribe.GetMissingReport(r.Context(), id)
+	seasonOverride, _ := strconv.Atoi(r.URL.Query().Get("season"))
+	rep, err := s.subscribe.GetMissingReport(r.Context(), id, seasonOverride)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "subscribe_missing_failed", err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, rep)
+}
+
+func (s *Server) handlePreviewSubscribeItem(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_id", "订阅 ID 无效")
+		return
+	}
+	var body struct {
+		Force         bool     `json:"force"`
+		QuickIncludes []string `json:"quickIncludes"`
+		IncludeRule   *string  `json:"includeRule"`
+		ExcludeRule   *string  `json:"excludeRule"`
+		MinSizeMB     *int64   `json:"minSizeMb"`
+		MaxSizeMB     *int64   `json:"maxSizeMb"`
+	}
+	_ = decodeJSON(r, &body)
+	res, err := s.subscribe.PreviewIndexerResources(r.Context(), id, body.Force, body.QuickIncludes, body.IncludeRule, body.ExcludeRule, body.MinSizeMB, body.MaxSizeMB)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "subscribe_preview_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleDownloadSubscribeItem(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_id", "订阅 ID 无效")
+		return
+	}
+	var body struct {
+		Enclosure string `json:"enclosure"`
+		Title     string `json:"title"`
+		SiteName  string `json:"siteName"`
+		SizeBytes int64  `json:"sizeBytes"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	sub, err := s.subscribe.DownloadIndexerItem(r.Context(), id, body.Enclosure, body.Title, body.SiteName, body.SizeBytes)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "subscribe_download_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "subscription": sub})
+}
+
+func (s *Server) handleMarkSubscribeEpisode(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_id", "订阅 ID 无效")
+		return
+	}
+	var body struct {
+		Action  string `json:"action"`
+		Episode int    `json:"episode"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	sub, err := s.subscribe.MarkEpisodeState(r.Context(), id, body.Action, body.Episode)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "subscribe_mark_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "subscription": sub})
+}
+
+func (s *Server) handleListSubscribeHistory(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	items, err := s.subscribe.ListCompletedHistory(r.Context(), 100)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "subscribe_history_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleDeleteSubscribeHistory(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_id", "记录 ID 无效")
+		return
+	}
+	if err := s.subscribe.DeleteCompletedHistory(r.Context(), id); err != nil {
+		writeError(w, http.StatusInternalServerError, "subscribe_history_delete_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleResubscribeHistory(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_id", "记录 ID 无效")
+		return
+	}
+	sub, err := s.subscribe.ResubscribeHistory(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "subscribe_resubscribe_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, sub)
 }
 
 func (s *Server) handleListRSSTasks(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {

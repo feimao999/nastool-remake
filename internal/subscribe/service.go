@@ -33,11 +33,13 @@ type Service struct {
 	downloader *downloader.Service
 	media      *media.Service
 	indexer    *indexer.Service
-	mu         sync.Mutex
-	schedMu    sync.Mutex
-	notifyFn   func(ctx context.Context, msg notify.Message)
-	lastRunAt  time.Time
-	nextRunAt  time.Time
+	mu           sync.Mutex
+	schedMu      sync.Mutex
+	previewMu    sync.Mutex
+	previewCache map[int64]cachedIndexerPreview
+	notifyFn     func(ctx context.Context, msg notify.Message)
+	lastRunAt    time.Time
+	nextRunAt    time.Time
 }
 
 // SetIndexer attaches the builtin public indexer service for automatic movie/TV search fallback.
@@ -161,7 +163,8 @@ func (s *Service) ListSubscriptions(ctx context.Context, mediaType string) ([]Me
 		SELECT id, media_type, name, year, tmdb_id, season, poster_url, overview, keyword,
 		       include_rule, exclude_rule, min_size_mb, max_size_mb, total_episodes,
 		       lack_episodes_json, downloaded_episodes_json, save_path, category, tags, downloader_id,
-		       over_edition, interval_minutes, state, note, last_check_at, created_at, updated_at
+		       over_edition, interval_minutes, state, note, last_check_at, created_at, updated_at,
+		       enabled, hidden, auto_complete, quick_includes_json, downloaded_enclosures_json
 		FROM media_subscriptions`
 	var args []any
 	if mt := strings.TrimSpace(mediaType); mt == "movie" || mt == "tv" {
@@ -193,7 +196,8 @@ func (s *Service) GetSubscription(ctx context.Context, id int64) (MediaSubscript
 		SELECT id, media_type, name, year, tmdb_id, season, poster_url, overview, keyword,
 		       include_rule, exclude_rule, min_size_mb, max_size_mb, total_episodes,
 		       lack_episodes_json, downloaded_episodes_json, save_path, category, tags, downloader_id,
-		       over_edition, interval_minutes, state, note, last_check_at, created_at, updated_at
+		       over_edition, interval_minutes, state, note, last_check_at, created_at, updated_at,
+		       enabled, hidden, auto_complete, quick_includes_json, downloaded_enclosures_json
 		FROM media_subscriptions WHERE id = ?`, id)
 	return scanMediaSub(row)
 }
@@ -272,14 +276,57 @@ func (s *Service) CreateSubscription(ctx context.Context, input MediaSubscriptio
 		}
 	}
 
-	if input.State == "" {
-		input.State = "active"
+	defaults, _ := s.GetDefaultSettings(ctx)
+	enabled := defaults.DefaultEnableDownload
+	if input.EnabledOverride != nil {
+		enabled = *input.EnabledOverride
+	} else if input.State == "paused" {
+		enabled = false
+	} else if input.State == "active" {
+		enabled = true
 	}
+	input.Enabled = enabled
+	if input.State == "" || input.State == "active" || input.State == "paused" {
+		if enabled {
+			input.State = "active"
+		} else {
+			input.State = "paused"
+		}
+	}
+	autoComplete := defaults.AutoComplete
+	if input.AutoCompleteOverride != nil {
+		autoComplete = *input.AutoCompleteOverride
+	}
+	input.AutoComplete = autoComplete
+
+	if input.QuickIncludes == nil {
+		if len(defaults.DefaultQuickIncludes) > 0 {
+			input.QuickIncludes = append([]string(nil), defaults.DefaultQuickIncludes...)
+		} else {
+			input.QuickIncludes = []string{}
+		}
+	}
+	if strings.TrimSpace(input.IncludeRule) == "" {
+		input.IncludeRule = defaults.DefaultIncludeRule
+	}
+	if strings.TrimSpace(input.ExcludeRule) == "" {
+		input.ExcludeRule = defaults.DefaultExcludeRule
+	}
+	if strings.TrimSpace(input.DownloaderID) == "" {
+		input.DownloaderID = defaults.DefaultDownloaderID
+	}
+	if strings.TrimSpace(input.SavePath) == "" {
+		input.SavePath = defaults.DefaultSavePath
+	}
+
 	if input.LackEpisodes == nil {
 		input.LackEpisodes = []int{}
 	}
 	if input.DownloadedEpisodes == nil {
 		input.DownloadedEpisodes = []int{}
+	}
+	if input.DownloadedEnclosures == nil {
+		input.DownloadedEnclosures = []string{}
 	}
 	if mt == "tv" && input.TotalEpisodes > 0 && len(input.LackEpisodes) == 0 {
 		for ep := 1; ep <= input.TotalEpisodes; ep++ {
@@ -288,7 +335,10 @@ func (s *Service) CreateSubscription(ctx context.Context, input MediaSubscriptio
 	}
 
 	if input.IntervalMinutes <= 0 {
-		input.IntervalMinutes = defaultIntervalMins
+		input.IntervalMinutes = defaults.IntervalMinutes
+		if input.IntervalMinutes <= 0 {
+			input.IntervalMinutes = defaultIntervalMins
+		}
 	}
 	now := time.Now().Format(time.RFC3339)
 	input.CreatedAt = now
@@ -296,18 +346,22 @@ func (s *Service) CreateSubscription(ctx context.Context, input MediaSubscriptio
 
 	lackJSON, _ := json.Marshal(input.LackEpisodes)
 	dlJSON, _ := json.Marshal(input.DownloadedEpisodes)
+	quickJSON, _ := json.Marshal(input.QuickIncludes)
+	encJSON, _ := json.Marshal(input.DownloadedEnclosures)
 	res, err := s.db.SQL().ExecContext(ctx, `
 		INSERT INTO media_subscriptions (
 			media_type, name, year, tmdb_id, season, poster_url, overview, keyword,
 			include_rule, exclude_rule, min_size_mb, max_size_mb, total_episodes,
 			lack_episodes_json, downloaded_episodes_json, save_path, category, tags, downloader_id,
-			over_edition, interval_minutes, state, note, last_check_at, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)`,
+			over_edition, interval_minutes, state, note, last_check_at, created_at, updated_at,
+			enabled, hidden, auto_complete, quick_includes_json, downloaded_enclosures_json
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?)`,
 		input.MediaType, input.Name, input.Year, input.TMDBID, input.Season, input.PosterURL, input.Overview,
 		strings.TrimSpace(input.Keyword), strings.TrimSpace(input.IncludeRule), strings.TrimSpace(input.ExcludeRule),
 		input.MinSizeMB, input.MaxSizeMB, input.TotalEpisodes, string(lackJSON), string(dlJSON),
 		strings.TrimSpace(input.SavePath), strings.TrimSpace(input.Category), strings.TrimSpace(input.Tags), strings.TrimSpace(input.DownloaderID),
 		boolToInt(input.OverEdition), input.IntervalMinutes, input.State, strings.TrimSpace(input.Note), input.CreatedAt, input.UpdatedAt,
+		boolToInt(input.Enabled), boolToInt(input.Hidden), boolToInt(input.AutoComplete), string(quickJSON), string(encJSON),
 	)
 	if err != nil {
 		return MediaSubscription{}, err
@@ -315,8 +369,13 @@ func (s *Service) CreateSubscription(ctx context.Context, input MediaSubscriptio
 	id, _ := res.LastInsertId()
 	input.ID = id
 	// Immediately compute library existence & lack episodes once.
-	_, _ = s.CheckOneSubscription(ctx, id)
-	return s.GetSubscription(ctx, id)
+	if checked, cerr := s.CheckOneSubscription(ctx, id); cerr == nil {
+		return checked, nil
+	}
+	if saved, gerr := s.GetSubscription(ctx, id); gerr == nil {
+		return saved, nil
+	}
+	return input, nil
 }
 
 // UpdateSubscription modifies subscription rules, state, season, or total episodes.
@@ -328,6 +387,12 @@ func (s *Service) UpdateSubscription(ctx context.Context, id int64, patch MediaS
 	if strings.TrimSpace(patch.Name) != "" {
 		cur.Name = strings.TrimSpace(patch.Name)
 	}
+	if strings.TrimSpace(patch.Year) != "" {
+		cur.Year = strings.TrimSpace(patch.Year)
+	}
+	if patch.TMDBID > 0 {
+		cur.TMDBID = patch.TMDBID
+	}
 	if patch.Season > 0 && cur.MediaType == "tv" {
 		cur.Season = patch.Season
 	}
@@ -335,6 +400,9 @@ func (s *Service) UpdateSubscription(ctx context.Context, id int64, patch MediaS
 		cur.TotalEpisodes = patch.TotalEpisodes
 	}
 	cur.Keyword = strings.TrimSpace(patch.Keyword)
+	if patch.QuickIncludes != nil {
+		cur.QuickIncludes = patch.QuickIncludes
+	}
 	cur.IncludeRule = strings.TrimSpace(patch.IncludeRule)
 	cur.ExcludeRule = strings.TrimSpace(patch.ExcludeRule)
 	cur.MinSizeMB = patch.MinSizeMB
@@ -344,12 +412,42 @@ func (s *Service) UpdateSubscription(ctx context.Context, id int64, patch MediaS
 	cur.Tags = strings.TrimSpace(patch.Tags)
 	cur.DownloaderID = strings.TrimSpace(patch.DownloaderID)
 	cur.OverEdition = patch.OverEdition
+	cur.Hidden = patch.Hidden
+	if patch.AutoCompleteOverride != nil {
+		cur.AutoComplete = *patch.AutoCompleteOverride
+	} else {
+		cur.AutoComplete = patch.AutoComplete
+	}
 	if patch.IntervalMinutes > 0 {
 		cur.IntervalMinutes = patch.IntervalMinutes
 	}
 	cur.Note = strings.TrimSpace(patch.Note)
-	if patch.State == "active" || patch.State == "paused" || patch.State == "completed" {
-		cur.State = patch.State
+	if patch.EnabledOverride != nil {
+		cur.Enabled = *patch.EnabledOverride
+		if cur.State != "completed" {
+			if cur.Enabled {
+				cur.State = "active"
+			} else {
+				cur.State = "paused"
+			}
+		}
+	} else if patch.State == "paused" {
+		cur.State = "paused"
+		cur.Enabled = false
+	} else if patch.State == "active" {
+		cur.State = "active"
+		cur.Enabled = true
+	} else if patch.State == "completed" {
+		cur.State = "completed"
+	} else {
+		cur.Enabled = patch.Enabled
+		if cur.State != "completed" {
+			if cur.Enabled {
+				cur.State = "active"
+			} else {
+				cur.State = "paused"
+			}
+		}
 	}
 	cur.UpdatedAt = time.Now().Format(time.RFC3339)
 	if err := s.saveMediaSub(ctx, cur); err != nil {
@@ -371,21 +469,27 @@ func (s *Service) CheckOneSubscription(ctx context.Context, id int64) (MediaSubs
 		return MediaSubscription{}, err
 	}
 
+	defaults, _ := s.GetDefaultSettings(ctx)
 	if sub.MediaType == "movie" {
 		if s.media != nil {
 			chk := s.media.CheckMovie(ctx, sub.TMDBID, sub.Name, sub.Year)
 			sub.MediaOnline = chk.Online
 			sub.InLibrary = chk.Found
 			sub.LibraryPlayURL = chk.PlayURL
-			if chk.Online && chk.Found && !sub.OverEdition && sub.State == "active" {
+			if chk.Online && chk.Found && !sub.OverEdition && sub.State != "completed" {
 				sub.State = "completed"
 			}
 		}
-		if sub.State == "active" && (!sub.InLibrary || sub.OverEdition) {
+		if sub.Enabled && sub.State == "active" && (!sub.InLibrary || sub.OverEdition) {
 			s.searchBuiltinIndexersForSub(ctx, &sub)
 		}
 		sub.LastCheckAt = time.Now().Format(time.RFC3339)
 		sub.UpdatedAt = sub.LastCheckAt
+		if sub.State == "completed" && (sub.AutoComplete || defaults.AutoComplete) {
+			if aErr := s.archiveCompleted(ctx, sub); aErr == nil {
+				return sub, nil
+			}
+		}
 		if err := s.saveMediaSub(ctx, sub); err != nil {
 			return MediaSubscription{}, err
 		}
@@ -444,14 +548,19 @@ func (s *Service) CheckOneSubscription(ctx context.Context, id int64) (MediaSubs
 		}
 	}
 	sub.LackEpisodes = lack
-	if sub.State == "active" && (len(sub.LackEpisodes) > 0 || sub.OverEdition) {
+	if sub.Enabled && sub.State == "active" && (len(sub.LackEpisodes) > 0 || sub.OverEdition) {
 		s.searchBuiltinIndexersForSub(ctx, &sub)
 	}
-	if sub.MediaOnline && sub.TotalEpisodes > 0 && len(airedEps) >= sub.TotalEpisodes && len(libSet) >= sub.TotalEpisodes && !sub.OverEdition && sub.State == "active" {
+	if sub.MediaOnline && sub.TotalEpisodes > 0 && len(airedEps) >= sub.TotalEpisodes && len(libSet) >= sub.TotalEpisodes && !sub.OverEdition && sub.State != "completed" {
 		sub.State = "completed"
 	}
 	sub.LastCheckAt = time.Now().Format(time.RFC3339)
 	sub.UpdatedAt = sub.LastCheckAt
+	if sub.State == "completed" && (sub.AutoComplete || defaults.AutoComplete) {
+		if aErr := s.archiveCompleted(ctx, sub); aErr == nil {
+			return sub, nil
+		}
+	}
 	if err := s.saveMediaSub(ctx, sub); err != nil {
 		return MediaSubscription{}, err
 	}
@@ -514,10 +623,10 @@ func (s *Service) searchBuiltinIndexersForSub(ctx context.Context, sub *MediaSub
 		if ctx.Err() != nil {
 			break
 		}
-		if s.isEnclosureProcessed(ctx, hit.Enclosure) {
+		if s.isEnclosureProcessed(ctx, hit.Enclosure) || containsString(sub.DownloadedEnclosures, hit.Enclosure) {
 			continue
 		}
-		if ok, _ := rss.MatchRule(hit.Title, hit.SizeBytes, sub.IncludeRule, sub.ExcludeRule, sub.MinSizeMB, sub.MaxSizeMB); !ok {
+		if ok, _ := MatchQuickAndRules(hit.Title, hit.SizeBytes, sub.QuickIncludes, sub.IncludeRule, sub.ExcludeRule, sub.MinSizeMB, sub.MaxSizeMB); !ok {
 			continue
 		}
 
@@ -561,10 +670,11 @@ func (s *Service) searchBuiltinIndexersForSub(ctx context.Context, sub *MediaSub
 			continue
 		}
 
+		defaults, _ := s.GetDefaultSettings(ctx)
 		dlErr := s.downloader.AddWithDefaults(ctx, downloader.AddTorrentRequest{
-			DownloaderID: sub.DownloaderID,
+			DownloaderID: firstNonEmpty(sub.DownloaderID, defaults.DefaultDownloaderID),
 			URLs:         hit.Enclosure,
-			SavePath:     sub.SavePath,
+			SavePath:     firstNonEmpty(sub.SavePath, defaults.DefaultSavePath),
 			Category:     sub.Category,
 			Tags:         sub.Tags,
 		})
@@ -577,6 +687,9 @@ func (s *Service) searchBuiltinIndexersForSub(ctx context.Context, sub *MediaSub
 		}
 
 		pushed++
+		if !containsString(sub.DownloadedEnclosures, hit.Enclosure) {
+			sub.DownloadedEnclosures = append(sub.DownloadedEnclosures, hit.Enclosure)
+		}
 		s.recordRSSHistory(ctx, RSSTask{ID: 0, Name: "内建索引器:" + hit.SiteName}, hit.Title, hit.Enclosure, sub.MediaType, sub.TMDBID, sub.Season, epNum, hit.SizeBytes)
 		if sub.MediaType == "movie" {
 			// Push at most one best matching release per check for a movie.
@@ -630,17 +743,22 @@ func matchesSubName(rawTitle, parsedTitle string, sub *MediaSubscription) bool {
 	return false
 }
 
-// GetMissingReport returns detailed episode-by-episode comparison for a TV subscription.
-func (s *Service) GetMissingReport(ctx context.Context, id int64) (MissingReport, error) {
+// GetMissingReport returns detailed episode-by-episode comparison for a TV subscription (optionally inspecting another season).
+func (s *Service) GetMissingReport(ctx context.Context, id int64, seasonOverride ...int) (MissingReport, error) {
 	sub, err := s.GetSubscription(ctx, id)
 	if err != nil {
 		return MissingReport{}, err
 	}
-	season := maxInt(sub.Season, 1)
+	subSeason := maxInt(sub.Season, 1)
+	season := subSeason
+	if len(seasonOverride) > 0 && seasonOverride[0] > 0 {
+		season = seasonOverride[0]
+	}
 	report := MissingReport{
 		SubID:                  sub.ID,
 		TMDBID:                 sub.TMDBID,
 		Season:                 season,
+		SubscribedSeason:       subSeason,
 		TotalEpisodes:          sub.TotalEpisodes,
 		MissingEpisodes:        []int{},
 		LibraryMissingEpisodes: []int{},
@@ -651,6 +769,13 @@ func (s *Service) GetMissingReport(ctx context.Context, id int64) (MissingReport
 	if sub.TMDBID > 0 && s.recognizer != nil {
 		tmdbKey, proxyURL := s.recognizer.LoadTMDBAndProxy(ctx)
 		if tmdbKey != "" {
+			if showInfo, ierr := s.recognizer.TMDB().GetDetail(ctx, tmdbKey, proxyURL, recognizer.MediaTypeTV, sub.TMDBID); ierr == nil && showInfo != nil {
+				for _, ss := range showInfo.Seasons {
+					if ss.SeasonNumber > 0 {
+						report.Seasons = append(report.Seasons, ss)
+					}
+				}
+			}
 			if detail, derr := s.recognizer.TMDB().GetSeasonDetail(ctx, tmdbKey, proxyURL, sub.TMDBID, season); derr == nil && detail != nil {
 				tmdbEps = detail.Episodes
 				if detail.TotalEpisodes > 0 {
@@ -673,8 +798,10 @@ func (s *Service) GetMissingReport(ctx context.Context, id int64) (MissingReport
 		}
 	}
 	dlSet := make(map[int]bool)
-	for _, ep := range sub.DownloadedEpisodes {
-		dlSet[ep] = true
+	if season == subSeason {
+		for _, ep := range sub.DownloadedEpisodes {
+			dlSet[ep] = true
+		}
 	}
 
 	today := time.Now().Format("2006-01-02")
@@ -1101,11 +1228,15 @@ func (s *Service) RunDueTasks(ctx context.Context) int {
 	}
 	subs, err := s.ListSubscriptions(ctx, "")
 	if err == nil {
+		defaults, _ := s.GetDefaultSettings(ctx)
 		for _, sub := range subs {
-			if ctx.Err() != nil || sub.State != "active" {
+			if ctx.Err() != nil || sub.State == "completed" {
 				continue
 			}
 			interval := sub.IntervalMinutes
+			if defaults.GlobalIntervalEnable {
+				interval = defaults.IntervalMinutes
+			}
 			if interval <= 0 {
 				interval = defaultIntervalMins
 			}
@@ -1241,22 +1372,32 @@ func (s *Service) saveMediaSub(ctx context.Context, sub MediaSubscription) error
 	if sub.DownloadedEpisodes == nil {
 		sub.DownloadedEpisodes = []int{}
 	}
+	if sub.QuickIncludes == nil {
+		sub.QuickIncludes = []string{}
+	}
+	if sub.DownloadedEnclosures == nil {
+		sub.DownloadedEnclosures = []string{}
+	}
 	if sub.IntervalMinutes <= 0 {
 		sub.IntervalMinutes = defaultIntervalMins
 	}
 	lackJSON, _ := json.Marshal(sub.LackEpisodes)
 	dlJSON, _ := json.Marshal(sub.DownloadedEpisodes)
+	quickJSON, _ := json.Marshal(sub.QuickIncludes)
+	encJSON, _ := json.Marshal(sub.DownloadedEnclosures)
 	_, err := s.db.SQL().ExecContext(ctx, `
 		UPDATE media_subscriptions SET
 			name=?, year=?, tmdb_id=?, season=?, poster_url=?, overview=?, keyword=?,
 			include_rule=?, exclude_rule=?, min_size_mb=?, max_size_mb=?, total_episodes=?,
 			lack_episodes_json=?, downloaded_episodes_json=?, save_path=?, category=?, tags=?, downloader_id=?,
-			over_edition=?, interval_minutes=?, state=?, note=?, last_check_at=?, updated_at=?
+			over_edition=?, interval_minutes=?, state=?, note=?, last_check_at=?, updated_at=?,
+			enabled=?, hidden=?, auto_complete=?, quick_includes_json=?, downloaded_enclosures_json=?
 		WHERE id = ?`,
 		sub.Name, sub.Year, sub.TMDBID, sub.Season, sub.PosterURL, sub.Overview, sub.Keyword,
 		sub.IncludeRule, sub.ExcludeRule, sub.MinSizeMB, sub.MaxSizeMB, sub.TotalEpisodes,
 		string(lackJSON), string(dlJSON), sub.SavePath, sub.Category, sub.Tags, strings.TrimSpace(sub.DownloaderID),
-		boolToInt(sub.OverEdition), sub.IntervalMinutes, sub.State, sub.Note, sub.LastCheckAt, sub.UpdatedAt, sub.ID,
+		boolToInt(sub.OverEdition), sub.IntervalMinutes, sub.State, sub.Note, sub.LastCheckAt, sub.UpdatedAt,
+		boolToInt(sub.Enabled), boolToInt(sub.Hidden), boolToInt(sub.AutoComplete), string(quickJSON), string(encJSON), sub.ID,
 	)
 	return err
 }
@@ -1264,7 +1405,7 @@ func (s *Service) saveMediaSub(ctx context.Context, sub MediaSubscription) error
 func matchActiveSubscription(subs []MediaSubscription, tmdbID int, parsedTitle, mediaType string, season int) *MediaSubscription {
 	for i := range subs {
 		sub := &subs[i]
-		if sub.State != "active" {
+		if !sub.Enabled || sub.State != "active" {
 			continue
 		}
 		if tmdbID > 0 && sub.TMDBID == tmdbID {
@@ -1287,14 +1428,15 @@ type rowScanner interface {
 
 func scanMediaSub(r rowScanner) (MediaSubscription, error) {
 	var sub MediaSubscription
-	var lackJSON, dlJSON string
-	var over int
+	var lackJSON, dlJSON, quickJSON, encJSON string
+	var over, enabled, hidden, autoComp int
 	if err := r.Scan(
 		&sub.ID, &sub.MediaType, &sub.Name, &sub.Year, &sub.TMDBID, &sub.Season,
 		&sub.PosterURL, &sub.Overview, &sub.Keyword, &sub.IncludeRule, &sub.ExcludeRule,
 		&sub.MinSizeMB, &sub.MaxSizeMB, &sub.TotalEpisodes, &lackJSON, &dlJSON,
 		&sub.SavePath, &sub.Category, &sub.Tags, &sub.DownloaderID, &over, &sub.IntervalMinutes, &sub.State, &sub.Note,
 		&sub.LastCheckAt, &sub.CreatedAt, &sub.UpdatedAt,
+		&enabled, &hidden, &autoComp, &quickJSON, &encJSON,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return MediaSubscription{}, errors.New("未找到该订阅条目")
@@ -1302,13 +1444,24 @@ func scanMediaSub(r rowScanner) (MediaSubscription, error) {
 		return MediaSubscription{}, err
 	}
 	sub.OverEdition = over == 1
+	sub.Enabled = enabled == 1
+	sub.Hidden = hidden == 1
+	sub.AutoComplete = autoComp == 1
 	_ = json.Unmarshal([]byte(lackJSON), &sub.LackEpisodes)
 	_ = json.Unmarshal([]byte(dlJSON), &sub.DownloadedEpisodes)
+	_ = json.Unmarshal([]byte(quickJSON), &sub.QuickIncludes)
+	_ = json.Unmarshal([]byte(encJSON), &sub.DownloadedEnclosures)
 	if sub.LackEpisodes == nil {
 		sub.LackEpisodes = []int{}
 	}
 	if sub.DownloadedEpisodes == nil {
 		sub.DownloadedEpisodes = []int{}
+	}
+	if sub.QuickIncludes == nil {
+		sub.QuickIncludes = []string{}
+	}
+	if sub.DownloadedEnclosures == nil {
+		sub.DownloadedEnclosures = []string{}
 	}
 	return sub, nil
 }

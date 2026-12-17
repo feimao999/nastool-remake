@@ -1,39 +1,125 @@
 package subscribe
 
+import "github.com/feimao999/nastool-remake/internal/recognizer"
+
+// QuickPreset defines a built-in movie/TV quality/subtitle quick filter preset.
+type QuickPreset struct {
+	Key     string `json:"key"`
+	Label   string `json:"label"`
+	Pattern string `json:"pattern"`
+}
+
+// DefaultMediaQuickPresets provides common movie/TV release filter pills.
+var DefaultMediaQuickPresets = []QuickPreset{
+	{Key: "2160p", Label: "4K / 2160P", Pattern: `2160p|\b4K\b|3840[x×]2160|\bUHD\b`},
+	{Key: "1080p", Label: "1080P", Pattern: `1080[pi]|1920[x×]1080|\bFHD\b`},
+	{Key: "webdl", Label: "WEB-DL", Pattern: `WEB[\s._\-]?DL|WEBRip`},
+	{Key: "bluray", Label: "BluRay / 原盘", Pattern: `Blu[\s._\-]?Ray|BDRip|BDMV|REMUX`},
+	{Key: "remux", Label: "REMUX", Pattern: `\bREMUX\b`},
+	{Key: "chs", Label: "中字 / 简繁", Pattern: `中字|中文字幕|简繁|简体|繁体|双语|国语|\bCHS\b|\bCHT\b|\bZH\b|中英`},
+	{Key: "hdr", Label: "HDR / 杜比", Pattern: `\bHDR\d*\b|DoVi|Dolby[\s._\-]?Vision|\bDV\b`},
+	{Key: "h265", Label: "H.265 / HEVC", Pattern: `H\.?265|x265|HEVC`},
+}
+
+// DefaultSettings configures global defaults for Movie/TV subscriptions.
+type DefaultSettings struct {
+	DefaultEnableDownload bool     `json:"defaultEnableDownload"`
+	GlobalIntervalEnable  bool     `json:"globalIntervalEnable"`
+	IntervalMinutes       int      `json:"intervalMinutes"`
+	AutoComplete          bool     `json:"autoComplete"`
+	DefaultDownloaderID   string   `json:"defaultDownloaderId"`
+	DefaultSavePath       string   `json:"defaultSavePath"`
+	DefaultQuickIncludes  []string `json:"defaultQuickIncludes"`
+	DefaultIncludeRule    string   `json:"defaultIncludeRule"`
+	DefaultExcludeRule    string   `json:"defaultExcludeRule"`
+}
+
 // MediaSubscription represents a Movie or TV series subscription.
 type MediaSubscription struct {
-	ID                 int64  `json:"id"`
-	MediaType          string `json:"mediaType"` // "movie" | "tv"
-	Name               string `json:"name"`
-	Year               string `json:"year"`
-	TMDBID             int    `json:"tmdbId"`
-	Season             int    `json:"season"`
-	PosterURL          string `json:"posterUrl"`
-	Overview           string `json:"overview"`
-	Keyword            string `json:"keyword"`
-	IncludeRule        string `json:"includeRule"`
-	ExcludeRule        string `json:"excludeRule"`
-	MinSizeMB          int64  `json:"minSizeMb"`
-	MaxSizeMB          int64  `json:"maxSizeMb"`
-	TotalEpisodes      int    `json:"totalEpisodes"`
-	LackEpisodes       []int  `json:"lackEpisodes"`
-	DownloadedEpisodes []int  `json:"downloadedEpisodes"`
-	SavePath           string `json:"savePath"`
-	Category           string `json:"category"`
-	Tags               string `json:"tags"`
-	DownloaderID       string `json:"downloaderId"`
-	OverEdition        bool   `json:"overEdition"`
-	IntervalMinutes    int    `json:"intervalMinutes"`
-	State              string `json:"state"` // "active" | "paused" | "completed"
-	Note               string `json:"note"`
-	LastCheckAt        string `json:"lastCheckAt"`
-	CreatedAt          string `json:"createdAt"`
-	UpdatedAt          string `json:"updatedAt"`
+	ID                   int64    `json:"id"`
+	MediaType            string   `json:"mediaType"` // "movie" | "tv"
+	Name                 string   `json:"name"`
+	Year                 string   `json:"year"`
+	TMDBID               int      `json:"tmdbId"`
+	Season               int      `json:"season"`
+	PosterURL            string   `json:"posterUrl"`
+	Overview             string   `json:"overview"`
+	Keyword              string   `json:"keyword"`
+	QuickIncludes        []string `json:"quickIncludes"`
+	IncludeRule          string   `json:"includeRule"`
+	ExcludeRule          string   `json:"excludeRule"`
+	MinSizeMB            int64    `json:"minSizeMb"`
+	MaxSizeMB            int64    `json:"maxSizeMb"`
+	TotalEpisodes        int      `json:"totalEpisodes"`
+	LackEpisodes         []int    `json:"lackEpisodes"`
+	DownloadedEpisodes   []int    `json:"downloadedEpisodes"`
+	DownloadedEnclosures []string `json:"downloadedEnclosures"`
+	SavePath             string   `json:"savePath"`
+	Category             string   `json:"category"`
+	Tags                 string   `json:"tags"`
+	DownloaderID         string   `json:"downloaderId"`
+	OverEdition          bool     `json:"overEdition"`
+	IntervalMinutes      int      `json:"intervalMinutes"`
+	Enabled              bool     `json:"enabled"`
+	EnabledOverride      *bool    `json:"enabledOverride,omitempty"`
+	Hidden               bool     `json:"hidden"`
+	AutoComplete         bool     `json:"autoComplete"`
+	AutoCompleteOverride *bool    `json:"autoCompleteOverride,omitempty"`
+	State                string   `json:"state"` // "active" | "paused" | "completed"
+	Note                 string   `json:"note"`
+	LastCheckAt          string   `json:"lastCheckAt"`
+	CreatedAt            string   `json:"createdAt"`
+	UpdatedAt            string   `json:"updatedAt"`
 	// Runtime library enrichment (not persisted)
 	MediaOnline     bool   `json:"mediaOnline"`
 	InLibrary       bool   `json:"inLibrary"`
 	LibraryPlayURL  string `json:"libraryPlayUrl,omitempty"`
 	LibraryEpisodes []int  `json:"libraryEpisodes,omitempty"`
+}
+
+// CompletedHistoryItem records an archived completed movie/TV subscription.
+type CompletedHistoryItem struct {
+	ID              int64    `json:"id"`
+	SubID           int64    `json:"subId"`
+	MediaType       string   `json:"mediaType"`
+	Name            string   `json:"name"`
+	Year            string   `json:"year"`
+	TMDBID          int      `json:"tmdbId"`
+	Season          int      `json:"season"`
+	PosterURL       string   `json:"posterUrl"`
+	Overview        string   `json:"overview"`
+	TotalEpisodes   int      `json:"totalEpisodes"`
+	DownloadedCount int      `json:"downloadedCount"`
+	QuickIncludes   []string `json:"quickIncludes"`
+	IncludeRule     string   `json:"includeRule"`
+	ExcludeRule     string   `json:"excludeRule"`
+	FinishedAt      string   `json:"finishedAt"`
+}
+
+// IndexerPreviewItem represents one builtin indexer search hit evaluated against subscription rules.
+type IndexerPreviewItem struct {
+	Title        string `json:"title"`
+	Enclosure    string `json:"enclosure"`
+	Link         string `json:"link,omitempty"`
+	SiteName     string `json:"siteName,omitempty"`
+	SizeBytes    int64  `json:"sizeBytes"`
+	PubDate      string `json:"pubDate,omitempty"`
+	Season       int    `json:"season,omitempty"`
+	Episodes     []int  `json:"episodes,omitempty"`
+	EpisodeLabel string `json:"episodeLabel,omitempty"`
+	MatchedShow  bool   `json:"matchedShow"`
+	FilterMatch  bool   `json:"filterMatch"`
+	FilterReason string `json:"filterReason,omitempty"`
+	Downloaded   bool   `json:"downloaded"`
+	Status       string `json:"status"` // "will_download" | "downloaded" | "skipped" | "filtered"
+}
+
+// IndexerPreviewResponse returns live builtin indexer preview items for a media subscription.
+type IndexerPreviewResponse struct {
+	Items     []IndexerPreviewItem `json:"items"`
+	Warning   string               `json:"warning,omitempty"`
+	FromCache bool                 `json:"fromCache"`
+	CachedAt  string               `json:"cachedAt,omitempty"`
 }
 
 // SearchCandidate is returned inside the "添加订阅" modal when matching TMDB entries.
@@ -63,18 +149,20 @@ type MissingEpisodeItem struct {
 
 // MissingReport summarizes missing episodes for a TV subscription.
 type MissingReport struct {
-	SubID                  int64                `json:"subId"`
-	TMDBID                 int                  `json:"tmdbId"`
-	Season                 int                  `json:"season"`
-	TotalEpisodes          int                  `json:"totalEpisodes"`
-	AiredEpisodes          int                  `json:"airedEpisodes"`
-	DownloadedCount        int                  `json:"downloadedCount"`
-	LibraryCount           int                  `json:"libraryCount"`
-	MissingEpisodes        []int                `json:"missingEpisodes"`
-	LibraryMissingEpisodes []int                `json:"libraryMissingEpisodes"`
-	MediaOnline            bool                 `json:"mediaOnline"`
-	Warning                string               `json:"warning,omitempty"`
-	Episodes               []MissingEpisodeItem `json:"episodes"`
+	SubID                  int64                      `json:"subId"`
+	TMDBID                 int                        `json:"tmdbId"`
+	Season                 int                        `json:"season"`
+	SubscribedSeason       int                        `json:"subscribedSeason"`
+	TotalEpisodes          int                        `json:"totalEpisodes"`
+	AiredEpisodes          int                        `json:"airedEpisodes"`
+	DownloadedCount        int                        `json:"downloadedCount"`
+	LibraryCount           int                        `json:"libraryCount"`
+	MissingEpisodes        []int                      `json:"missingEpisodes"`
+	LibraryMissingEpisodes []int                      `json:"libraryMissingEpisodes"`
+	MediaOnline            bool                       `json:"mediaOnline"`
+	Warning                string                     `json:"warning,omitempty"`
+	Seasons                []recognizer.SeasonSummary `json:"seasons,omitempty"`
+	Episodes               []MissingEpisodeItem       `json:"episodes"`
 }
 
 // RSSTask represents a generic/custom RSS subscription polling task.

@@ -57,6 +57,9 @@ func main() {
 	recSvc.SetAILogger(func(level, msg string) {
 		bus.Log(level, "ai", msg)
 	})
+	recSvc.SetTransferLogger(func(level, msg string) {
+		bus.Log(level, "transfer", msg)
+	})
 	xferSvc := transfer.NewService(database, recSvc, mediaSvc)
 	idxSvc := indexer.NewService(database, recSvc)
 	mikanSvc := mikan.NewService(database, recSvc, dlSvc, mediaSvc)

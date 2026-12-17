@@ -64,6 +64,7 @@ type Settings struct {
 	RefreshMediaServer     bool          `json:"refreshMediaServer"`
 	MediaRefreshMode       string        `json:"mediaRefreshMode"`
 	MediaRefreshTime       string        `json:"mediaRefreshTime"`
+	HistoryMaxRecords      *int          `json:"historyMaxRecords,omitempty"`
 }
 
 // SettingsView is the redacted API view returned by GET /api/settings/transfer (never exposes raw TMDBKey).
@@ -87,10 +88,14 @@ type SettingsView struct {
 	RefreshMediaServer     bool                `json:"refreshMediaServer"`
 	MediaRefreshMode       string              `json:"mediaRefreshMode"`
 	MediaRefreshTime       string              `json:"mediaRefreshTime"`
+	HistoryMaxRecords      int                 `json:"historyMaxRecords"`
 	PendingRefresh         PendingMediaRefresh `json:"pendingRefresh"`
 }
 
 func boolPtr(v bool) *bool { return &v }
+func intPtr(v int) *int    { return &v }
+
+const DefaultHistoryMaxRecords = 2000
 
 // DefaultSettings returns sensible defaults.
 func DefaultSettings() Settings {
@@ -109,6 +114,7 @@ func DefaultSettings() Settings {
 		RefreshMediaServer:     true,
 		MediaRefreshMode:       MediaRefreshImmediate,
 		MediaRefreshTime:       "20:00",
+		HistoryMaxRecords:      intPtr(DefaultHistoryMaxRecords),
 	}
 }
 

@@ -368,6 +368,7 @@ export interface TransferSettings {
   refreshMediaServer: boolean
   mediaRefreshMode: MediaRefreshMode
   mediaRefreshTime: string
+  historyMaxRecords?: number
   pendingRefresh?: PendingMediaRefresh
 }
 
@@ -667,6 +668,24 @@ export interface MikanHistoryItem {
   finishedAt: string
 }
 
+export interface SubscribeQuickPreset {
+  key: string
+  label: string
+  pattern: string
+}
+
+export interface SubscribeDefaultSettings {
+  defaultEnableDownload: boolean
+  globalIntervalEnable: boolean
+  intervalMinutes: number
+  autoComplete: boolean
+  defaultDownloaderId: string
+  defaultSavePath: string
+  defaultQuickIncludes: string[]
+  defaultIncludeRule: string
+  defaultExcludeRule: string
+}
+
 export interface MediaSubscription {
   id: number
   mediaType: 'movie' | 'tv'
@@ -677,6 +696,7 @@ export interface MediaSubscription {
   posterUrl: string
   overview: string
   keyword: string
+  quickIncludes: string[]
   includeRule: string
   excludeRule: string
   minSizeMb: number
@@ -684,12 +704,18 @@ export interface MediaSubscription {
   totalEpisodes: number
   lackEpisodes: number[]
   downloadedEpisodes: number[]
+  downloadedEnclosures?: string[]
   savePath: string
   category: string
   tags: string
   downloaderId?: string
   overEdition: boolean
   intervalMinutes: number
+  enabled: boolean
+  enabledOverride?: boolean
+  hidden: boolean
+  autoComplete: boolean
+  autoCompleteOverride?: boolean
   state: 'active' | 'paused' | 'completed'
   note: string
   lastCheckAt: string
@@ -699,6 +725,48 @@ export interface MediaSubscription {
   inLibrary: boolean
   libraryPlayUrl?: string
   libraryEpisodes?: number[]
+}
+
+export interface SubscribeCompletedHistoryItem {
+  id: number
+  subId: number
+  mediaType: 'movie' | 'tv'
+  name: string
+  year: string
+  tmdbId: number
+  season: number
+  posterUrl: string
+  overview: string
+  totalEpisodes: number
+  downloadedCount: number
+  quickIncludes: string[]
+  includeRule: string
+  excludeRule: string
+  finishedAt: string
+}
+
+export interface SubscribeIndexerPreviewItem {
+  title: string
+  enclosure: string
+  link?: string
+  siteName?: string
+  sizeBytes: number
+  pubDate?: string
+  season?: number
+  episodes?: number[]
+  episodeLabel?: string
+  matchedShow: boolean
+  filterMatch: boolean
+  filterReason?: string
+  downloaded: boolean
+  status: 'will_download' | 'downloaded' | 'skipped' | 'filtered'
+}
+
+export interface SubscribeIndexerPreviewResponse {
+  items: SubscribeIndexerPreviewItem[]
+  warning?: string
+  fromCache: boolean
+  cachedAt?: string
 }
 
 export interface SubscribeSearchCandidate {
@@ -718,6 +786,7 @@ export interface SubscribeMissingReport {
   subId: number
   tmdbId: number
   season: number
+  subscribedSeason?: number
   totalEpisodes: number
   airedEpisodes: number
   downloadedCount: number
@@ -726,6 +795,12 @@ export interface SubscribeMissingReport {
   libraryMissingEpisodes: number[]
   mediaOnline: boolean
   warning?: string
+  seasons?: {
+    seasonNumber: number
+    episodeCount: number
+    airDate?: string
+    name?: string
+  }[]
   episodes: {
     episodeNumber: number
     name: string

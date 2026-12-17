@@ -80,7 +80,7 @@ func (s *Service) GetCalendar(ctx context.Context) (*CalendarResponse, error) {
 	seasonGroups := make(map[string]*calendarSeasonGroup)
 
 	for _, sub := range subs {
-		if sub.State == "paused" || sub.State == "completed" || sub.TMDBID <= 0 || sub.MediaType != "tv" {
+		if sub.Hidden || sub.State == "completed" || sub.TMDBID <= 0 || sub.MediaType != "tv" {
 			continue
 		}
 		season := sub.Season

@@ -295,7 +295,7 @@ export function TransferSettingsPanel() {
             </div>
           </div>
 
-          <div className="grid gap-4 sm:grid-cols-3">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <div className="flex flex-col gap-1.5">
               <label className="text-sm font-medium">默认转移方式</label>
               <select
@@ -331,6 +331,26 @@ export function TransferSettingsPanel() {
                   setForm({ ...form, minFileSizeMb: Number.parseInt(e.target.value, 10) || 0 })
                 }
               />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="xfer-history-max" className="text-sm font-medium">
+                整理历史保留上限（条）
+              </label>
+              <Input
+                id="xfer-history-max"
+                type="number"
+                min={0}
+                max={100000}
+                value={form.historyMaxRecords ?? 2000}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    historyMaxRecords: Math.max(0, Number.parseInt(e.target.value, 10) || 0),
+                  })
+                }
+                placeholder="默认 2000，0 不限制"
+              />
+              <span className="text-[11px] text-[var(--color-muted)]">填 0 为不限制，超出自动清理最早记录</span>
             </div>
           </div>
 

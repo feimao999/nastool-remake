@@ -106,6 +106,13 @@ func (s *Service) GetSettings(ctx context.Context) (Settings, error) {
 	cfg.MediaRefreshMode = normalizeRefreshMode(cfg.MediaRefreshMode, cfg.RefreshMediaServer)
 	cfg.MediaRefreshTime = normalizeRefreshTime(cfg.MediaRefreshTime)
 	cfg.RefreshMediaServer = cfg.MediaRefreshMode == MediaRefreshImmediate
+	if cfg.HistoryMaxRecords == nil {
+		cfg.HistoryMaxRecords = intPtr(DefaultHistoryMaxRecords)
+	} else if *cfg.HistoryMaxRecords < 0 {
+		cfg.HistoryMaxRecords = intPtr(0)
+	} else if *cfg.HistoryMaxRecords > 100000 {
+		cfg.HistoryMaxRecords = intPtr(100000)
+	}
 	return cfg, err
 }
 
@@ -123,6 +130,10 @@ func (s *Service) GetSettingsView(ctx context.Context) (SettingsView, error) {
 	expireOn := true
 	if cfg.TMDBCacheExpireEnabled != nil {
 		expireOn = *cfg.TMDBCacheExpireEnabled
+	}
+	maxHist := DefaultHistoryMaxRecords
+	if cfg.HistoryMaxRecords != nil {
+		maxHist = *cfg.HistoryMaxRecords
 	}
 	return SettingsView{
 		HasTMDBKey:             hasKey,
@@ -144,6 +155,7 @@ func (s *Service) GetSettingsView(ctx context.Context) (SettingsView, error) {
 		RefreshMediaServer:     cfg.RefreshMediaServer,
 		MediaRefreshMode:       cfg.MediaRefreshMode,
 		MediaRefreshTime:       cfg.MediaRefreshTime,
+		HistoryMaxRecords:      maxHist,
 		PendingRefresh:         s.GetPendingMediaRefresh(ctx),
 	}, nil
 }
@@ -191,8 +203,21 @@ func (s *Service) SaveSettings(ctx context.Context, next Settings) (Settings, er
 	next.MediaRefreshMode = normalizeRefreshMode(next.MediaRefreshMode, next.RefreshMediaServer)
 	next.MediaRefreshTime = normalizeRefreshTime(next.MediaRefreshTime)
 	next.RefreshMediaServer = next.MediaRefreshMode == MediaRefreshImmediate
+	if next.HistoryMaxRecords == nil {
+		next.HistoryMaxRecords = existing.HistoryMaxRecords
+		if next.HistoryMaxRecords == nil {
+			next.HistoryMaxRecords = intPtr(DefaultHistoryMaxRecords)
+		}
+	} else if *next.HistoryMaxRecords < 0 {
+		next.HistoryMaxRecords = intPtr(0)
+	} else if *next.HistoryMaxRecords > 100000 {
+		next.HistoryMaxRecords = intPtr(100000)
+	}
 	if err := s.db.SetConfig(ctx, configKeyTransferSettings, next); err != nil {
 		return next, err
+	}
+	if next.HistoryMaxRecords != nil && *next.HistoryMaxRecords > 0 {
+		s.pruneHistory(ctx, *next.HistoryMaxRecords)
 	}
 	return next, nil
 }
@@ -1210,13 +1235,34 @@ func (s *Service) insertHistory(ctx context.Context, rec HistoryRecord) {
 	`, rec.SourcePath, rec.DestPath, string(rec.Mode), rec.MediaType, rec.TMDBID, rec.Title, rec.Year, rec.Category, seasonVal, rec.Episode, rec.SizeBytes, rec.Status, rec.Message, now)
 	if err != nil {
 		slog.Warn("insert transfer_history failed", "err", err)
+		return
 	}
+	if settings, sErr := s.GetSettings(dbCtx); sErr == nil && settings.HistoryMaxRecords != nil && *settings.HistoryMaxRecords > 0 {
+		s.pruneHistory(dbCtx, *settings.HistoryMaxRecords)
+	}
+}
+
+func (s *Service) pruneHistory(ctx context.Context, maxRecords int) {
+	if s.db == nil || maxRecords <= 0 {
+		return
+	}
+	_, _ = s.db.SQL().ExecContext(ctx, `
+		DELETE FROM transfer_history
+		WHERE id NOT IN (SELECT id FROM transfer_history ORDER BY id DESC LIMIT ?)`, maxRecords)
 }
 
 // ListHistory queries transfer_history with optional search keyword and limit.
 func (s *Service) ListHistory(ctx context.Context, query string, limit int) ([]HistoryRecord, int, error) {
+	return s.ListHistoryPage(ctx, query, limit, 0)
+}
+
+// ListHistoryPage queries transfer_history with optional search keyword, page limit, and offset.
+func (s *Service) ListHistoryPage(ctx context.Context, query string, limit, offset int) ([]HistoryRecord, int, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
+	}
+	if offset < 0 {
+		offset = 0
 	}
 	var total int
 	where := ""
@@ -1231,11 +1277,11 @@ func (s *Service) ListHistory(ctx context.Context, query string, limit int) ([]H
 		return nil, 0, err
 	}
 
-	argsWithLimit := append(args, limit)
+	argsWithPage := append(args, limit, offset)
 	rows, err := s.db.SQL().QueryContext(ctx, `
 		SELECT id, source_path, dest_path, mode, media_type, tmdb_id, title, year, category, season, episode, size_bytes, status, message, created_at
-		FROM transfer_history`+where+` ORDER BY id DESC LIMIT ?
-	`, argsWithLimit...)
+		FROM transfer_history`+where+` ORDER BY id DESC LIMIT ? OFFSET ?
+	`, argsWithPage...)
 	if err != nil {
 		return nil, 0, err
 	}

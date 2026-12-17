@@ -297,11 +297,11 @@ export function NotificationsPanel() {
             <table className="responsive-table">
               <thead>
                 <tr>
-                  <th>时间</th>
-                  <th>渠道</th>
-                  <th>事件</th>
-                  <th>标题</th>
-                  <th>状态</th>
+                  <th className="w-[1%] whitespace-nowrap">时间</th>
+                  <th className="w-[1%] whitespace-nowrap">渠道</th>
+                  <th className="w-[1%] whitespace-nowrap">事件</th>
+                  <th className="w-full">标题</th>
+                  <th className="w-[1%] whitespace-nowrap text-right">状态</th>
                 </tr>
               </thead>
               <tbody>
@@ -312,24 +312,39 @@ export function NotificationsPanel() {
                     </td>
                   </tr>
                 ) : (
-                  logs.map((l) => (
-                    <tr key={l.id}>
-                      <td data-label="时间">{formatRelativeTime(l.createdAt)}</td>
-                      <td data-label="渠道">
-                        {l.channelName} ({l.channelType})
-                      </td>
-                      <td data-label="事件">{EVENT_LABELS.find((x) => x.id === l.eventType)?.label || l.eventType}</td>
-                      <td data-label="标题" title={l.message}>
-                        {l.title}
-                        {l.error ? <span className="block text-xs text-rose-500">{l.error}</span> : null}
-                      </td>
-                      <td data-label="状态">
-                        <Badge variant={l.status === 'sent' ? 'success' : 'danger'}>
-                          {l.status === 'sent' ? '成功' : '失败'}
-                        </Badge>
-                      </td>
-                    </tr>
-                  ))
+                  logs.map((l) => {
+                    const eventLabel =
+                      l.eventType === 'test'
+                        ? '测试通知'
+                        : EVENT_LABELS.find((x) => x.id === l.eventType)?.label || l.eventType
+                    const tooltipText = l.message ? `${l.title}\n${l.message}` : l.title
+                    return (
+                      <tr key={l.id}>
+                        <td data-label="时间" className="whitespace-nowrap text-xs text-[var(--color-muted)]">
+                          {formatRelativeTime(l.createdAt)}
+                        </td>
+                        <td data-label="渠道" className="whitespace-nowrap text-xs">
+                          {l.channelName} <span className="text-[var(--color-muted)]">({l.channelType})</span>
+                        </td>
+                        <td data-label="事件" className="whitespace-nowrap">
+                          <Badge variant="outline">{eventLabel}</Badge>
+                        </td>
+                        <td data-label="标题" className="max-w-0" title={tooltipText}>
+                          <div className="truncate font-medium">{l.title}</div>
+                          {l.error ? (
+                            <div className="truncate text-xs text-rose-500" title={l.error}>
+                              {l.error}
+                            </div>
+                          ) : null}
+                        </td>
+                        <td data-label="状态" className="whitespace-nowrap text-right">
+                          <Badge variant={l.status === 'sent' ? 'success' : 'danger'}>
+                            {l.status === 'sent' ? '成功' : '失败'}
+                          </Badge>
+                        </td>
+                      </tr>
+                    )
+                  })
                 )}
               </tbody>
             </table>

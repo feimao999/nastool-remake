@@ -1,20 +1,27 @@
-import { FormEvent, useId, useRef, useState } from 'react'
+import { FormEvent, useId, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import {
+  Archive,
   BookmarkPlus,
   Calendar,
   CheckCircle2,
+  CheckSquare,
+  Download,
+  ExternalLink,
   Eye,
   Film,
   History,
+  Lightbulb,
   ListChecks,
   Pause,
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   Rss,
   Search,
+  SlidersHorizontal,
   Trash2,
   Tv,
   X,
@@ -25,7 +32,12 @@ import {
   RSSHistoryItem,
   RSSPreviewItem,
   RSSTask,
+  SubscribeCompletedHistoryItem,
+  SubscribeDefaultSettings,
+  SubscribeIndexerPreviewItem,
+  SubscribeIndexerPreviewResponse,
   SubscribeMissingReport,
+  SubscribeQuickPreset,
   SubscribeSearchCandidate,
   apiRequest,
 } from '@/lib/api'
@@ -37,20 +49,81 @@ import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
 
-type SubTab = 'media' | 'rss' | 'history'
+type SubTab = 'media' | 'completed' | 'rss' | 'history'
+type DetailTab = 'base' | 'preview' | 'missing'
+type PreviewStatusFilter = 'all' | 'will_download' | 'downloaded' | 'skipped' | 'filtered'
+
+function matchQuickAndCustomLive(
+  title: string,
+  sizeBytes: number,
+  quickKeys: string[],
+  presets: SubscribeQuickPreset[],
+  includeRule: string,
+  excludeRule: string,
+  minSizeMb: number,
+  maxSizeMb: number,
+): { ok: boolean; reason: string } {
+  for (const key of quickKeys) {
+    const preset = presets.find((p) => p.key === key)
+    if (!preset) continue
+    try {
+      if (!new RegExp(preset.pattern, 'i').test(title)) {
+        return { ok: false, reason: `未命中快捷过滤：${preset.label}` }
+      }
+    } catch {
+      // ignore invalid preset regex
+    }
+  }
+  const inc = includeRule.trim()
+  if (inc) {
+    try {
+      if (!new RegExp(inc, 'i').test(title)) {
+        return { ok: false, reason: '未命中自定义包含词' }
+      }
+    } catch {
+      if (!title.toLowerCase().includes(inc.toLowerCase())) {
+        return { ok: false, reason: '未命中自定义包含词' }
+      }
+    }
+  }
+  const exc = excludeRule.trim()
+  if (exc) {
+    try {
+      if (new RegExp(exc, 'i').test(title)) {
+        return { ok: false, reason: '命中自定义排除词' }
+      }
+    } catch {
+      if (title.toLowerCase().includes(exc.toLowerCase())) {
+        return { ok: false, reason: '命中自定义排除词' }
+      }
+    }
+  }
+  if (sizeBytes > 0) {
+    const mb = sizeBytes / (1024 * 1024)
+    if (minSizeMb > 0 && mb < minSizeMb) {
+      return { ok: false, reason: `体积小于 ${minSizeMb} MB` }
+    }
+    if (maxSizeMb > 0 && mb > maxSizeMb) {
+      return { ok: false, reason: `体积大于 ${maxSizeMb} MB` }
+    }
+  }
+  return { ok: true, reason: '' }
+}
 
 export function SubscribePage() {
   const qc = useQueryClient()
   const [tab, setTab] = useState<SubTab>('media')
   const [mediaFilter, setMediaFilter] = useState<'all' | 'movie' | 'tv'>('all')
+  const [showHidden, setShowHidden] = useState(false)
+  const [batchMode, setBatchMode] = useState(false)
+  const [selectedIds, setSelectedIds] = useState<number[]>([])
   const [notice, setNotice] = useState('')
   const [errorMsg, setErrorMsg] = useState('')
 
-  // Add/Edit media subscription dialog
-  const subDlgRef = useRef<HTMLDialogElement>(null)
-  const subTitleId = useId()
-  const [subForm, setSubForm] = useState({
-    id: 0,
+  // Add Media Subscription Dialog
+  const addDlgRef = useRef<HTMLDialogElement>(null)
+  const addTitleId = useId()
+  const [addForm, setAddForm] = useState({
     mediaType: 'tv' as 'movie' | 'tv',
     name: '',
     year: '',
@@ -58,6 +131,7 @@ export function SubscribePage() {
     season: 1,
     totalEpisodes: 0,
     keyword: '',
+    quickIncludes: [] as string[],
     includeRule: '',
     excludeRule: '',
     minSizeMb: 0,
@@ -65,15 +139,40 @@ export function SubscribePage() {
     savePath: '',
     downloaderId: '',
     overEdition: false,
+    enabled: true,
+    autoComplete: true,
     intervalMinutes: 120,
     note: '',
   })
   const [searchResults, setSearchResults] = useState<SubscribeSearchCandidate[] | null>(null)
+  const [addFeedback, setAddFeedback] = useState<{ ok: boolean; msg: string } | null>(null)
 
-  // Missing episodes detail dialog
-  const missDlgRef = useRef<HTMLDialogElement>(null)
-  const missTitleId = useId()
-  const [activeMediaSub, setActiveMediaSub] = useState<MediaSubscription | null>(null)
+  // Global Defaults Dialog
+  const defaultsDlgRef = useRef<HTMLDialogElement>(null)
+  const defaultsTitleId = useId()
+  const [defaultsForm, setDefaultsForm] = useState<SubscribeDefaultSettings>({
+    defaultEnableDownload: true,
+    globalIntervalEnable: false,
+    intervalMinutes: 120,
+    autoComplete: true,
+    defaultDownloaderId: '',
+    defaultSavePath: '',
+    defaultQuickIncludes: [],
+    defaultIncludeRule: '',
+    defaultExcludeRule: '',
+  })
+  const [defaultsFeedback, setDefaultsFeedback] = useState<{ ok: boolean; msg: string } | null>(null)
+
+  // 3-Tab Detail / Filter / Episodes Dialog
+  const detailDlgRef = useRef<HTMLDialogElement>(null)
+  const detailTitleId = useId()
+  const [activeSub, setActiveSub] = useState<MediaSubscription | null>(null)
+  const [editSub, setEditSub] = useState<MediaSubscription | null>(null)
+  const [detailTab, setDetailTab] = useState<DetailTab>('base')
+  const [previewFilter, setPreviewFilter] = useState<PreviewStatusFilter>('all')
+  const [previewForceTick, setPreviewForceTick] = useState(0)
+  const [inspectSeason, setInspectSeason] = useState<number>(1)
+  const [dialogFeedback, setDialogFeedback] = useState<{ ok: boolean; msg: string } | null>(null)
 
   // Add/Edit Custom RSS Task dialog
   const rssDlgRef = useRef<HTMLDialogElement>(null)
@@ -100,29 +199,58 @@ export function SubscribePage() {
     queryKey: ['subscribe-items'],
     queryFn: () => apiRequest<{ items: MediaSubscription[] }>('/api/subscribe/items'),
   })
+  const presetsQuery = useQuery({
+    queryKey: ['subscribe-presets'],
+    queryFn: () => apiRequest<{ items: SubscribeQuickPreset[] }>('/api/subscribe/presets'),
+    staleTime: 60 * 60 * 1000,
+  })
+  const defaultsQuery = useQuery({
+    queryKey: ['subscribe-defaults'],
+    queryFn: () => apiRequest<SubscribeDefaultSettings>('/api/subscribe/defaults'),
+  })
   const dlSettingsQuery = useQuery({
     queryKey: ['settings-downloaders'],
     queryFn: () => apiRequest<MultiDownloadersResponse>('/api/settings/downloaders'),
   })
-  const dlClients = dlSettingsQuery.data?.clients || []
-
+  const completedHistoryQuery = useQuery({
+    queryKey: ['subscribe-completed-history'],
+    queryFn: () => apiRequest<{ items: SubscribeCompletedHistoryItem[] }>('/api/subscribe/history'),
+    enabled: tab === 'completed',
+  })
   const tasksQuery = useQuery({
     queryKey: ['rss-tasks'],
     queryFn: () => apiRequest<{ items: RSSTask[] }>('/api/rss/tasks'),
     enabled: tab === 'rss',
   })
-
   const historyQuery = useQuery({
     queryKey: ['rss-history'],
     queryFn: () => apiRequest<{ items: RSSHistoryItem[] }>('/api/rss/history'),
     enabled: tab === 'history',
   })
 
-  const missingQuery = useQuery({
-    queryKey: ['subscribe-missing', activeMediaSub?.id],
-    queryFn: () => apiRequest<SubscribeMissingReport>(`/api/subscribe/items/${activeMediaSub?.id}/missing`),
-    enabled: Boolean(activeMediaSub?.id) && activeMediaSub?.mediaType === 'tv',
+  const previewQuery = useQuery({
+    queryKey: ['subscribe-preview', activeSub?.id, previewForceTick],
+    queryFn: () =>
+      apiRequest<SubscribeIndexerPreviewResponse>(`/api/subscribe/items/${activeSub?.id}/preview`, {
+        method: 'POST',
+        body: JSON.stringify({ force: previewForceTick > 0 }),
+      }),
+    enabled: Boolean(activeSub?.id) && detailTab === 'preview',
+    staleTime: 10 * 60 * 1000,
   })
+
+  const missingQuery = useQuery({
+    queryKey: ['subscribe-missing', activeSub?.id, inspectSeason],
+    queryFn: () =>
+      apiRequest<SubscribeMissingReport>(
+        `/api/subscribe/items/${activeSub?.id}/missing?season=${inspectSeason}`,
+      ),
+    enabled: Boolean(activeSub?.id) && activeSub?.mediaType === 'tv' && detailTab === 'missing',
+  })
+
+  const presets = presetsQuery.data?.items ?? []
+  const defaults = defaultsQuery.data
+  const dlClients = dlSettingsQuery.data?.clients || []
 
   function flash(msg: string) {
     setErrorMsg('')
@@ -134,32 +262,94 @@ export function SubscribePage() {
     setErrorMsg(err instanceof Error ? err.message : '操作失败')
   }
 
+  function syncUpdatedSub(updated: MediaSubscription, keepFilterInputs = false) {
+    setActiveSub(updated)
+    setEditSub((prev) =>
+      keepFilterInputs && prev
+        ? {
+            ...updated,
+            quickIncludes: prev.quickIncludes,
+            includeRule: prev.includeRule,
+            excludeRule: prev.excludeRule,
+            minSizeMb: prev.minSizeMb,
+            maxSizeMb: prev.maxSizeMb,
+          }
+        : { ...updated },
+    )
+    void qc.invalidateQueries({ queryKey: ['subscribe-items'] })
+    void qc.invalidateQueries({ queryKey: ['subscribe-calendar'] })
+    void qc.invalidateQueries({ queryKey: ['subscribe-missing'] })
+  }
+
   const searchTMDBMutation = useMutation({
     mutationFn: () =>
       apiRequest<{ items: SubscribeSearchCandidate[] }>(
-        `/api/subscribe/search?q=${encodeURIComponent(subForm.name)}&type=${subForm.mediaType}`,
+        `/api/subscribe/search?q=${encodeURIComponent(addForm.name)}&type=${addForm.mediaType}`,
       ),
     onSuccess: (res) => setSearchResults(res.items),
-    onError: flashErr,
+    onError: (err: Error) => setAddFeedback({ ok: false, msg: err.message }),
   })
 
-  const saveSubMutation = useMutation({
-    mutationFn: () => {
-      if (subForm.id > 0) {
-        return apiRequest<MediaSubscription>(`/api/subscribe/items/${subForm.id}`, {
-          method: 'PUT',
-          body: JSON.stringify(subForm),
-        })
-      }
-      return apiRequest<MediaSubscription>('/api/subscribe/items', {
+  const createSubMutation = useMutation({
+    mutationFn: () =>
+      apiRequest<MediaSubscription>('/api/subscribe/items', {
         method: 'POST',
-        body: JSON.stringify(subForm),
-      })
-    },
+        body: JSON.stringify({
+          ...addForm,
+          enabledOverride: addForm.enabled,
+          autoCompleteOverride: addForm.autoComplete,
+        }),
+      }),
     onSuccess: (saved) => {
       void qc.invalidateQueries({ queryKey: ['subscribe-items'] })
-      subDlgRef.current?.close()
-      flash(subForm.id > 0 ? `已更新订阅《${saved.name}》` : `已添加订阅《${saved.name}》`)
+      void qc.invalidateQueries({ queryKey: ['subscribe-calendar'] })
+      void qc.invalidateQueries({ queryKey: ['subscribe-completed-history'] })
+      addDlgRef.current?.close()
+      flash(`已添加订阅《${saved.name}》`)
+    },
+    onError: (err: Error) => setAddFeedback({ ok: false, msg: err.message }),
+  })
+
+  const saveEditSubMutation = useMutation({
+    mutationFn: async (opts: { closeOnDone: boolean }) => {
+      if (!editSub) throw new Error('无待保存数据')
+      const saved = await apiRequest<MediaSubscription>(`/api/subscribe/items/${editSub.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          ...editSub,
+          enabledOverride: editSub.enabled,
+          autoCompleteOverride: editSub.autoComplete,
+        }),
+      })
+      return { saved, closeOnDone: opts.closeOnDone }
+    },
+    onSuccess: ({ saved, closeOnDone }) => {
+      syncUpdatedSub(saved)
+      if (closeOnDone) {
+        detailDlgRef.current?.close()
+        flash(`已保存《${saved.name}》配置`)
+      } else {
+        setDialogFeedback({ ok: true, msg: '过滤规则已保存' })
+      }
+    },
+    onError: (err: Error) => setDialogFeedback({ ok: false, msg: err.message }),
+  })
+
+  const toggleSubModeMutation = useMutation({
+    mutationFn: (item: MediaSubscription) =>
+      apiRequest<MediaSubscription>(`/api/subscribe/items/${item.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          ...item,
+          enabled: !item.enabled,
+          enabledOverride: !item.enabled,
+          state: !item.enabled ? 'active' : 'paused',
+        }),
+      }),
+    onSuccess: (saved) => {
+      void qc.invalidateQueries({ queryKey: ['subscribe-items'] })
+      void qc.invalidateQueries({ queryKey: ['subscribe-calendar'] })
+      flash(`《${saved.name}》已切换为「${saved.enabled ? '订阅和下载' : '仅订阅'}」`)
     },
     onError: flashErr,
   })
@@ -169,21 +359,14 @@ export function SubscribePage() {
       apiRequest<MediaSubscription>(`/api/subscribe/items/${id}/check`, { method: 'POST' }),
     onSuccess: (res) => {
       void qc.invalidateQueries({ queryKey: ['subscribe-items'] })
-      flash(`已刷新《${res.name}》媒体库与缺集状态`)
+      void qc.invalidateQueries({ queryKey: ['subscribe-completed-history'] })
+      void qc.invalidateQueries({ queryKey: ['subscribe-calendar'] })
+      flash(
+        res.state === 'completed'
+          ? `《${res.name}》已集齐并完成检查`
+          : `已刷新《${res.name}》媒体库与缺集状态`,
+      )
     },
-    onError: flashErr,
-  })
-
-  const toggleSubStateMutation = useMutation({
-    mutationFn: (item: MediaSubscription) =>
-      apiRequest<MediaSubscription>(`/api/subscribe/items/${item.id}`, {
-        method: 'PUT',
-        body: JSON.stringify({
-          ...item,
-          state: item.state === 'paused' ? 'active' : 'paused',
-        }),
-      }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ['subscribe-items'] }),
     onError: flashErr,
   })
 
@@ -191,11 +374,131 @@ export function SubscribePage() {
     mutationFn: (id: number) => apiRequest(`/api/subscribe/items/${id}`, { method: 'DELETE' }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['subscribe-items'] })
+      void qc.invalidateQueries({ queryKey: ['subscribe-calendar'] })
       flash('已删除订阅条目')
     },
     onError: flashErr,
   })
 
+  const batchMutation = useMutation({
+    mutationFn: (action: string) =>
+      apiRequest<{ ok: boolean; affected: number }>('/api/subscribe/items/batch', {
+        method: 'POST',
+        body: JSON.stringify({ ids: selectedIds, action }),
+      }),
+    onSuccess: (res, action) => {
+      void qc.invalidateQueries({ queryKey: ['subscribe-items'] })
+      void qc.invalidateQueries({ queryKey: ['subscribe-calendar'] })
+      void qc.invalidateQueries({ queryKey: ['subscribe-completed-history'] })
+      setSelectedIds([])
+      if (action === 'delete') setBatchMode(false)
+      flash(`批量操作已完成（共处理 ${res.affected} 项）`)
+    },
+    onError: flashErr,
+  })
+
+  const saveDefaultsMutation = useMutation({
+    mutationFn: () =>
+      apiRequest<SubscribeDefaultSettings>('/api/subscribe/defaults', {
+        method: 'PUT',
+        body: JSON.stringify(defaultsForm),
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['subscribe-defaults'] })
+      defaultsDlgRef.current?.close()
+      flash('影视订阅全局设置已保存')
+    },
+    onError: (err: Error) => setDefaultsFeedback({ ok: false, msg: err.message }),
+  })
+
+  const downloadPreviewItemMutation = useMutation({
+    mutationFn: (item: SubscribeIndexerPreviewItem) => {
+      if (!activeSub) throw new Error('无活动订阅')
+      return apiRequest<{ ok: boolean; subscription: MediaSubscription }>(
+        `/api/subscribe/items/${activeSub.id}/download`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            enclosure: item.enclosure,
+            title: item.title,
+            siteName: item.siteName || '',
+            sizeBytes: item.sizeBytes,
+          }),
+        },
+      )
+    },
+    onSuccess: (res, item) => {
+      if (res.subscription) {
+        syncUpdatedSub(res.subscription, true)
+      }
+      void qc.invalidateQueries({ queryKey: ['rss-history'] })
+      setDialogFeedback({ ok: true, msg: `已推送下载：${item.title}` })
+    },
+    onError: (err: Error) => setDialogFeedback({ ok: false, msg: err.message }),
+  })
+
+  const markEpisodeMutation = useMutation({
+    mutationFn: (payload: { action: string; episode?: number }) => {
+      if (!activeSub) throw new Error('无活动订阅')
+      return apiRequest<{ ok: boolean; subscription: MediaSubscription }>(
+        `/api/subscribe/items/${activeSub.id}/mark`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ action: payload.action, episode: payload.episode ?? 0 }),
+        },
+      )
+    },
+    onSuccess: (res) => {
+      if (res.subscription) {
+        syncUpdatedSub(res.subscription, true)
+      }
+      setDialogFeedback({ ok: true, msg: '分集下载状态已更新' })
+    },
+    onError: (err: Error) => setDialogFeedback({ ok: false, msg: err.message }),
+  })
+
+  const setSubSeasonMutation = useMutation({
+    mutationFn: (seasonNum: number) => {
+      if (!activeSub) throw new Error('无活动订阅')
+      return apiRequest<MediaSubscription>(`/api/subscribe/items/${activeSub.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          ...activeSub,
+          season: seasonNum,
+          enabledOverride: activeSub.enabled,
+          autoCompleteOverride: activeSub.autoComplete,
+        }),
+      })
+    },
+    onSuccess: (saved) => {
+      syncUpdatedSub(saved)
+      setDialogFeedback({ ok: true, msg: `已将当前订阅季切换为第 ${saved.season} 季` })
+    },
+    onError: (err: Error) => setDialogFeedback({ ok: false, msg: err.message }),
+  })
+
+  const resubscribeHistoryMutation = useMutation({
+    mutationFn: (id: number) =>
+      apiRequest<MediaSubscription>(`/api/subscribe/history/${id}/resubscribe`, { method: 'POST' }),
+    onSuccess: (saved) => {
+      void qc.invalidateQueries({ queryKey: ['subscribe-items'] })
+      void qc.invalidateQueries({ queryKey: ['subscribe-completed-history'] })
+      void qc.invalidateQueries({ queryKey: ['subscribe-calendar'] })
+      flash(`已重新订阅《${saved.name}》`)
+    },
+    onError: flashErr,
+  })
+
+  const deleteCompletedHistoryMutation = useMutation({
+    mutationFn: (id: number) => apiRequest(`/api/subscribe/history/${id}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['subscribe-completed-history'] })
+      flash('已删除完结历史记录')
+    },
+    onError: flashErr,
+  })
+
+  // Custom RSS Task mutations
   const saveTaskMutation = useMutation({
     mutationFn: () => {
       if (rssForm.id && rssForm.id > 0) {
@@ -258,8 +561,8 @@ export function SubscribePage() {
   })
 
   function openAddMedia() {
-    setSubForm({
-      id: 0,
+    setAddFeedback(null)
+    setAddForm({
       mediaType: 'tv',
       name: '',
       year: '',
@@ -267,42 +570,46 @@ export function SubscribePage() {
       season: 1,
       totalEpisodes: 0,
       keyword: '',
-      includeRule: '',
-      excludeRule: '',
+      quickIncludes: defaults?.defaultQuickIncludes ? [...defaults.defaultQuickIncludes] : [],
+      includeRule: defaults?.defaultIncludeRule || '',
+      excludeRule: defaults?.defaultExcludeRule || '',
       minSizeMb: 0,
       maxSizeMb: 0,
-      savePath: '',
-      downloaderId: '',
+      savePath: defaults?.defaultSavePath || '',
+      downloaderId: defaults?.defaultDownloaderId || '',
       overEdition: false,
-      intervalMinutes: 120,
+      enabled: defaults?.defaultEnableDownload ?? true,
+      autoComplete: defaults?.autoComplete ?? true,
+      intervalMinutes: defaults?.intervalMinutes || 120,
       note: '',
     })
     setSearchResults(null)
-    subDlgRef.current?.showModal()
+    addDlgRef.current?.showModal()
   }
 
-  function openEditMedia(item: MediaSubscription) {
-    setSubForm({
-      id: item.id,
-      mediaType: item.mediaType,
-      name: item.name,
-      year: item.year,
-      tmdbId: item.tmdbId,
-      season: item.season || 1,
-      totalEpisodes: item.totalEpisodes,
-      keyword: item.keyword,
-      includeRule: item.includeRule,
-      excludeRule: item.excludeRule,
-      minSizeMb: item.minSizeMb,
-      maxSizeMb: item.maxSizeMb,
-      savePath: item.savePath,
-      downloaderId: item.downloaderId || '',
-      overEdition: item.overEdition,
-      intervalMinutes: item.intervalMinutes || 120,
-      note: item.note,
+  function openDefaults() {
+    setDefaultsFeedback(null)
+    if (defaults) {
+      setDefaultsForm({
+        ...defaults,
+        defaultQuickIncludes: defaults.defaultQuickIncludes ? [...defaults.defaultQuickIncludes] : [],
+      })
+    }
+    defaultsDlgRef.current?.showModal()
+  }
+
+  function openDetail(item: MediaSubscription, initialTab: DetailTab = 'base') {
+    setActiveSub(item)
+    setEditSub({
+      ...item,
+      quickIncludes: item.quickIncludes ? [...item.quickIncludes] : [],
     })
-    setSearchResults(null)
-    subDlgRef.current?.showModal()
+    setDetailTab(initialTab)
+    setPreviewFilter('all')
+    setPreviewForceTick(0)
+    setInspectSeason(item.season || 1)
+    setDialogFeedback(null)
+    detailDlgRef.current?.showModal()
   }
 
   function openAddTask(task?: RSSTask) {
@@ -331,10 +638,87 @@ export function SubscribePage() {
   }
 
   const allSubs = subsQuery.data?.items ?? []
+  const hiddenCount = allSubs.filter((s) => s.hidden).length
+  const visibleSubs = allSubs.filter((s) => (showHidden ? true : !s.hidden))
   const filteredSubs =
-    mediaFilter === 'all' ? allSubs : allSubs.filter((s) => s.mediaType === mediaFilter)
+    mediaFilter === 'all' ? visibleSubs : visibleSubs.filter((s) => s.mediaType === mediaFilter)
+
+  const completedHistory = completedHistoryQuery.data?.items ?? []
   const tasks = tasksQuery.data?.items ?? []
   const history = historyQuery.data?.items ?? []
+
+  // Live re-evaluated indexer preview items using unsaved editSub filters & latest activeSub downloaded state
+  const livePreviewItems = useMemo(() => {
+    const raw = previewQuery.data?.items ?? []
+    if (!activeSub || !editSub) return raw
+    const dlEncSet = new Set(activeSub.downloadedEnclosures ?? [])
+    const dlEpSet = new Set(activeSub.downloadedEpisodes ?? [])
+    const lackSet = new Set(activeSub.lackEpisodes ?? [])
+
+    return raw.map((it): SubscribeIndexerPreviewItem => {
+      const rule = matchQuickAndCustomLive(
+        it.title,
+        it.sizeBytes,
+        editSub.quickIncludes ?? [],
+        presets,
+        editSub.includeRule ?? '',
+        editSub.excludeRule ?? '',
+        editSub.minSizeMb ?? 0,
+        editSub.maxSizeMb ?? 0,
+      )
+      const isDl =
+        it.downloaded ||
+        dlEncSet.has(it.enclosure) ||
+        (activeSub.mediaType === 'tv' && it.episodes?.length === 1 && dlEpSet.has(it.episodes[0]))
+
+      let status: SubscribeIndexerPreviewItem['status'] = 'will_download'
+      let filterReason = rule.reason
+      if (isDl) {
+        status = 'downloaded'
+      } else if (!rule.ok) {
+        status = 'filtered'
+      } else if (!it.matchedShow) {
+        status = 'skipped'
+        if (!filterReason) filterReason = '片名或季号不匹配当前订阅'
+      } else if (
+        activeSub.mediaType === 'tv' &&
+        (it.episodes?.length ?? 0) > 0 &&
+        !activeSub.overEdition
+      ) {
+        const needsAny = (it.episodes ?? []).some(
+          (ep) => lackSet.has(ep) || (activeSub.lackEpisodes?.length ?? 0) === 0,
+        )
+        if (!needsAny) {
+          status = 'skipped'
+          filterReason = '该集已在库或已推送'
+        }
+      }
+      return {
+        ...it,
+        downloaded: isDl,
+        filterMatch: rule.ok,
+        filterReason,
+        status,
+      }
+    })
+  }, [previewQuery.data?.items, activeSub, editSub, presets])
+
+  const previewCounts = useMemo(() => {
+    const counts = { will_download: 0, downloaded: 0, skipped: 0, filtered: 0 }
+    for (const it of livePreviewItems) {
+      counts[it.status]++
+    }
+    return counts
+  }, [livePreviewItems])
+
+  const shownPreviewItems = useMemo(() => {
+    if (previewFilter === 'all') return livePreviewItems
+    return livePreviewItems.filter((it) => it.status === previewFilter)
+  }, [livePreviewItems, previewFilter])
+
+  const toggleSelect = (id: number) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+  }
 
   return (
     <div className="space-y-6">
@@ -342,7 +726,7 @@ export function SubscribePage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">影视订阅与通用 RSS</h1>
           <p className="text-sm text-[var(--color-muted)]">
-            按需求手动添加电影 / 电视剧订阅，结合通用 RSS 定时匹配与 Emby/Jellyfin 库缺集过滤（默认 120 分钟巡检）
+            支持仅订阅 / 订阅和下载双模式、内建索引器预览与手动下载、TMDB 分集状态与自动完结归档
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -353,6 +737,34 @@ export function SubscribePage() {
             <Calendar className="h-4 w-4" />
             订阅日历
           </Link>
+          <Button variant="outline" size="sm" onClick={openDefaults}>
+            <SlidersHorizontal className="h-4 w-4" />
+            全局设置
+          </Button>
+          <Button
+            variant={batchMode ? 'default' : 'outline'}
+            size="sm"
+            onClick={() => {
+              setBatchMode((v) => !v)
+              setSelectedIds([])
+            }}
+          >
+            <CheckSquare className="h-4 w-4" />
+            批量选择
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setShowHidden((v) => !v)}
+            title={showHidden ? '隐藏已折叠的订阅' : `显示已隐藏的订阅 (${hiddenCount})`}
+            aria-label={showHidden ? '隐藏已折叠的订阅' : '显示已隐藏的订阅'}
+            className={cn(
+              showHidden &&
+                'border-amber-400/70 bg-amber-400/20 text-[light-dark(#b45309,#fde047)] hover:bg-amber-400/30',
+            )}
+          >
+            <Lightbulb className="h-4 w-4" />
+          </Button>
           <Button variant="outline" size="sm" onClick={() => openAddTask()}>
             <Rss className="h-4 w-4" />
             添加 RSS 任务
@@ -365,13 +777,83 @@ export function SubscribePage() {
       </div>
 
       {notice ? (
-        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-sm text-emerald-500">
+        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-sm text-[light-dark(#047857,#6ee7b7)]">
           {notice}
         </div>
       ) : null}
       {errorMsg ? (
-        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-sm text-rose-500">
+        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-sm text-[light-dark(#be123c,#fda4af)]">
           {errorMsg}
+        </div>
+      ) : null}
+
+      {batchMode && tab === 'media' ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--color-accent)]/40 bg-[var(--color-accent)]/10 px-4 py-2.5 text-xs">
+          <div className="flex items-center gap-2">
+            <span className="font-semibold">已选 {selectedIds.length} 项</span>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() =>
+                setSelectedIds(
+                  selectedIds.length === filteredSubs.length ? [] : filteredSubs.map((s) => s.id),
+                )
+              }
+            >
+              {selectedIds.length === filteredSubs.length ? '取消全选' : '全选当前'}
+            </Button>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={selectedIds.length === 0 || batchMutation.isPending}
+              onClick={() => batchMutation.mutate('enable')}
+            >
+              开下载
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={selectedIds.length === 0 || batchMutation.isPending}
+              onClick={() => batchMutation.mutate('disable')}
+            >
+              仅订阅
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={selectedIds.length === 0 || batchMutation.isPending}
+              onClick={() => batchMutation.mutate('hide')}
+            >
+              隐藏
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={selectedIds.length === 0 || batchMutation.isPending}
+              onClick={() => batchMutation.mutate('unhide')}
+            >
+              取消隐藏
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={selectedIds.length === 0 || batchMutation.isPending}
+              onClick={() => batchMutation.mutate('check')}
+            >
+              批量检查
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={selectedIds.length === 0 || batchMutation.isPending}
+              onClick={() => batchMutation.mutate('delete')}
+              className="text-rose-500 hover:border-rose-500"
+            >
+              批量删除
+            </Button>
+          </div>
         </div>
       ) : null}
 
@@ -384,7 +866,17 @@ export function SubscribePage() {
           className="inline-flex items-center gap-1.5"
         >
           <BookmarkPlus className="h-4 w-4" />
-          电影 / 剧集订阅 ({allSubs.length})
+          电影 / 剧集订阅 ({visibleSubs.length})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'completed'}
+          onClick={() => setTab('completed')}
+          className="inline-flex items-center gap-1.5"
+        >
+          <Archive className="h-4 w-4" />
+          完结历史
         </button>
         <button
           type="button"
@@ -438,59 +930,83 @@ export function SubscribePage() {
         ) : (
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             {filteredSubs.map((item) => {
-              const stateBadge =
-                item.state === 'completed' ? (
-                  <Badge variant="success">已完成</Badge>
-                ) : item.state === 'paused' ? (
-                  <Badge variant="warning">已暂停</Badge>
-                ) : (
-                  <Badge>订阅中</Badge>
-                )
+              const checked = selectedIds.includes(item.id)
               return (
                 <article
                   key={item.id}
-                  className="media-card flex gap-4 rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4"
+                  className={cn(
+                    'media-card flex gap-4 rounded-2xl border bg-[var(--color-surface)] p-4 transition-colors',
+                    checked
+                      ? 'border-[var(--color-accent)] bg-[var(--color-accent)]/5'
+                      : 'border-[var(--color-border)]',
+                  )}
                 >
-                  <div className="w-24 shrink-0">
-                    {item.posterUrl ? (
-                      <img
-                        src={item.posterUrl}
-                        alt={item.name}
-                        className="aspect-[2/3] w-full rounded-xl bg-[var(--color-elevated)] object-cover"
-                        loading="lazy"
+                  <div className="relative w-24 shrink-0">
+                    {batchMode ? (
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleSelect(item.id)}
+                        aria-label={`选择 ${item.name}`}
+                        className="absolute top-1.5 left-1.5 z-10 h-4 w-4 cursor-pointer accent-[var(--color-accent)]"
                       />
-                    ) : (
-                      <div className="flex aspect-[2/3] w-full items-center justify-center rounded-xl bg-[var(--color-elevated)] text-xs text-[var(--color-muted)]">
-                        {item.mediaType === 'movie' ? (
-                          <Film className="h-6 w-6" />
-                        ) : (
-                          <Tv className="h-6 w-6" />
-                        )}
-                      </div>
-                    )}
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={() => (batchMode ? toggleSelect(item.id) : openDetail(item, 'base'))}
+                      className="block w-full cursor-pointer text-left"
+                    >
+                      {item.posterUrl ? (
+                        <img
+                          src={item.posterUrl}
+                          alt={item.name}
+                          className="aspect-[2/3] w-full rounded-xl bg-[var(--color-elevated)] object-cover"
+                          loading="lazy"
+                        />
+                      ) : (
+                        <div className="flex aspect-[2/3] w-full items-center justify-center rounded-xl bg-[var(--color-elevated)] text-xs text-[var(--color-muted)]">
+                          {item.mediaType === 'movie' ? (
+                            <Film className="h-6 w-6" />
+                          ) : (
+                            <Tv className="h-6 w-6" />
+                          )}
+                        </div>
+                      )}
+                    </button>
                   </div>
 
                   <div className="flex min-w-0 flex-1 flex-col justify-between gap-2">
                     <div>
-                      <h3 className="truncate text-base font-semibold">
+                      <button
+                        type="button"
+                        onClick={() => openDetail(item, 'base')}
+                        className="block max-w-full cursor-pointer truncate text-left text-base font-semibold hover:text-[var(--color-accent)]"
+                      >
                         {item.name} {item.year ? `(${item.year})` : ''}
-                      </h3>
-                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
+                      </button>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
                         <Badge variant="outline">
                           {item.mediaType === 'movie'
                             ? '电影'
-                            : `剧集 S${String(item.season || 1).padStart(2, '0')}`}
+                            : `S${String(item.season || 1).padStart(2, '0')}`}
                         </Badge>
-                        {stateBadge}
+                        {item.state === 'completed' ? (
+                          <Badge variant="success">已完成</Badge>
+                        ) : item.enabled ? (
+                          <Badge variant="success">订阅和下载</Badge>
+                        ) : (
+                          <Badge variant="danger">仅订阅</Badge>
+                        )}
+                        {item.hidden ? <Badge variant="warning">已隐藏</Badge> : null}
                         {item.tmdbId > 0 ? <Badge variant="outline">TMDB {item.tmdbId}</Badge> : null}
                         {item.overEdition ? <Badge variant="warning">洗版</Badge> : null}
-                        <Badge variant="outline">每 {item.intervalMinutes || 120} 分钟</Badge>
                       </div>
 
                       <div className="mt-2.5 space-y-1 text-xs text-[var(--color-muted)]">
                         {item.mediaType === 'tv' ? (
                           <p>
-                            总集数：{item.totalEpisodes || '未知'} · 待补缺集：
+                            已推 {item.downloadedEpisodes?.length ?? 0} / {item.totalEpisodes || '?'} 集 ·
+                            待补缺集：
                             <span
                               className={cn(
                                 'ml-1 font-semibold',
@@ -503,11 +1019,16 @@ export function SubscribePage() {
                             </span>
                           </p>
                         ) : (
-                          <p>状态：{item.state === 'completed' ? '已在媒体库或完成' : '等待匹配 RSS 下载'}</p>
+                          <p>
+                            状态：{item.state === 'completed' ? '已在媒体库或完成' : item.enabled ? '自动检索并等待入库' : '仅记录订阅（未自动下载）'}
+                          </p>
                         )}
-                        {item.includeRule ? (
-                          <p className="truncate">包含：{item.includeRule}</p>
-                        ) : null}
+                        <p className="truncate">
+                          {defaults?.globalIntervalEnable
+                            ? `全局每 ${defaults.intervalMinutes} 分钟`
+                            : `每 ${item.intervalMinutes || 120} 分钟`}
+                          {item.lastCheckAt ? ` · 上次 ${formatRelativeTime(item.lastCheckAt)}` : ' · 尚未检查'}
+                        </p>
                       </div>
                     </div>
 
@@ -519,33 +1040,27 @@ export function SubscribePage() {
                         disabled={checkSubMutation.isPending}
                       >
                         <RefreshCw className="h-3.5 w-3.5" />
-                        检查库
+                        检查
                       </Button>
-                      {item.mediaType === 'tv' ? (
-                        <Button
-                          size="sm"
-                          onClick={() => {
-                            setActiveMediaSub(item)
-                            missDlgRef.current?.showModal()
-                          }}
-                        >
-                          <ListChecks className="h-3.5 w-3.5" />
-                          缺集
-                        </Button>
-                      ) : null}
-                      <Button size="sm" variant="outline" onClick={() => openEditMedia(item)}>
+                      <Button size="sm" onClick={() => openDetail(item, 'base')}>
                         编辑
                       </Button>
                       <Button
                         size="sm"
                         variant="outline"
-                        onClick={() => toggleSubStateMutation.mutate(item)}
-                        aria-label={item.state === 'paused' ? '恢复' : '暂停'}
+                        onClick={() => toggleSubModeMutation.mutate(item)}
+                        disabled={toggleSubModeMutation.isPending}
                       >
-                        {item.state === 'paused' ? (
-                          <Play className="h-3.5 w-3.5" />
+                        {item.enabled ? (
+                          <>
+                            <Pause className="h-3.5 w-3.5" />
+                            仅订阅
+                          </>
                         ) : (
-                          <Pause className="h-3.5 w-3.5" />
+                          <>
+                            <Play className="h-3.5 w-3.5" />
+                            下载
+                          </>
                         )}
                       </Button>
                       <Button
@@ -565,7 +1080,87 @@ export function SubscribePage() {
         )}
       </div>
 
-      {/* Tab 2: Custom RSS Tasks */}
+      {/* Tab 2: Completed Archive History */}
+      <div role="tabpanel" hidden={tab !== 'completed'}>
+        {completedHistory.length === 0 ? (
+          <Card>
+            <CardContent className="py-12 text-center text-sm text-[var(--color-muted)]">
+              暂无已完结归档的影视订阅。开启「完结自动归档」后，电影入库或剧集集齐会自动移入此处。
+            </CardContent>
+          </Card>
+        ) : (
+          <div className="table-wrapper">
+            <table className="responsive-table">
+              <thead>
+                <tr>
+                  <th>影视名称</th>
+                  <th>类型 / 季集</th>
+                  <th>归档时间</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {completedHistory.map((h) => (
+                  <tr key={h.id}>
+                    <td data-label="影视名称">
+                      <div className="flex items-center gap-2.5">
+                        {h.posterUrl ? (
+                          <img
+                            src={h.posterUrl}
+                            alt={h.name}
+                            className="h-11 w-8 shrink-0 rounded object-cover"
+                            loading="lazy"
+                          />
+                        ) : null}
+                        <div className="min-w-0">
+                          <div className="truncate font-semibold">
+                            {h.name} {h.year ? `(${h.year})` : ''}
+                          </div>
+                          {h.tmdbId > 0 ? (
+                            <div className="text-xs text-[var(--color-muted)]">TMDB {h.tmdbId}</div>
+                          ) : null}
+                        </div>
+                      </div>
+                    </td>
+                    <td data-label="类型 / 季集" className="whitespace-nowrap">
+                      <Badge variant="outline">
+                        {h.mediaType === 'movie'
+                          ? '电影'
+                          : `S${String(h.season || 1).padStart(2, '0')} · 共 ${h.totalEpisodes || h.downloadedCount} 集`}
+                      </Badge>
+                    </td>
+                    <td data-label="归档时间" className="whitespace-nowrap text-xs text-[var(--color-muted)]">
+                      {formatRelativeTime(h.finishedAt)}
+                    </td>
+                    <td data-label="操作" className="whitespace-nowrap">
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => resubscribeHistoryMutation.mutate(h.id)}
+                          disabled={resubscribeHistoryMutation.isPending}
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          重新订阅
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => deleteCompletedHistoryMutation.mutate(h.id)}
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-rose-500" />
+                        </Button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Tab 3: Custom RSS Tasks */}
       <div role="tabpanel" hidden={tab !== 'rss'}>
         {tasks.length === 0 ? (
           <Card>
@@ -624,9 +1219,9 @@ export function SubscribePage() {
         )}
       </div>
 
-      {/* Tab 3: RSS Push History */}
+      {/* Tab 4: RSS Push History */}
       <div role="tabpanel" hidden={tab !== 'history'}>
-        <div className="table-container rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)]">
+        <div className="table-wrapper">
           <table className="responsive-table">
             <thead>
               <tr>
@@ -648,18 +1243,24 @@ export function SubscribePage() {
               ) : (
                 history.map((h) => (
                   <tr key={h.id}>
-                    <td data-label="任务">{h.taskName}</td>
+                    <td data-label="任务" className="whitespace-nowrap">
+                      {h.taskName}
+                    </td>
                     <td data-label="标题" className="max-w-md truncate font-medium" title={h.title}>
                       {h.title}
                     </td>
-                    <td data-label="TMDB / 季集">
+                    <td data-label="TMDB / 季集" className="whitespace-nowrap">
                       {h.tmdbId ? `TMDB ${h.tmdbId}` : '-'}{' '}
                       {h.season ? `S${String(h.season).padStart(2, '0')}` : ''}
                       {h.episode ? `E${String(h.episode).padStart(2, '0')}` : ''}
                     </td>
-                    <td data-label="大小">{h.sizeBytes > 0 ? formatBytes(h.sizeBytes) : '-'}</td>
-                    <td data-label="时间">{formatRelativeTime(h.createdAt)}</td>
-                    <td data-label="操作">
+                    <td data-label="大小" className="whitespace-nowrap">
+                      {h.sizeBytes > 0 ? formatBytes(h.sizeBytes) : '-'}
+                    </td>
+                    <td data-label="时间" className="whitespace-nowrap">
+                      {formatRelativeTime(h.createdAt)}
+                    </td>
+                    <td data-label="操作" className="whitespace-nowrap">
                       <Button
                         size="sm"
                         variant="ghost"
@@ -676,25 +1277,199 @@ export function SubscribePage() {
         </div>
       </div>
 
-      {/* Add / Edit Media Subscription Dialog */}
+      {/* Global Defaults Dialog */}
       <dialog
-        ref={subDlgRef}
-        aria-labelledby={subTitleId}
+        ref={defaultsDlgRef}
+        aria-labelledby={defaultsTitleId}
+        closedby="any"
+        className="app-dialog w-[min(94vw,42rem)]"
+      >
+        <form
+          onSubmit={(e: FormEvent) => {
+            e.preventDefault()
+            setDefaultsFeedback(null)
+            saveDefaultsMutation.mutate()
+          }}
+          className="space-y-4 p-5"
+        >
+          <div className="flex items-center justify-between border-b border-[var(--color-border)] pb-3">
+            <h2 id={defaultsTitleId} className="text-lg font-semibold">
+              影视订阅 · 全局设置
+            </h2>
+            <Button type="button" variant="ghost" size="sm" onClick={() => defaultsDlgRef.current?.close()}>
+              <X className="h-4 w-4" />
+            </Button>
+          </div>
+
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between rounded-xl border border-[var(--color-border)] px-3.5 py-2.5">
+              <div>
+                <p className="text-sm font-medium">新增订阅默认开启下载</p>
+                <p className="text-xs text-[var(--color-muted)]">
+                  关闭后新增影视默认为「仅订阅」（仅显示日历与缺集，不自动搜索推送下载）
+                </p>
+              </div>
+              <Switch
+                checked={defaultsForm.defaultEnableDownload}
+                onCheckedChange={(v) => setDefaultsForm({ ...defaultsForm, defaultEnableDownload: v })}
+              />
+            </div>
+
+            <div className="flex items-center justify-between rounded-xl border border-[var(--color-border)] px-3.5 py-2.5">
+              <div>
+                <p className="text-sm font-medium">完结自动归档至「完结历史」</p>
+                <p className="text-xs text-[var(--color-muted)]">
+                  电影入库或剧集集齐后自动移出主列表并保留归档记录
+                </p>
+              </div>
+              <Switch
+                checked={defaultsForm.autoComplete}
+                onCheckedChange={(v) => setDefaultsForm({ ...defaultsForm, autoComplete: v })}
+              />
+            </div>
+
+            <div className="flex items-center justify-between rounded-xl border border-[var(--color-border)] px-3.5 py-2.5">
+              <div>
+                <p className="text-sm font-medium">启用全局统一巡检间隔</p>
+                <p className="text-xs text-[var(--color-muted)]">
+                  开启后所有影视订阅统一按下方分钟数巡检，覆盖单条订阅设置
+                </p>
+              </div>
+              <Switch
+                checked={defaultsForm.globalIntervalEnable}
+                onCheckedChange={(v) => setDefaultsForm({ ...defaultsForm, globalIntervalEnable: v })}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div>
+              <label className="mb-1 block text-xs text-[var(--color-muted)]">默认巡检间隔（分钟）</label>
+              <Input
+                type="number"
+                min={10}
+                max={1440}
+                value={defaultsForm.intervalMinutes}
+                onChange={(e) =>
+                  setDefaultsForm({
+                    ...defaultsForm,
+                    intervalMinutes: Math.max(10, Number(e.target.value) || 120),
+                  })
+                }
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-[var(--color-muted)]">默认下载器</label>
+              <select
+                value={defaultsForm.defaultDownloaderId}
+                onChange={(e) =>
+                  setDefaultsForm({ ...defaultsForm, defaultDownloaderId: e.target.value })
+                }
+                className="h-9 w-full rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)] px-2.5 text-sm"
+              >
+                <option value="">跟随系统默认下载器</option>
+                {dlClients.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-[var(--color-muted)]">默认保存目录</label>
+              <Input
+                value={defaultsForm.defaultSavePath}
+                onChange={(e) => setDefaultsForm({ ...defaultsForm, defaultSavePath: e.target.value })}
+                placeholder="留空用下载器默认路径"
+              />
+            </div>
+          </div>
+
+          <div>
+            <span className="mb-1.5 block text-xs text-[var(--color-muted)]">默认快捷过滤胶囊</span>
+            <div className="flex flex-wrap gap-1.5">
+              {presets.map((p) => {
+                const active = defaultsForm.defaultQuickIncludes.includes(p.key)
+                return (
+                  <button
+                    key={p.key}
+                    type="button"
+                    onClick={() => {
+                      const next = active
+                        ? defaultsForm.defaultQuickIncludes.filter((k) => k !== p.key)
+                        : [...defaultsForm.defaultQuickIncludes, p.key]
+                      setDefaultsForm({ ...defaultsForm, defaultQuickIncludes: next })
+                    }}
+                    className={cn(
+                      'cursor-pointer rounded-full border px-2.5 py-1 text-xs transition-colors',
+                      active
+                        ? 'border-[var(--color-accent)] bg-[var(--color-accent)] text-white'
+                        : 'border-[var(--color-border)] bg-[var(--color-elevated)] hover:border-[var(--color-accent)]',
+                    )}
+                  >
+                    {p.label}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs text-[var(--color-muted)]">默认包含词（正则）</label>
+              <Input
+                value={defaultsForm.defaultIncludeRule}
+                onChange={(e) => setDefaultsForm({ ...defaultsForm, defaultIncludeRule: e.target.value })}
+                placeholder="例如：1080p|2160p"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-[var(--color-muted)]">默认排除词（正则）</label>
+              <Input
+                value={defaultsForm.defaultExcludeRule}
+                onChange={(e) => setDefaultsForm({ ...defaultsForm, defaultExcludeRule: e.target.value })}
+                placeholder="例如：CAM|TS|抢先版"
+              />
+            </div>
+          </div>
+
+          {defaultsFeedback ? (
+            <p className={cn('text-xs', defaultsFeedback.ok ? 'text-emerald-500' : 'text-rose-500')}>
+              {defaultsFeedback.msg}
+            </p>
+          ) : null}
+
+          <div className="flex justify-end gap-2 border-t border-[var(--color-border)] pt-3">
+            <Button type="button" variant="ghost" onClick={() => defaultsDlgRef.current?.close()}>
+              取消
+            </Button>
+            <Button type="submit" disabled={saveDefaultsMutation.isPending}>
+              {saveDefaultsMutation.isPending ? '保存中...' : '保存全局设置'}
+            </Button>
+          </div>
+        </form>
+      </dialog>
+
+      {/* Add Media Subscription Dialog */}
+      <dialog
+        ref={addDlgRef}
+        aria-labelledby={addTitleId}
         closedby="any"
         className="app-dialog w-[min(94vw,44rem)]"
       >
         <form
           onSubmit={(e: FormEvent) => {
             e.preventDefault()
-            saveSubMutation.mutate()
+            setAddFeedback(null)
+            createSubMutation.mutate()
           }}
           className="space-y-4 p-5"
         >
           <div className="flex items-center justify-between border-b border-[var(--color-border)] pb-3">
-            <h2 id={subTitleId} className="text-lg font-semibold">
-              {subForm.id > 0 ? '编辑影视订阅' : '添加影视订阅'}
+            <h2 id={addTitleId} className="text-lg font-semibold">
+              添加影视订阅
             </h2>
-            <Button type="button" variant="ghost" size="sm" onClick={() => subDlgRef.current?.close()}>
+            <Button type="button" variant="ghost" size="sm" onClick={() => addDlgRef.current?.close()}>
               <X className="h-4 w-4" />
             </Button>
           </div>
@@ -703,10 +1478,9 @@ export function SubscribePage() {
             <div>
               <label className="mb-1 block text-xs text-[var(--color-muted)]">类型</label>
               <select
-                value={subForm.mediaType}
-                disabled={subForm.id > 0}
+                value={addForm.mediaType}
                 onChange={(e) =>
-                  setSubForm({ ...subForm, mediaType: e.target.value as 'movie' | 'tv' })
+                  setAddForm({ ...addForm, mediaType: e.target.value as 'movie' | 'tv' })
                 }
                 className="h-9 w-full rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)] px-3 text-sm"
               >
@@ -720,20 +1494,18 @@ export function SubscribePage() {
                 <Input
                   required
                   placeholder="输入电影或剧集名称..."
-                  value={subForm.name}
-                  onChange={(e) => setSubForm({ ...subForm, name: e.target.value })}
+                  value={addForm.name}
+                  onChange={(e) => setAddForm({ ...addForm, name: e.target.value })}
                 />
-                {subForm.id === 0 ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => searchTMDBMutation.mutate()}
-                    disabled={!subForm.name.trim() || searchTMDBMutation.isPending}
-                  >
-                    <Search className="h-4 w-4" />
-                    查 TMDB
-                  </Button>
-                ) : null}
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => searchTMDBMutation.mutate()}
+                  disabled={!addForm.name.trim() || searchTMDBMutation.isPending}
+                >
+                  <Search className="h-4 w-4" />
+                  查 TMDB
+                </Button>
               </div>
             </div>
           </div>
@@ -748,8 +1520,8 @@ export function SubscribePage() {
                     key={`${c.mediaType}-${c.id}`}
                     type="button"
                     onClick={() => {
-                      setSubForm({
-                        ...subForm,
+                      setAddForm({
+                        ...addForm,
                         mediaType: c.mediaType,
                         name: c.title,
                         year: c.year,
@@ -757,7 +1529,7 @@ export function SubscribePage() {
                       })
                       setSearchResults(null)
                     }}
-                    className="flex w-full items-center justify-between gap-2 rounded-xl border border-transparent bg-[var(--color-surface)] p-2 text-left text-xs hover:border-[var(--color-accent)]"
+                    className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-transparent bg-[var(--color-surface)] p-2 text-left text-xs hover:border-[var(--color-accent)]"
                   >
                     <div className="flex min-w-0 items-center gap-2.5">
                       {c.posterUrl ? (
@@ -791,30 +1563,28 @@ export function SubscribePage() {
               <label className="mb-1 block text-xs text-[var(--color-muted)]">TMDB ID</label>
               <Input
                 type="number"
-                value={subForm.tmdbId || ''}
-                onChange={(e) => setSubForm({ ...subForm, tmdbId: Number(e.target.value) || 0 })}
+                value={addForm.tmdbId || ''}
+                onChange={(e) => setAddForm({ ...addForm, tmdbId: Number(e.target.value) || 0 })}
                 placeholder="自动匹配"
               />
             </div>
             <div>
               <label className="mb-1 block text-xs text-[var(--color-muted)]">年份</label>
               <Input
-                value={subForm.year}
-                onChange={(e) => setSubForm({ ...subForm, year: e.target.value })}
+                value={addForm.year}
+                onChange={(e) => setAddForm({ ...addForm, year: e.target.value })}
                 placeholder="如 2024"
               />
             </div>
-            {subForm.mediaType === 'tv' ? (
+            {addForm.mediaType === 'tv' ? (
               <>
                 <div>
                   <label className="mb-1 block text-xs text-[var(--color-muted)]">季号</label>
                   <Input
                     type="number"
                     min={1}
-                    value={subForm.season}
-                    onChange={(e) =>
-                      setSubForm({ ...subForm, season: Number(e.target.value) || 1 })
-                    }
+                    value={addForm.season}
+                    onChange={(e) => setAddForm({ ...addForm, season: Number(e.target.value) || 1 })}
                   />
                 </div>
                 <div>
@@ -822,9 +1592,9 @@ export function SubscribePage() {
                   <Input
                     type="number"
                     min={0}
-                    value={subForm.totalEpisodes}
+                    value={addForm.totalEpisodes}
                     onChange={(e) =>
-                      setSubForm({ ...subForm, totalEpisodes: Number(e.target.value) || 0 })
+                      setAddForm({ ...addForm, totalEpisodes: Number(e.target.value) || 0 })
                     }
                   />
                 </div>
@@ -832,141 +1602,754 @@ export function SubscribePage() {
             ) : null}
           </div>
 
+          <div>
+            <span className="mb-1.5 block text-xs text-[var(--color-muted)]">快捷过滤胶囊（可选）</span>
+            <div className="flex flex-wrap gap-1.5">
+              {presets.map((p) => {
+                const active = addForm.quickIncludes.includes(p.key)
+                return (
+                  <button
+                    key={p.key}
+                    type="button"
+                    onClick={() => {
+                      const next = active
+                        ? addForm.quickIncludes.filter((k) => k !== p.key)
+                        : [...addForm.quickIncludes, p.key]
+                      setAddForm({ ...addForm, quickIncludes: next })
+                    }}
+                    className={cn(
+                      'cursor-pointer rounded-full border px-2.5 py-1 text-xs transition-colors',
+                      active
+                        ? 'border-[var(--color-accent)] bg-[var(--color-accent)] text-white'
+                        : 'border-[var(--color-border)] bg-[var(--color-elevated)] hover:border-[var(--color-accent)]',
+                    )}
+                  >
+                    {p.label}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs text-[var(--color-muted)]">包含过滤词（正则）</label>
               <Input
-                value={subForm.includeRule}
-                onChange={(e) => setSubForm({ ...subForm, includeRule: e.target.value })}
+                value={addForm.includeRule}
+                onChange={(e) => setAddForm({ ...addForm, includeRule: e.target.value })}
                 placeholder="例如：2160p|WEB-DL"
               />
             </div>
             <div>
               <label className="mb-1 block text-xs text-[var(--color-muted)]">排除过滤词（正则）</label>
               <Input
-                value={subForm.excludeRule}
-                onChange={(e) => setSubForm({ ...subForm, excludeRule: e.target.value })}
+                value={addForm.excludeRule}
+                onChange={(e) => setAddForm({ ...addForm, excludeRule: e.target.value })}
                 placeholder="例如：HDR|DV"
               />
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <div>
-              <label className="mb-1 block text-xs text-[var(--color-muted)]">推送下载器</label>
-              <select
-                value={subForm.downloaderId}
-                onChange={(e) => setSubForm({ ...subForm, downloaderId: e.target.value })}
-                className="h-9 w-full rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)] px-2.5 text-sm"
-              >
-                <option value="">跟随系统默认下载器</option>
-                {dlClients.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="mb-1 block text-xs text-[var(--color-muted)]">指定保存目录</label>
-              <Input
-                value={subForm.savePath}
-                onChange={(e) => setSubForm({ ...subForm, savePath: e.target.value })}
-                placeholder="留空用下载器默认路径"
+          <div className="flex flex-wrap gap-5 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/40 px-3.5 py-2.5 text-sm">
+            <label className="flex items-center gap-2">
+              <Switch
+                checked={addForm.enabled}
+                onCheckedChange={(v) => setAddForm({ ...addForm, enabled: v })}
               />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs text-[var(--color-muted)]">巡检间隔（分钟）</label>
-              <Input
-                type="number"
-                min={10}
-                value={subForm.intervalMinutes}
-                onChange={(e) =>
-                  setSubForm({ ...subForm, intervalMinutes: Number(e.target.value) || 120 })
-                }
+              <span>{addForm.enabled ? '订阅和下载' : '仅订阅（不自动下载）'}</span>
+            </label>
+            <label className="flex items-center gap-2">
+              <Switch
+                checked={addForm.autoComplete}
+                onCheckedChange={(v) => setAddForm({ ...addForm, autoComplete: v })}
               />
-            </div>
-            <div className="flex items-end pb-2">
-              <label className="flex items-center gap-2 text-sm">
-                <Switch
-                  checked={subForm.overEdition}
-                  onCheckedChange={(v) => setSubForm({ ...subForm, overEdition: v })}
-                />
-                洗版模式
-              </label>
-            </div>
+              <span>完结自动归档</span>
+            </label>
+            <label className="flex items-center gap-2">
+              <Switch
+                checked={addForm.overEdition}
+                onCheckedChange={(v) => setAddForm({ ...addForm, overEdition: v })}
+              />
+              <span>洗版模式</span>
+            </label>
           </div>
 
+          {addFeedback ? (
+            <p className={cn('text-xs', addFeedback.ok ? 'text-emerald-500' : 'text-rose-500')}>
+              {addFeedback.msg}
+            </p>
+          ) : null}
+
           <div className="flex justify-end gap-2 border-t border-[var(--color-border)] pt-3">
-            <Button type="button" variant="ghost" onClick={() => subDlgRef.current?.close()}>
+            <Button type="button" variant="ghost" onClick={() => addDlgRef.current?.close()}>
               取消
             </Button>
-            <Button type="submit" disabled={saveSubMutation.isPending}>
-              保存订阅
+            <Button type="submit" disabled={createSubMutation.isPending}>
+              {createSubMutation.isPending ? '添加中...' : '添加订阅'}
             </Button>
           </div>
         </form>
       </dialog>
 
-      {/* Missing Episodes Dialog */}
+      {/* 3-Tab Detail / Filter Preview / TMDB Episodes Dialog (Mikan Parity) */}
       <dialog
-        ref={missDlgRef}
-        aria-labelledby={missTitleId}
+        ref={detailDlgRef}
+        aria-labelledby={detailTitleId}
         closedby="any"
-        className="app-dialog w-[min(95vw,48rem)]"
+        className="app-dialog w-[min(96vw,54rem)]"
       >
-        {activeMediaSub ? (
+        {activeSub && editSub ? (
           <div className="space-y-4 p-5">
-            <div className="flex items-center justify-between border-b border-[var(--color-border)] pb-3">
-              <h2 id={missTitleId} className="text-lg font-semibold">
-                {activeMediaSub.name} · S{String(activeMediaSub.season || 1).padStart(2, '0')} 缺集详情
-              </h2>
-              <Button type="button" variant="ghost" size="sm" onClick={() => missDlgRef.current?.close()}>
+            <div className="flex items-start justify-between gap-3 border-b border-[var(--color-border)] pb-3">
+              <div className="min-w-0">
+                <h2 id={detailTitleId} className="truncate text-lg font-semibold">
+                  {activeSub.name}{' '}
+                  {activeSub.mediaType === 'tv'
+                    ? `· S${String(activeSub.season || 1).padStart(2, '0')}`
+                    : activeSub.year
+                      ? `(${activeSub.year})`
+                      : ''}
+                </h2>
+                <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[var(--color-muted)]">
+                  <span>{activeSub.enabled ? '订阅和下载' : '仅订阅'}</span>
+                  {activeSub.tmdbId > 0 ? (
+                    <a
+                      href={`https://www.themoviedb.org/${activeSub.mediaType === 'movie' ? 'movie' : 'tv'}/${activeSub.tmdbId}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-[var(--color-accent)] hover:underline"
+                    >
+                      TMDB {activeSub.tmdbId}
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  ) : null}
+                </div>
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => detailDlgRef.current?.close()}
+                aria-label="关闭弹窗"
+                className="shrink-0"
+              >
                 <X className="h-4 w-4" />
               </Button>
             </div>
 
-            {missingQuery.isPending ? (
-              <p className="py-8 text-center text-sm text-[var(--color-muted)]">
-                正在比对 TMDB 与媒体库集数...
-              </p>
-            ) : missingQuery.data ? (
-              <div className="space-y-3">
-                {missingQuery.data.warning ? (
-                  <p className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-500">
-                    {missingQuery.data.warning}
-                  </p>
-                ) : null}
-                <div className="flex flex-wrap gap-4 text-xs text-[var(--color-muted)]">
-                  <span>TMDB 已播：{missingQuery.data.airedEpisodes}/{missingQuery.data.totalEpisodes}</span>
-                  <span>媒体库已有：{missingQuery.data.mediaOnline ? missingQuery.data.libraryCount : '离线'}</span>
-                  <span className="font-semibold text-rose-500">
-                    仍缺失：{missingQuery.data.missingEpisodes.length} 集
+            {dialogFeedback ? (
+              <div
+                className={cn(
+                  'rounded-xl border px-3.5 py-2 text-xs',
+                  dialogFeedback.ok
+                    ? 'border-emerald-500/30 bg-emerald-500/10 text-[light-dark(#047857,#6ee7b7)]'
+                    : 'border-rose-500/30 bg-rose-500/10 text-[light-dark(#be123c,#fda4af)]',
+                )}
+              >
+                {dialogFeedback.msg}
+              </div>
+            ) : null}
+
+            <div className="tablist-scroll" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={detailTab === 'base'}
+                onClick={() => {
+                  setDetailTab('base')
+                  setDialogFeedback(null)
+                }}
+              >
+                基础与 TMDB 设置
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={detailTab === 'preview'}
+                onClick={() => {
+                  setDetailTab('preview')
+                  setDialogFeedback(null)
+                }}
+              >
+                资源搜索与过滤预览
+              </button>
+              {activeSub.mediaType === 'tv' ? (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={detailTab === 'missing'}
+                  onClick={() => {
+                    setDetailTab('missing')
+                    setDialogFeedback(null)
+                  }}
+                >
+                  <span className="inline-flex items-center gap-1">
+                    <ListChecks className="h-3.5 w-3.5" />
+                    缺集与 TMDB 分集 ({activeSub.lackEpisodes?.length ?? 0})
                   </span>
+                </button>
+              ) : null}
+            </div>
+
+            {/* Detail Tab 1: Base & TMDB Settings */}
+            {detailTab === 'base' ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  setDialogFeedback(null)
+                  saveEditSubMutation.mutate({ closeOnDone: true })
+                }}
+                className="space-y-4"
+              >
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="sm:col-span-2">
+                    <label className="mb-1 block text-xs text-[var(--color-muted)]">片名</label>
+                    <Input
+                      value={editSub.name}
+                      onChange={(e) => setEditSub({ ...editSub, name: e.target.value })}
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs text-[var(--color-muted)]">年份</label>
+                    <Input
+                      value={editSub.year}
+                      onChange={(e) => setEditSub({ ...editSub, year: e.target.value })}
+                    />
+                  </div>
                 </div>
-                <div className="grid max-h-72 grid-cols-5 gap-2 overflow-y-auto sm:grid-cols-8">
-                  {missingQuery.data.episodes.map((ep) => (
-                    <div
-                      key={ep.episodeNumber}
-                      title={`${ep.name} ${ep.airDate || ''}`}
-                      className={cn(
-                        'rounded-xl border px-2 py-2 text-center text-xs font-semibold',
-                        ep.inLibrary
-                          ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-500'
-                          : ep.downloaded
-                            ? 'border-sky-500/40 bg-sky-500/15 text-sky-500'
-                            : ep.missing
-                              ? 'border-rose-500/50 bg-rose-500/15 text-rose-500'
-                              : 'border-[var(--color-border)] bg-[var(--color-elevated)] text-[var(--color-muted)]',
-                      )}
+
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <div>
+                    <label className="mb-1 block text-xs text-[var(--color-muted)]">TMDB ID</label>
+                    <Input
+                      type="number"
+                      value={editSub.tmdbId || ''}
+                      onChange={(e) =>
+                        setEditSub({ ...editSub, tmdbId: Number(e.target.value) || 0 })
+                      }
+                    />
+                  </div>
+                  {editSub.mediaType === 'tv' ? (
+                    <>
+                      <div>
+                        <label className="mb-1 block text-xs text-[var(--color-muted)]">订阅季号</label>
+                        <Input
+                          type="number"
+                          min={1}
+                          value={editSub.season || 1}
+                          onChange={(e) =>
+                            setEditSub({ ...editSub, season: Number(e.target.value) || 1 })
+                          }
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs text-[var(--color-muted)]">总集数</label>
+                        <Input
+                          type="number"
+                          min={0}
+                          value={editSub.totalEpisodes || 0}
+                          onChange={(e) =>
+                            setEditSub({ ...editSub, totalEpisodes: Number(e.target.value) || 0 })
+                          }
+                        />
+                      </div>
+                    </>
+                  ) : null}
+                  <div>
+                    <label className="mb-1 block text-xs text-[var(--color-muted)]">
+                      搜索关键词（可选）
+                    </label>
+                    <Input
+                      value={editSub.keyword}
+                      onChange={(e) => setEditSub({ ...editSub, keyword: e.target.value })}
+                      placeholder="替代片名检索"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div>
+                    <label className="mb-1 block text-xs text-[var(--color-muted)]">推送下载器</label>
+                    <select
+                      value={editSub.downloaderId || ''}
+                      onChange={(e) => setEditSub({ ...editSub, downloaderId: e.target.value })}
+                      className="h-9 w-full rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)] px-2.5 text-sm"
                     >
-                      <div>E{String(ep.episodeNumber).padStart(2, '0')}</div>
-                      <div className="text-[10px] font-normal">
-                        {ep.inLibrary ? '已入库' : ep.downloaded ? '已推送' : ep.aired ? '缺失' : '未播'}
+                      <option value="">跟随全局/系统默认</option>
+                      {dlClients.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs text-[var(--color-muted)]">指定保存目录</label>
+                    <Input
+                      value={editSub.savePath}
+                      onChange={(e) => setEditSub({ ...editSub, savePath: e.target.value })}
+                      placeholder="留空用默认路径"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs text-[var(--color-muted)]">
+                      独立检查间隔（分钟）
+                    </label>
+                    <Input
+                      type="number"
+                      min={10}
+                      disabled={Boolean(defaults?.globalIntervalEnable)}
+                      value={
+                        defaults?.globalIntervalEnable
+                          ? defaults.intervalMinutes
+                          : editSub.intervalMinutes || 120
+                      }
+                      onChange={(e) =>
+                        setEditSub({ ...editSub, intervalMinutes: Number(e.target.value) || 120 })
+                      }
+                    />
+                    {defaults?.globalIntervalEnable ? (
+                      <span className="text-[11px] text-[var(--color-muted)]">已启用全局巡检间隔</span>
+                    ) : null}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/40 p-3 text-sm sm:grid-cols-4">
+                  <label className="flex items-center gap-2">
+                    <Switch
+                      checked={editSub.enabled}
+                      onCheckedChange={(v) => setEditSub({ ...editSub, enabled: v })}
+                    />
+                    <span>{editSub.enabled ? '订阅和下载' : '仅订阅'}</span>
+                  </label>
+                  <label className="flex items-center gap-2">
+                    <Switch
+                      checked={editSub.autoComplete}
+                      onCheckedChange={(v) => setEditSub({ ...editSub, autoComplete: v })}
+                    />
+                    <span>完结自动归档</span>
+                  </label>
+                  <label className="flex items-center gap-2">
+                    <Switch
+                      checked={editSub.hidden}
+                      onCheckedChange={(v) => setEditSub({ ...editSub, hidden: v })}
+                    />
+                    <span>隐藏此订阅</span>
+                  </label>
+                  <label className="flex items-center gap-2">
+                    <Switch
+                      checked={editSub.overEdition}
+                      onCheckedChange={(v) => setEditSub({ ...editSub, overEdition: v })}
+                    />
+                    <span>洗版模式</span>
+                  </label>
+                </div>
+
+                <div className="flex justify-end gap-2 border-t border-[var(--color-border)] pt-3">
+                  <Button type="button" variant="ghost" onClick={() => detailDlgRef.current?.close()}>
+                    取消
+                  </Button>
+                  <Button type="submit" disabled={saveEditSubMutation.isPending}>
+                    {saveEditSubMutation.isPending ? '保存中...' : '保存修改'}
+                  </Button>
+                </div>
+              </form>
+            ) : null}
+
+            {/* Detail Tab 2: Live Indexer Resource Preview & Quick Filter */}
+            {detailTab === 'preview' ? (
+              <div className="space-y-4">
+                <div className="space-y-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/40 p-3.5">
+                  <div>
+                    <span className="mb-1.5 block text-xs text-[var(--color-muted)]">
+                      影视快捷过滤（点选即时刷新下方命中状态，选定后请点「保存过滤规则」）
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {presets.map((p) => {
+                        const active = (editSub.quickIncludes ?? []).includes(p.key)
+                        return (
+                          <button
+                            key={p.key}
+                            type="button"
+                            onClick={() => {
+                              const cur = editSub.quickIncludes ?? []
+                              const next = active ? cur.filter((k) => k !== p.key) : [...cur, p.key]
+                              setEditSub({ ...editSub, quickIncludes: next })
+                            }}
+                            className={cn(
+                              'cursor-pointer rounded-full border px-2.5 py-1 text-xs transition-colors',
+                              active
+                                ? 'border-[var(--color-accent)] bg-[var(--color-accent)] text-white'
+                                : 'border-[var(--color-border)] bg-[var(--color-surface)] hover:border-[var(--color-accent)]',
+                            )}
+                          >
+                            {p.label}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-xs text-[var(--color-muted)]">自定义包含词（正则）</label>
+                      <Input
+                        value={editSub.includeRule}
+                        onChange={(e) => setEditSub({ ...editSub, includeRule: e.target.value })}
+                        placeholder="例如：2160p|WEB-DL|中字"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs text-[var(--color-muted)]">自定义排除词（正则）</label>
+                      <Input
+                        value={editSub.excludeRule}
+                        onChange={(e) => setEditSub({ ...editSub, excludeRule: e.target.value })}
+                        placeholder="例如：CAM|TS|HDR"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPreviewFilter((f) => (f === 'will_download' ? 'all' : 'will_download'))
+                        }
+                        className={cn(
+                          'cursor-pointer rounded-full border px-2.5 py-0.5 font-medium transition-colors',
+                          previewFilter === 'will_download'
+                            ? 'border-emerald-500 bg-emerald-500 text-white'
+                            : 'border-emerald-500/30 bg-emerald-500/15 text-[light-dark(#047857,#6ee7b7)]',
+                        )}
+                      >
+                        会下载 {previewCounts.will_download}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPreviewFilter((f) => (f === 'downloaded' ? 'all' : 'downloaded'))
+                        }
+                        className={cn(
+                          'cursor-pointer rounded-full border px-2.5 py-0.5 font-medium transition-colors',
+                          previewFilter === 'downloaded'
+                            ? 'border-sky-500 bg-sky-500 text-white'
+                            : 'border-sky-500/30 bg-sky-500/15 text-[light-dark(#0369a1,#7dd3fc)]',
+                        )}
+                      >
+                        已下载 {previewCounts.downloaded}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPreviewFilter((f) => (f === 'skipped' ? 'all' : 'skipped'))
+                        }
+                        className={cn(
+                          'cursor-pointer rounded-full border px-2.5 py-0.5 font-medium transition-colors',
+                          previewFilter === 'skipped'
+                            ? 'border-amber-500 bg-amber-500 text-white'
+                            : 'border-amber-500/30 bg-amber-500/15 text-[light-dark(#b45309,#fcd34d)]',
+                        )}
+                      >
+                        已跳过 {previewCounts.skipped}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPreviewFilter((f) => (f === 'filtered' ? 'all' : 'filtered'))
+                        }
+                        className={cn(
+                          'cursor-pointer rounded-full border px-2.5 py-0.5 font-medium transition-colors',
+                          previewFilter === 'filtered'
+                            ? 'border-[var(--color-text)] bg-[var(--color-text)] text-[var(--color-surface)]'
+                            : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-muted)]',
+                        )}
+                      >
+                        过滤排除 {previewCounts.filtered}
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={previewQuery.isFetching}
+                        onClick={() => setPreviewForceTick((t) => t + 1)}
+                      >
+                        <RefreshCw className={cn('h-3.5 w-3.5', previewQuery.isFetching && 'animate-spin')} />
+                        重新搜索
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={saveEditSubMutation.isPending}
+                        onClick={() => {
+                          setDialogFeedback(null)
+                          saveEditSubMutation.mutate({ closeOnDone: false })
+                        }}
+                      >
+                        保存过滤规则
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+
+                {previewQuery.isPending ? (
+                  <p className="py-10 text-center text-sm text-[var(--color-muted)]">
+                    正在通过内建索引器检索相关种子...
+                  </p>
+                ) : (
+                  <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
+                    {previewQuery.data?.warning ? (
+                      <p className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-[light-dark(#b45309,#fcd34d)]">
+                        {previewQuery.data.warning}
+                      </p>
+                    ) : null}
+                    {shownPreviewItems.length === 0 ? (
+                      <p className="py-8 text-center text-xs text-[var(--color-muted)]">
+                        当前筛选条件下暂无种子条目
+                      </p>
+                    ) : (
+                      shownPreviewItems.map((it, idx) => (
+                        <div
+                          key={`${it.enclosure}-${idx}`}
+                          className={cn(
+                            'flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-xs',
+                            it.status === 'will_download'
+                              ? 'border-emerald-500/30 bg-emerald-500/5'
+                              : it.status === 'downloaded'
+                                ? 'border-sky-500/30 bg-sky-500/5'
+                                : it.status === 'skipped'
+                                  ? 'border-amber-500/25 bg-amber-500/5'
+                                  : 'border-[var(--color-border)] bg-[var(--color-surface)] opacity-75',
+                          )}
+                        >
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <p className="truncate font-medium" title={it.title}>
+                              {it.title}
+                            </p>
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--color-muted)]">
+                              {it.siteName ? <Badge variant="outline">{it.siteName}</Badge> : null}
+                              {it.episodeLabel ? <Badge variant="outline">{it.episodeLabel}</Badge> : null}
+                              <Badge
+                                variant={
+                                  it.status === 'will_download'
+                                    ? 'success'
+                                    : it.status === 'skipped'
+                                      ? 'warning'
+                                      : 'outline'
+                                }
+                              >
+                                {it.status === 'will_download'
+                                  ? '会下载'
+                                  : it.status === 'downloaded'
+                                    ? '已下载'
+                                    : it.status === 'skipped'
+                                      ? '已跳过'
+                                      : '已过滤'}
+                              </Badge>
+                              {it.sizeBytes > 0 ? <span>{formatBytes(it.sizeBytes)}</span> : null}
+                              {it.filterReason ? (
+                                <span className="truncate">{it.filterReason}</span>
+                              ) : null}
+                            </div>
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {it.link ? (
+                              <a
+                                href={it.link}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex h-8 items-center rounded-lg border border-[var(--color-border)] px-2 text-xs hover:border-[var(--color-accent)]"
+                                title="打开种子原页面"
+                              >
+                                <ExternalLink className="h-3.5 w-3.5" />
+                              </a>
+                            ) : null}
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant={it.status === 'downloaded' ? 'outline' : 'default'}
+                              disabled={downloadPreviewItemMutation.isPending}
+                              onClick={() => {
+                                setDialogFeedback(null)
+                                downloadPreviewItemMutation.mutate(it)
+                              }}
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                              {it.status === 'downloaded' ? '重新下载' : '下载'}
+                            </Button>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
+            ) : null}
+
+            {/* Detail Tab 3: TMDB Episode Table (Replaces Old E01 Pill Grid) */}
+            {detailTab === 'missing' && activeSub.mediaType === 'tv' ? (
+              <div className="space-y-3">
+                {missingQuery.isPending ? (
+                  <p className="py-10 text-center text-sm text-[var(--color-muted)]">
+                    正在比对 TMDB 与媒体库分集状态...
+                  </p>
+                ) : missingQuery.data ? (
+                  <>
+                    {missingQuery.data.warning ? (
+                      <p className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-[light-dark(#b45309,#fcd34d)]">
+                        {missingQuery.data.warning}
+                      </p>
+                    ) : null}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/40 px-3.5 py-2.5 text-xs">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <span>
+                          TMDB 已播：{missingQuery.data.airedEpisodes}/{missingQuery.data.totalEpisodes}
+                        </span>
+                        <span>已推送：{missingQuery.data.downloadedCount}</span>
+                        <span>
+                          媒体库已入库：{missingQuery.data.mediaOnline ? missingQuery.data.libraryCount : '离线'}
+                        </span>
+                        <span className="font-semibold text-rose-500">
+                          待补缺集：{missingQuery.data.missingEpisodes.length}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {inspectSeason !== (activeSub.season || 1) ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            onClick={() => setSubSeasonMutation.mutate(inspectSeason)}
+                            disabled={setSubSeasonMutation.isPending}
+                          >
+                            设为订阅季 (S{String(inspectSeason).padStart(2, '0')})
+                          </Button>
+                        ) : (
+                          <>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() =>
+                                markEpisodeMutation.mutate({ action: 'mark_all_downloaded' })
+                              }
+                              disabled={markEpisodeMutation.isPending}
+                            >
+                              全部标为已下
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() =>
+                                markEpisodeMutation.mutate({ action: 'clear_downloaded' })
+                              }
+                              disabled={markEpisodeMutation.isPending}
+                            >
+                              清空已下
+                            </Button>
+                          </>
+                        )}
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => void missingQuery.refetch()}
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          刷新分集
+                        </Button>
                       </div>
                     </div>
-                  ))}
-                </div>
+
+                    {missingQuery.data.seasons && missingQuery.data.seasons.length > 1 ? (
+                      <div className="flex flex-wrap gap-1.5">
+                        {missingQuery.data.seasons.map((ss) => (
+                          <button
+                            key={ss.seasonNumber}
+                            type="button"
+                            onClick={() => setInspectSeason(ss.seasonNumber)}
+                            className={cn(
+                              'cursor-pointer rounded-full border px-3 py-1 text-xs font-medium transition-colors',
+                              inspectSeason === ss.seasonNumber
+                                ? 'border-[var(--color-accent)] bg-[var(--color-accent)] text-white'
+                                : 'border-[var(--color-border)] bg-[var(--color-elevated)] hover:border-[var(--color-accent)]',
+                            )}
+                          >
+                            第 {ss.seasonNumber} 季 ({ss.episodeCount} 集)
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+
+                    <div className="table-wrapper max-h-80">
+                      <table className="responsive-table">
+                        <thead>
+                          <tr>
+                            <th>集号</th>
+                            <th>TMDB 分集标题</th>
+                            <th>首播日期</th>
+                            <th>状态</th>
+                            {inspectSeason === (activeSub.season || 1) ? <th>操作</th> : null}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {missingQuery.data.episodes.map((ep) => (
+                            <tr key={ep.episodeNumber}>
+                              <td data-label="集号" className="whitespace-nowrap font-mono text-xs">
+                                E{String(ep.episodeNumber).padStart(2, '0')}
+                              </td>
+                              <td data-label="分集标题" className="max-w-xs truncate" title={ep.name}>
+                                {ep.name || `第 ${ep.episodeNumber} 集`}
+                              </td>
+                              <td
+                                data-label="首播日期"
+                                className="whitespace-nowrap text-xs text-[var(--color-muted)]"
+                              >
+                                {ep.airDate || '-'}
+                              </td>
+                              <td data-label="状态" className="whitespace-nowrap">
+                                {ep.inLibrary ? (
+                                  <Badge variant="success">已入库</Badge>
+                                ) : ep.downloaded ? (
+                                  <Badge variant="default">已推送</Badge>
+                                ) : ep.missing ? (
+                                  <Badge variant="danger">缺失</Badge>
+                                ) : (
+                                  <Badge variant="outline">未开播</Badge>
+                                )}
+                              </td>
+                              {inspectSeason === (activeSub.season || 1) ? (
+                                <td data-label="操作" className="whitespace-nowrap">
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={markEpisodeMutation.isPending}
+                                    onClick={() =>
+                                      markEpisodeMutation.mutate({
+                                        action: ep.downloaded
+                                          ? 'unmark_downloaded'
+                                          : 'mark_downloaded',
+                                        episode: ep.episodeNumber,
+                                      })
+                                    }
+                                  >
+                                    {ep.downloaded ? '取消已下' : '标为已下'}
+                                  </Button>
+                                </td>
+                              ) : null}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                ) : null}
               </div>
             ) : null}
           </div>
@@ -1137,9 +2520,7 @@ export function SubscribePage() {
                     <Badge variant={it.filterMatch ? 'success' : 'outline'}>
                       {it.filterMatch ? '通过' : it.filterReason}
                     </Badge>
-                    {it.processed ? (
-                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-                    ) : null}
+                    {it.processed ? <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" /> : null}
                   </div>
                 </div>
               ))}
