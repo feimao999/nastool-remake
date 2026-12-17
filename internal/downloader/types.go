@@ -132,6 +132,7 @@ type TorrentItem struct {
 	UpSpeed     int64   `json:"upSpeed"`
 	ETA         int64   `json:"eta"`
 	State       string  `json:"state"`
+	ForceStart  bool    `json:"forceStart"`
 	Category    string  `json:"category"`
 	Tags        string  `json:"tags"`
 	SavePath    string  `json:"savePath"`
@@ -220,6 +221,7 @@ type Client interface {
 	ListTorrents(ctx context.Context, filter, tag string) ([]TorrentItem, error)
 	PauseTorrents(ctx context.Context, hashes []string) error
 	ResumeTorrents(ctx context.Context, hashes []string) error
+	SetForceStart(ctx context.Context, hashes []string, value bool) error
 	DeleteTorrents(ctx context.Context, hashes []string, deleteFiles bool) error
 	AddTags(ctx context.Context, hashes []string, tags string) error
 	AddTorrent(ctx context.Context, req AddTorrentRequest) error

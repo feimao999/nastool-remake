@@ -628,11 +628,16 @@ export function MikanPage() {
       return { it, origIdx, filterOk: f.ok, filterReason: f.reason }
     })
 
-    // First pass: find highest revision per episode among non-downloaded matching items
+    // First pass: find exact-downloaded episodes & highest revision per episode among non-downloaded matching items
     const bestRevByEp = new Map<string, number>()
+    const hasExactDlByEp = new Set<string>()
     for (const row of evals) {
-      if (!row.filterOk || row.it.isRecap || !row.it.episodeKey) continue
+      if (row.it.isRecap) continue
       const isEncDl = Boolean(row.it.enclosure && dlEnc.has(row.it.enclosure))
+      if (isEncDl && row.it.episodeKey) {
+        hasExactDlByEp.add(row.it.episodeKey)
+      }
+      if (!row.filterOk || !row.it.episodeKey) continue
       const recVer = epVers[row.it.episodeKey] ?? 0
       const isEpDl = dlEps.has(row.it.episodeKey) && (recVer === 0 || recVer >= (row.it.revision || 1))
       if (isEncDl || isEpDl) continue
@@ -643,6 +648,7 @@ export function MikanPage() {
     }
 
     const seenActiveEp = new Set<string>()
+    const firstSkippedUnmarkByEp = new Set<string>()
     const groupOrderMap: Record<PreviewStatusKey, number> = {
       will_download: 0,
       failed: 1,
@@ -656,8 +662,9 @@ export function MikanPage() {
       const recordedVer = it.episodeKey ? epVers[it.episodeKey] ?? 0 : 0
       const failCount = failed[it.enclosure] ?? it.failedCount ?? 0
       const isEncDownloaded = Boolean(it.enclosure && dlEnc.has(it.enclosure))
-      const isEpDownloaded = Boolean(
-        it.episodeKey &&
+      const isEpSkipped = Boolean(
+        !isEncDownloaded &&
+          it.episodeKey &&
           dlEps.has(it.episodeKey) &&
           (recordedVer === 0 || recordedVer >= rev),
       )
@@ -667,15 +674,23 @@ export function MikanPage() {
 
       let state: PreviewStatusKey
       let label: string
+      let showUnmark = false
+      let hideMarkBtn = false
       if (isEncDownloaded) {
         state = 'downloaded'
         label = '已下载'
+        showUnmark = true
       } else if (it.isRecap) {
         state = 'skipped'
         label = '已跳过 (总集篇)'
-      } else if (isEpDownloaded) {
-        state = 'downloaded'
-        label = '已下载'
+      } else if (isEpSkipped) {
+        state = 'skipped'
+        label = '已跳过 (同一集)'
+        hideMarkBtn = true
+        if (it.episodeKey && !hasExactDlByEp.has(it.episodeKey) && !firstSkippedUnmarkByEp.has(it.episodeKey)) {
+          firstSkippedUnmarkByEp.add(it.episodeKey)
+          showUnmark = true
+        }
       } else if (belowStart) {
         state = 'skipped'
         label = `已跳过 (低于第${startEp}集)`
@@ -705,7 +720,19 @@ export function MikanPage() {
         }
       }
       const [sea, ep] = parseEpisodeSortTuple(it.episodeKey, it.season, it.episode)
-      return { it, origIdx, state, label, failCount, groupOrder: groupOrderMap[state], sea, ep, rev }
+      return {
+        it,
+        origIdx,
+        state,
+        label,
+        showUnmark,
+        hideMarkBtn,
+        failCount,
+        groupOrder: groupOrderMap[state],
+        sea,
+        ep,
+        rev,
+      }
     })
 
     const dir = previewSortOrder === 'asc' ? 1 : -1
@@ -2255,8 +2282,23 @@ export function MikanPage() {
                         size="sm"
                         variant="outline"
                         onClick={() => {
-                          const enclosures = livePreviewRows.map((r) => r.it.enclosure).filter(Boolean)
-                          const episodeKeys = livePreviewRows.map((r) => r.it.episodeKey).filter(Boolean)
+                          let targets = livePreviewRows.filter(
+                            (r) => r.state === 'will_download' || r.state === 'failed',
+                          )
+                          if (targets.length === 0) {
+                            const seenEp = new Set<string>()
+                            targets = livePreviewRows.filter((r) => {
+                              if (r.state === 'downloaded' || r.it.isRecap || r.hideMarkBtn) return false
+                              if (r.it.episodeKey) {
+                                if (seenEp.has(r.it.episodeKey)) return false
+                                seenEp.add(r.it.episodeKey)
+                              }
+                              return true
+                            })
+                          }
+                          const enclosures = targets.map((r) => r.it.enclosure).filter(Boolean)
+                          const episodeKeys = targets.map((r) => r.it.episodeKey).filter(Boolean)
+                          if (enclosures.length === 0 && episodeKeys.length === 0) return
                           markEpisodeMutation.mutate({
                             action: 'mark_downloaded',
                             enclosures,
@@ -2321,7 +2363,7 @@ export function MikanPage() {
                     {livePreviewRows.length === 0 ? 'RSS 列表为空' : '当前筛选状态下暂无条目（再次点击上方胶囊可显示全部）'}
                   </p>
                 ) : (
-                  filteredPreviewRows.map(({ it, state, label }, idx) => (
+                  filteredPreviewRows.map(({ it, state, label, showUnmark, hideMarkBtn }, idx) => (
                     <div
                       key={`${it.enclosure || it.title}-${idx}`}
                       className={cn(
@@ -2366,7 +2408,7 @@ export function MikanPage() {
                         </div>
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5">
-                        {state === 'downloaded' ? (
+                        {showUnmark ? (
                           <Button
                             size="sm"
                             variant="outline"
@@ -2381,7 +2423,7 @@ export function MikanPage() {
                           >
                             取消已下
                           </Button>
-                        ) : (
+                        ) : !hideMarkBtn ? (
                           <Button
                             size="sm"
                             variant="outline"
@@ -2396,7 +2438,7 @@ export function MikanPage() {
                           >
                             标为已下
                           </Button>
-                        )}
+                        ) : null}
                         {state === 'failed' ? (
                           <Button
                             size="sm"

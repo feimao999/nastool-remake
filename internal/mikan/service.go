@@ -626,33 +626,35 @@ func (s *Service) FetchRSSPreview(ctx context.Context, subID string, override *S
 			reason = "总集篇 / 半集自动跳过"
 		}
 		rev := ExtractRevisionVersion(it.Title)
-		downloaded := false
-		if _, ok := dlEnc[it.Enclosure]; ok {
-			downloaded = true
-		} else if epKey != "" {
+		_, exactDl := dlEnc[it.Enclosure]
+		epSkipped := false
+		if !exactDl && epKey != "" {
 			if _, ok := dlEps[epKey]; ok {
 				prevVer := sub.EpisodeVersions[epKey]
 				if prevVer == 0 || prevVer >= rev {
-					downloaded = true
+					epSkipped = true
 				}
 			}
 		}
+		downloaded := exactDl || epSkipped
 		out = append(out, RSSPreviewItem{
-			Title:         it.Title,
-			Enclosure:     it.Enclosure,
-			Link:          it.Link,
-			PubDate:       it.PubDate,
-			SizeBytes:     it.SizeBytes,
-			RawEpisodeKey: rawKey,
-			EpisodeKey:    epKey,
-			Season:        adjSea,
-			Episode:       adjEp,
-			Revision:      rev,
-			IsRecap:       recap,
-			FilterMatch:   matchOK,
-			FilterReason:  reason,
-			Downloaded:    downloaded,
-			FailedCount:   sub.FailedEnclosures[it.Enclosure],
+			Title:           it.Title,
+			Enclosure:       it.Enclosure,
+			Link:            it.Link,
+			PubDate:         it.PubDate,
+			SizeBytes:       it.SizeBytes,
+			RawEpisodeKey:   rawKey,
+			EpisodeKey:      epKey,
+			Season:          adjSea,
+			Episode:         adjEp,
+			Revision:        rev,
+			IsRecap:         recap,
+			FilterMatch:     matchOK,
+			FilterReason:    reason,
+			Downloaded:      downloaded,
+			ExactDownloaded: exactDl,
+			EpisodeSkipped:  epSkipped,
+			FailedCount:     sub.FailedEnclosures[it.Enclosure],
 		})
 	}
 	return out, nil
@@ -974,9 +976,8 @@ func (s *Service) MarkEpisodeStateBulk(ctx context.Context, id, action, episodeK
 			if !containsStr(sub.DownloadedEpisodes, ek) {
 				sub.DownloadedEpisodes = append(sub.DownloadedEpisodes, ek)
 			}
-			if sub.EpisodeVersions[ek] < 1 {
-				sub.EpisodeVersions[ek] = 1
-			}
+			// Lock manually marked episodes to version 99 so later v2/v3 revisions won't auto-download.
+			sub.EpisodeVersions[ek] = 99
 		}
 		sort.Strings(sub.DownloadedEpisodes)
 		for _, enc := range enclosures {

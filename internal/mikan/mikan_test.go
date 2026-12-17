@@ -212,4 +212,50 @@ func TestMikanPushPollRevisionAndMissingReport(t *testing.T) {
 	if len(rep.LibraryMissingEpisodes) != 2 || rep.LibraryMissingEpisodes[0] != 3 || rep.LibraryMissingEpisodes[1] != 4 {
 		t.Fatalf("expected LibraryMissingEpisodes=[3 4], got %v", rep.LibraryMissingEpisodes)
 	}
+
+	// Verify preview distinguishes exactDownloaded (ep3-v2) from episodeSkipped (ep3 v1)
+	preview, err := svc.FetchRSSPreview(ctx, sub.ID, nil)
+	if err != nil {
+		t.Fatalf("FetchRSSPreview failed: %v", err)
+	}
+	var sawExact, sawEpSkipped bool
+	for _, it := range preview {
+		if strings.Contains(it.Enclosure, "ep3-v2.torrent") {
+			if !it.ExactDownloaded || it.EpisodeSkipped {
+				t.Fatalf("expected ep3-v2 exactDownloaded=true episodeSkipped=false, got %+v", it)
+			}
+			sawExact = true
+		}
+		if strings.Contains(it.Enclosure, "ep3-v1.torrent") {
+			if it.ExactDownloaded || !it.EpisodeSkipped {
+				t.Fatalf("expected ep3 v1 exactDownloaded=false episodeSkipped=true, got %+v", it)
+			}
+			sawEpSkipped = true
+		}
+	}
+	if !sawExact || !sawEpSkipped {
+		t.Fatalf("expected both exact and episodeSkipped items in preview, sawExact=%v sawEpSkipped=%v", sawExact, sawEpSkipped)
+	}
+
+	// Verify extra revision syntax & manual mark locking version=99
+	for _, tc := range []struct {
+		title string
+		want  int
+	}{
+		{"[ANi] 番剧 第05话v2 [1080P]", 2},
+		{"[ANi] 番剧 第05v3集 [1080P]", 3},
+		{"[LoliHouse] Show - 01 [v2][1080p]", 2},
+		{"[LoliHouse] Show - 01 (v3) [1080p]", 3},
+	} {
+		if got := ExtractRevisionVersion(tc.title); got != tc.want {
+			t.Fatalf("ExtractRevisionVersion(%q) = %d, want %d", tc.title, got, tc.want)
+		}
+	}
+	marked, err := svc.MarkEpisodeState(ctx, sub.ID, "mark_downloaded", "S01E04", "https://example.com/ep4.torrent")
+	if err != nil {
+		t.Fatalf("MarkEpisodeState failed: %v", err)
+	}
+	if marked.EpisodeVersions["S01E04"] != 99 {
+		t.Fatalf("expected manual mark to lock version=99, got %d", marked.EpisodeVersions["S01E04"])
+	}
 }

@@ -1161,7 +1161,7 @@ func (s *Service) transferSingleFile(ctx context.Context, settings Settings, fil
 	if isTV {
 		formatTpl = settings.TVFormat
 	}
-	relDestNoExt := FormatRelativeDest(formatTpl, rec.Parsed, rec.TMDB, isTV)
+	relDestNoExt := AppendRevisionTag(FormatRelativeDest(formatTpl, rec.Parsed, rec.TMDB, isTV), filePath)
 	ext := filepath.Ext(filePath)
 
 	category := ""
@@ -1191,6 +1191,7 @@ func (s *Service) transferSingleFile(ctx context.Context, settings Settings, fil
 			if epTitle != "" {
 				specName = fmt.Sprintf("%s - %s - %s", baseTitle, epLabel, epTitle)
 			}
+			specName = AppendRevisionTag(specName, filePath)
 			destFull = filepath.Join(showRoot, "Specials", specName+ext)
 		} else {
 			destFull = filepath.Join(showRoot, "Specials", filepath.Base(filePath))

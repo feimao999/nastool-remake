@@ -20,6 +20,7 @@ func TestQBittorrentOperationsAndV5Fallback(t *testing.T) {
 	defer func() { _ = database.Close() }()
 
 	var stopHits atomic.Int32
+	var forceStartLastValue string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v2/auth/login":
@@ -50,8 +51,9 @@ func TestQBittorrentOperationsAndV5Fallback(t *testing.T) {
 					"dlspeed":  1024000,
 					"upspeed":  50000,
 					"eta":      120,
-					"state":    "downloading",
-					"category": "anime",
+					"state":       "forcedUP",
+					"force_start": true,
+					"category":    "anime",
 					"tags":     "nastool",
 					"save_path": "/downloads/anime",
 					"added_on": 1700000000,
@@ -61,6 +63,10 @@ func TestQBittorrentOperationsAndV5Fallback(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"anime": map[string]any{"savePath": "/downloads/anime"}})
 		case "/api/v2/torrents/stop":
 			stopHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		case "/api/v2/torrents/setForceStart":
+			_ = r.ParseForm()
+			forceStartLastValue = r.FormValue("hashes") + ":" + r.FormValue("value")
 			w.WriteHeader(http.StatusOK)
 		default:
 			http.NotFound(w, r)
@@ -83,7 +89,7 @@ func TestQBittorrentOperationsAndV5Fallback(t *testing.T) {
 	if !ov.Status.Online || ov.Status.Version != "v5.0.2" {
 		t.Fatalf("expected online v5.0.2, got %+v", ov.Status)
 	}
-	if len(ov.Torrents) != 1 || ov.Torrents[0].Progress != 45 {
+	if len(ov.Torrents) != 1 || ov.Torrents[0].Progress != 45 || !ov.Torrents[0].ForceStart {
 		t.Fatalf("unexpected torrents: %+v", ov.Torrents)
 	}
 	if ov.Status.FreeDiskBytes != 500000000000 {
@@ -95,6 +101,18 @@ func TestQBittorrentOperationsAndV5Fallback(t *testing.T) {
 	}
 	if stopHits.Load() != 1 {
 		t.Fatalf("expected v5 /torrents/stop hit once, got %d", stopHits.Load())
+	}
+	if err := svc.ControlTorrents(ctx, "force_start", []string{"abc123"}, false); err != nil {
+		t.Fatalf("ControlTorrents(force_start): %v", err)
+	}
+	if forceStartLastValue != "abc123:true" {
+		t.Fatalf("expected setForceStart abc123:true, got %q", forceStartLastValue)
+	}
+	if err := svc.ControlTorrents(ctx, "unforce_start", []string{"abc123"}, false); err != nil {
+		t.Fatalf("ControlTorrents(unforce_start): %v", err)
+	}
+	if forceStartLastValue != "abc123:false" {
+		t.Fatalf("expected setForceStart abc123:false, got %q", forceStartLastValue)
 	}
 }
 

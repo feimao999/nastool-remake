@@ -930,6 +930,10 @@ func (s *Service) ControlTorrentsForClient(ctx context.Context, downloaderID, ac
 		err = cli.PauseTorrents(ctx, hashes)
 	case "resume":
 		err = cli.ResumeTorrents(ctx, hashes)
+	case "force_start":
+		err = cli.SetForceStart(ctx, hashes, true)
+	case "unforce_start":
+		err = cli.SetForceStart(ctx, hashes, false)
 	case "delete":
 		err = cli.DeleteTorrents(ctx, hashes, deleteFiles)
 	default:

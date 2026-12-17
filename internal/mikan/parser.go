@@ -12,7 +12,7 @@ import (
 
 var (
 	reRecapTitle = regexp.MustCompile(`(?i)(?:\b\d{1,3}\.5\b|总集篇|総集編|\brecap\b)`)
-	reRevision   = regexp.MustCompile(`(?i)(?:[\[【]\s*\d{1,4}\s*v([2-9])(?:\s*(?:END|FIN))?\s*[\]】]|\s-\s*\d{1,4}\s*v([2-9])(?:\s|[\[【(._]|$)|\bS\d{1,2}E\d{1,4}v([2-9])\b|\bEP?\d{1,4}v([2-9])\b)`)
+	reRevision   = regexp.MustCompile(`(?i)(?:[\[【]\s*\d{1,4}\s*v([2-9])(?:\s*(?:END|FIN))?\s*[\]】]|\s-\s*\d{1,4}\s*v([2-9])(?:\s|[\[【(._]|$)|\bS\d{1,2}E\d{1,4}v([2-9])\b|\bEP?\d{1,4}v([2-9])\b|第\s*\d{1,4}\s*(?:v([2-9])\s*[话話集]|[话話集]\s*v([2-9]))|[\[【(]\s*v([2-9])\s*[\]】)])`)
 	reSeasonEp   = regexp.MustCompile(`(?i)\bS(\d{1,2})E(\d{1,3})(?:v\d+)?\b`)
 	reBracketEp  = regexp.MustCompile(`(?i)(?:[\[【]\s*(\d{1,3})(?:v\d+|[\s_]*(?:END|FIN))?\s*[\]】]|\s-\s*(\d{1,3})(?:v\d+|[\s_]*(?:END|FIN))?(?:\s|[\[【(.]|$)|第\s*(\d{1,3})(?:v\d+)?\s*[话話集]|\bEP?(\d{1,3})(?:v\d+)?\b)`)
 	reLeadGroup  = regexp.MustCompile(`^[\[【]([^\]】]{1,35})[\]】]`)

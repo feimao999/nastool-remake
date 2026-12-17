@@ -385,3 +385,40 @@ func TestHistoryPaginationAndMaxRecordsPruning(t *testing.T) {
 		t.Fatalf("expected page2 len=1, got total=%d len=%d err=%v", total2, len(page2), err)
 	}
 }
+
+func TestExtractAndAppendMediaRevisionTag(t *testing.T) {
+	cases := []struct {
+		src  string
+		want string
+	}{
+		{"[ANi] 葬送的芙莉莲 - 05 [1080P].mkv", ""},
+		{"[ANi] 葬送的芙莉莲 - 05v2 [1080P].mkv", "v2"},
+		{"[LoliHouse] Show [05v2][1080p].mkv", "v2"},
+		{"Show.S01E05v3.1080p.mkv", "v3"},
+		{"Show EP05v2.mkv", "v2"},
+		{"番剧 第05话v2.mkv", "v2"},
+		{"番剧 第05v2集.mkv", "v2"},
+		{"[Sub] Show - 05 [v2].mkv", "v2"},
+		{"Show - S01E05 - 第5集 - v2.mkv", "v2"},
+	}
+	for _, tc := range cases {
+		if got := ExtractMediaRevisionTag(tc.src); got != tc.want {
+			t.Fatalf("ExtractMediaRevisionTag(%q) = %q, want %q", tc.src, got, tc.want)
+		}
+	}
+
+	base := filepath.Join("葬送的芙莉莲 (2023)", "Season 1", "葬送的芙莉莲 - S01E05 - 第5集")
+	gotV2 := AppendRevisionTag(base, "[ANi] 葬送的芙莉莲 - 05v2 [1080P].mkv")
+	wantV2 := base + " - v2"
+	if gotV2 != wantV2 {
+		t.Fatalf("AppendRevisionTag v2 = %q, want %q", gotV2, wantV2)
+	}
+	// Idempotent when already ending with " - v2"
+	if gotAgain := AppendRevisionTag(gotV2, "[ANi] 葬送的芙莉莲 - 05v2 [1080P].mkv"); gotAgain != wantV2 {
+		t.Fatalf("AppendRevisionTag idempotent = %q, want %q", gotAgain, wantV2)
+	}
+	// Regular v1 stays untouched
+	if gotV1 := AppendRevisionTag(base, "[ANi] 葬送的芙莉莲 - 05 [1080P].mkv"); gotV1 != base {
+		t.Fatalf("AppendRevisionTag v1 = %q, want %q", gotV1, base)
+	}
+}

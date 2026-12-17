@@ -29,6 +29,7 @@ var (
 	ovaSpecialNameRe = regexp.MustCompile(`(?i)(?:(?:^|[\s._\-\[\(【（])(?:OVA|OAD|OAV)\s*\d*(?:v\d+)?(?:$|[\s._\-\]\)】）])|(?:^|[\s._\-\[\(【（])(?:SP|Special|Specials)\s*\d+(?:v\d+)?(?:$|[\s._\-\]\)】）])|[\[【(]\s*(?:SP|Special|Specials|特典|映像特典|特典映像|番外|番外篇|小剧场|ミニアニメ|Visual[\s._\-]*Commentary)\s*\d*(?:v\d+)?\s*[\]】)]|\s-\s*(?:OVA|OAD|OAV|SP|Special|特典|番外|Visual[\s._\-]*Commentary)\s*\d*(?:v\d+)?(?:$|[\s\[【(._])|\bS0+E\d{1,3}\b|(?:^|[\s._\-\[\(【（])(?:特典映像|映像特典|番外篇?)(?:$|[\s._\-\]\)】）\d]))`)
 	ovaSpecialDirRe  = regexp.MustCompile(`(?i)^(?:SPs?|Specials?|OVAs?|OADs?|OAVs?|特典|映像特典|Season[\s._\-]*0+|S0+)$`)
 	bonusHintRe      = regexp.MustCompile(`(?i)(?:CDs?|OST|Soundtrack|Radio|Drama|Scans?|Booklets?|SPs?|Specials?|Menus?|BDMV|\.(?:flac|wav|ape|cue|mka|tak|tta|png|jpg|webp|pdf|zip|rar|7z)$)`)
+	mediaRevisionRe  = regexp.MustCompile(`(?i)(?:[\[【]\s*\d{1,4}\s*v([2-9])(?:\s*(?:END|FIN))?\s*[\]】]|\s-\s*\d{1,4}\s*v([2-9])(?:\s|[\[【(._]|$)|\bS\d{1,2}E\d{1,4}v([2-9])\b|\bEP?\d{1,4}v([2-9])\b|第\s*\d{1,4}\s*(?:v([2-9])\s*[话話集]|[话話集]\s*v([2-9]))|[\[【(]\s*v([2-9])\s*[\]】)]|\s-\s*v([2-9])(?:\.[a-z0-9]{2,4}$|$))`)
 	emptyTokenClean  = regexp.MustCompile(`[-_\s.]*\x00EMPTY`)
 	multiSpaceClean  = regexp.MustCompile(`\s{2,}`)
 	trailingSepClean = regexp.MustCompile(`[\s.\-_]+$`)
@@ -80,6 +81,41 @@ func IsOVAOrSpecialVideo(path string, parsed recognizer.ParsedMeta) bool {
 		return true
 	}
 	return ovaSpecialNameRe.MatchString(stem)
+}
+
+// ExtractMediaRevisionTag extracts episode revision suffix (e.g. "v2", "v3") from a source media filename.
+// Regular v1 filenames return an empty string.
+func ExtractMediaRevisionTag(fileName string) string {
+	base := strings.TrimSpace(filepath.Base(strings.TrimSpace(fileName)))
+	if base == "" || base == "." {
+		return ""
+	}
+	maxVer := 1
+	for _, m := range mediaRevisionRe.FindAllStringSubmatch(base, -1) {
+		for _, g := range m[1:] {
+			if n, err := strconv.Atoi(g); err == nil && n > maxVer {
+				maxVer = n
+			}
+		}
+	}
+	if maxVer >= 2 {
+		return fmt.Sprintf("v%d", maxVer)
+	}
+	return ""
+}
+
+// AppendRevisionTag appends " - v2"/" - v3" to a destination stem when the source filename carries a revision tag,
+// keeping revised releases alongside the original episode instead of getting skipped or overwriting v1.
+func AppendRevisionTag(destNoExt, srcFileName string) string {
+	revTag := ExtractMediaRevisionTag(srcFileName)
+	if revTag == "" || strings.TrimSpace(destNoExt) == "" {
+		return destNoExt
+	}
+	suffix := " - " + revTag
+	if strings.HasSuffix(strings.ToLower(destNoExt), strings.ToLower(suffix)) {
+		return destNoExt
+	}
+	return destNoExt + suffix
 }
 
 // NormalizeMode validates a transfer mode with a safe fallback.

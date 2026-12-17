@@ -181,6 +181,7 @@ func (c *qBittorrentClient) ListTorrents(ctx context.Context, filter, tag string
 		UpSpeed     int64   `json:"upspeed"`
 		ETA         int64   `json:"eta"`
 		State       string  `json:"state"`
+		ForceStart  bool    `json:"force_start"`
 		Category    string  `json:"category"`
 		Tags        string  `json:"tags"`
 		SavePath    string  `json:"save_path"`
@@ -200,6 +201,7 @@ func (c *qBittorrentClient) ListTorrents(ctx context.Context, filter, tag string
 		if pct > 100 {
 			pct = 100
 		}
+		forceStart := r.ForceStart || strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.State)), "forced")
 		items = append(items, TorrentItem{
 			Hash:        r.Hash,
 			Name:        r.Name,
@@ -209,6 +211,7 @@ func (c *qBittorrentClient) ListTorrents(ctx context.Context, filter, tag string
 			UpSpeed:     r.UpSpeed,
 			ETA:         r.ETA,
 			State:       r.State,
+			ForceStart:  forceStart,
 			Category:    r.Category,
 			Tags:        r.Tags,
 			SavePath:    r.SavePath,
@@ -253,6 +256,17 @@ func (c *qBittorrentClient) ResumeTorrents(ctx context.Context, hashes []string)
 	if err != nil && strings.Contains(err.Error(), "HTTP 404") {
 		_, err = c.doWithReauth(ctx, http.MethodPost, fallback, form)
 	}
+	return err
+}
+
+func (c *qBittorrentClient) SetForceStart(ctx context.Context, hashes []string, value bool) error {
+	if len(hashes) == 0 {
+		return nil
+	}
+	form := url.Values{}
+	form.Set("hashes", strings.Join(hashes, "|"))
+	form.Set("value", strconv.FormatBool(value))
+	_, err := c.doWithReauth(ctx, http.MethodPost, "/api/v2/torrents/setForceStart", form)
 	return err
 }
 

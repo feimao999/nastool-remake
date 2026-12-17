@@ -61,7 +61,7 @@ jobs:
 
       - name: Compute release version
         run: |
-          base_ver="1.0"
+          base_ver="1.1"
           latest_patch=$(git tag -l "v${base_ver}.*" | sed -E "s/^v${base_ver}\.([0-9]+)$/\1/" | grep -E '^[0-9]+$' | sort -n | tail -n 1 || true)
           if [ -z "$latest_patch" ]; then
             next_patch=0

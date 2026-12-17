@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
+  FastForward,
   HardDrive,
   Pause,
   Play,
@@ -116,7 +117,7 @@ export function DownloadsPage() {
   const actionMutation = useMutation({
     mutationFn: (payload: {
       downloaderId: string
-      action: 'pause' | 'resume' | 'delete'
+      action: 'pause' | 'resume' | 'force_start' | 'unforce_start' | 'delete'
       hashes: string[]
       deleteFiles?: boolean
     }) =>
@@ -480,9 +481,11 @@ function TorrentRow({
 }: {
   torrent: TorrentItem
   busy: boolean
-  onAction: (action: 'pause' | 'resume' | 'delete') => void
+  onAction: (action: 'pause' | 'resume' | 'force_start' | 'unforce_start' | 'delete') => void
 }) {
-  const isPaused = torrent.state.toLowerCase().includes('paused') || torrent.state.toLowerCase().includes('stopped')
+  const lowerState = torrent.state.toLowerCase()
+  const isPaused = lowerState.includes('paused') || lowerState.includes('stopped')
+  const isForced = Boolean(torrent.forceStart) || lowerState.startsWith('forced')
   const pct = Math.min(100, Math.max(0, torrent.progress))
 
   return (
@@ -502,6 +505,11 @@ function TorrentRow({
             <Badge variant={isPaused ? 'warning' : pct >= 100 ? 'success' : 'default'}>
               {torrent.state}
             </Badge>
+            {isForced ? (
+              <span className="inline-flex items-center rounded-full border border-indigo-500/35 bg-indigo-500/15 px-2 py-0.5 text-[11px] font-medium text-indigo-600 dark:text-indigo-400">
+                强制继续中
+              </span>
+            ) : null}
           </div>
           <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[var(--color-border)]">
             <div
@@ -528,6 +536,16 @@ function TorrentRow({
               <Pause className="h-4 w-4" />
             </Button>
           )}
+          <Button
+            size="icon"
+            variant={isForced ? 'default' : 'outline'}
+            disabled={busy}
+            onClick={() => onAction(isForced ? 'unforce_start' : 'force_start')}
+            title={isForced ? '取消强制继续（恢复普通排队/做种）' : '强制继续（强制下载/做种）'}
+            aria-pressed={isForced}
+          >
+            <FastForward className="h-4 w-4" />
+          </Button>
           <Button
             size="icon"
             variant="outline"

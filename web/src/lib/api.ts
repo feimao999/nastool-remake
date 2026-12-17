@@ -227,6 +227,7 @@ export interface TorrentItem {
   upSpeed: number
   eta: number
   state: string
+  forceStart?: boolean
   category: string
   tags: string
   savePath: string
@@ -619,6 +620,8 @@ export interface MikanRSSPreviewItem {
   filterMatch: boolean
   filterReason: string
   downloaded: boolean
+  exactDownloaded?: boolean
+  episodeSkipped?: boolean
   failedCount: number
 }
 

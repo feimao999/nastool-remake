@@ -141,10 +141,12 @@ type RSSPreviewItem struct {
 	Episode        int    `json:"episode"`
 	Revision       int    `json:"revision"`
 	IsRecap        bool   `json:"isRecap"`
-	FilterMatch    bool   `json:"filterMatch"`
-	FilterReason   string `json:"filterReason"`
-	Downloaded     bool   `json:"downloaded"`
-	FailedCount    int    `json:"failedCount"`
+	FilterMatch     bool   `json:"filterMatch"`
+	FilterReason    string `json:"filterReason"`
+	Downloaded      bool   `json:"downloaded"`
+	ExactDownloaded bool   `json:"exactDownloaded"`
+	EpisodeSkipped  bool   `json:"episodeSkipped"`
+	FailedCount     int    `json:"failedCount"`
 }
 
 // EpisodeStatus shows three-way completion for one episode (TMDB vs Downloaded vs Emby/Jellyfin).
