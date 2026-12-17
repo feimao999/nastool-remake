@@ -6,11 +6,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/feimao999/nastool-remake/internal/db"
 	"github.com/feimao999/nastool-remake/internal/downloader"
 	"github.com/feimao999/nastool-remake/internal/media"
+	"github.com/feimao999/nastool-remake/internal/notify"
 	"github.com/feimao999/nastool-remake/internal/recognizer"
 )
 
@@ -401,4 +404,120 @@ func TestSubgroupFilterAndTMDBEpisodeCheckCadence(t *testing.T) {
 	if len(defs.RecentSubgroups) != 1 || defs.RecentSubgroups[0] != "LoliHouse" {
 		t.Fatalf("expected recentSubgroups=[LoliHouse], got %+v", defs.RecentSubgroups)
 	}
+}
+
+func TestRSSTaskNotifyOnlyModeAndDigestFrequency(t *testing.T) {
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	feedStage := 1
+	rssSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		itemsXML := `
+		<item><title>[VCB-Studio] Old Anime 01</title><link>https://vcb-s.com/old1</link><enclosure url="magnet:?xt=urn:btih:1111111111111111111111111111111111111111" length="1073741824"/></item>
+		<item><title>[VCB-Studio] Old Anime 02</title><link>https://vcb-s.com/old2</link><enclosure url="magnet:?xt=urn:btih:2222222222222222222222222222222222222222" length="2147483648"/></item>`
+		if feedStage >= 2 {
+			itemsXML = `<item><title>[VCB-Studio] New Show A [1080p]</title><link>https://vcb-s.com/newA</link><enclosure url="magnet:?xt=urn:btih:3333333333333333333333333333333333333333" length="10737418240"/></item>` + itemsXML
+		}
+		if feedStage >= 3 {
+			itemsXML = `<item><title>[VCB-Studio] New Show B [1080p]</title><link>https://vcb-s.com/newB</link><enclosure url="magnet:?xt=urn:btih:4444444444444444444444444444444444444444" length="21474836480"/></item>` + itemsXML
+		}
+		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>VCB-Studio</title>` + itemsXML + `</channel></rss>`))
+	}))
+	defer rssSrv.Close()
+
+	svc := NewService(database, nil, nil, nil)
+	var mu sync.Mutex
+	var notices []notify.Message
+	svc.SetNotifier(func(_ context.Context, msg notify.Message) {
+		mu.Lock()
+		notices = append(notices, msg)
+		mu.Unlock()
+	})
+
+	ctx := context.Background()
+	task, err := svc.SaveRSSTask(ctx, RSSTask{
+		Name:               "VCB-Studio",
+		RSSURL:             rssSrv.URL,
+		Format:             "xml",
+		Mode:               "N",
+		Enabled:            true,
+		NotifyEnabled:      true,
+		NotifyIntervalDays: 7,
+	})
+	if err != nil {
+		t.Fatalf("SaveRSSTask: %v", err)
+	}
+
+	// 1. First run establishes baseline silently (0 downloads, 0 notifications).
+	pushed, err := svc.RunRSSTask(ctx, task.ID)
+	if err != nil || pushed != 0 {
+		t.Fatalf("run #1 failed: pushed=%d err=%v", pushed, err)
+	}
+	time.Sleep(80 * time.Millisecond)
+	mu.Lock()
+	if len(notices) != 0 {
+		t.Fatalf("expected 0 notifications on initial baseline, got %d", len(notices))
+	}
+	mu.Unlock()
+
+	// 2. Second run finds 1 new item within 7-day window -> queues pending without sending yet.
+	feedStage = 2
+	pushed, err = svc.RunRSSTask(ctx, task.ID)
+	if err != nil || pushed != 0 {
+		t.Fatalf("run #2 failed: pushed=%d err=%v", pushed, err)
+	}
+	reloaded, err := svc.GetRSSTask(ctx, task.ID)
+	if err != nil || reloaded.PendingNotifyCount != 1 {
+		t.Fatalf("expected 1 pending notify item, got %+v err=%v", reloaded, err)
+	}
+	time.Sleep(80 * time.Millisecond)
+	mu.Lock()
+	if len(notices) != 0 {
+		t.Fatalf("expected 0 notifications before 7-day interval elapses, got %d", len(notices))
+	}
+	mu.Unlock()
+
+	// 3. Simulate 8 days passed + 1 more new item -> sends a single digest containing both new items.
+	oldTime := time.Now().Add(-8 * 24 * time.Hour).Format(time.RFC3339)
+	_, _ = database.SQL().ExecContext(ctx, `UPDATE rss_tasks SET last_notify_at = ? WHERE id = ?`, oldTime, task.ID)
+	feedStage = 3
+	pushed, err = svc.RunRSSTask(ctx, task.ID)
+	if err != nil || pushed != 0 {
+		t.Fatalf("run #3 failed: pushed=%d err=%v", pushed, err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(notices)
+		mu.Unlock()
+		if n >= 1 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	mu.Lock()
+	if len(notices) != 1 {
+		t.Fatalf("expected 1 digest notification after 7 days, got %d", len(notices))
+	}
+	got := notices[0]
+	mu.Unlock()
+	if got.Event != notify.EventSubscribe || !strings.Contains(got.Title, "新增 2 条") || !strings.Contains(got.Text, "New Show A") || !strings.Contains(got.Text, "New Show B") {
+		t.Fatalf("unexpected digest notification payload: %+v", got)
+	}
+
+	// 4. Fourth run with no new items sends nothing.
+	_, _ = database.SQL().ExecContext(ctx, `UPDATE rss_tasks SET last_notify_at = ? WHERE id = ?`, oldTime, task.ID)
+	if _, err := svc.RunRSSTask(ctx, task.ID); err != nil {
+		t.Fatalf("run #4 failed: %v", err)
+	}
+	time.Sleep(80 * time.Millisecond)
+	mu.Lock()
+	if len(notices) != 1 {
+		t.Fatalf("expected no notification when no new items appeared, got %d", len(notices))
+	}
+	mu.Unlock()
 }

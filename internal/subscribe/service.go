@@ -1011,7 +1011,8 @@ func (s *Service) ListRSSTasks(ctx context.Context) ([]RSSTask, error) {
 	rows, err := s.db.SQL().QueryContext(ctx, `
 		SELECT id, name, rss_url, format, mode, recognize_enabled, include_rule, exclude_rule,
 		       min_size_mb, max_size_mb, interval_minutes, save_path, category, tags, downloader_id,
-		       use_proxy, enabled, last_run_at, last_status, created_at, updated_at
+		       use_proxy, enabled, notify_enabled, notify_interval_days, seen_keys_json, pending_notify_json,
+		       last_notify_at, last_run_at, last_status, created_at, updated_at
 		FROM rss_tasks ORDER BY id DESC`)
 	if err != nil {
 		return nil, err
@@ -1033,7 +1034,8 @@ func (s *Service) GetRSSTask(ctx context.Context, id int64) (RSSTask, error) {
 	row := s.db.SQL().QueryRowContext(ctx, `
 		SELECT id, name, rss_url, format, mode, recognize_enabled, include_rule, exclude_rule,
 		       min_size_mb, max_size_mb, interval_minutes, save_path, category, tags, downloader_id,
-		       use_proxy, enabled, last_run_at, last_status, created_at, updated_at
+		       use_proxy, enabled, notify_enabled, notify_interval_days, seen_keys_json, pending_notify_json,
+		       last_notify_at, last_run_at, last_status, created_at, updated_at
 		FROM rss_tasks WHERE id = ?`, id)
 	return scanRSSTask(row)
 }
@@ -1048,11 +1050,14 @@ func (s *Service) SaveRSSTask(ctx context.Context, input RSSTask) (RSSTask, erro
 	if input.Format != "json" {
 		input.Format = "xml"
 	}
-	if input.Mode != "R" {
-		input.Mode = "D"
+	if input.Mode != "R" && input.Mode != "D" && input.Mode != "N" {
+		input.Mode = "N"
 	}
 	if input.IntervalMinutes <= 0 {
 		input.IntervalMinutes = defaultIntervalMins
+	}
+	if input.NotifyIntervalDays < 0 {
+		input.NotifyIntervalDays = 0
 	}
 	now := time.Now().Format(time.RFC3339)
 
@@ -1061,13 +1066,13 @@ func (s *Service) SaveRSSTask(ctx context.Context, input RSSTask) (RSSTask, erro
 			UPDATE rss_tasks SET
 				name=?, rss_url=?, format=?, mode=?, recognize_enabled=?, include_rule=?, exclude_rule=?,
 				min_size_mb=?, max_size_mb=?, interval_minutes=?, save_path=?, category=?, tags=?, downloader_id=?,
-				use_proxy=?, enabled=?, updated_at=?
+				use_proxy=?, enabled=?, notify_enabled=?, notify_interval_days=?, updated_at=?
 			WHERE id = ?`,
 			input.Name, input.RSSURL, input.Format, input.Mode, boolToInt(input.RecognizeEnabled),
 			strings.TrimSpace(input.IncludeRule), strings.TrimSpace(input.ExcludeRule),
 			input.MinSizeMB, input.MaxSizeMB, input.IntervalMinutes,
 			strings.TrimSpace(input.SavePath), strings.TrimSpace(input.Category), strings.TrimSpace(input.Tags), strings.TrimSpace(input.DownloaderID),
-			boolToInt(input.UseProxy), boolToInt(input.Enabled), now, input.ID,
+			boolToInt(input.UseProxy), boolToInt(input.Enabled), boolToInt(input.NotifyEnabled), input.NotifyIntervalDays, now, input.ID,
 		)
 		if err != nil {
 			return RSSTask{}, err
@@ -1079,13 +1084,14 @@ func (s *Service) SaveRSSTask(ctx context.Context, input RSSTask) (RSSTask, erro
 		INSERT INTO rss_tasks (
 			name, rss_url, format, mode, recognize_enabled, include_rule, exclude_rule,
 			min_size_mb, max_size_mb, interval_minutes, save_path, category, tags, downloader_id,
-			use_proxy, enabled, last_run_at, last_status, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?)`,
+			use_proxy, enabled, notify_enabled, notify_interval_days, seen_keys_json, pending_notify_json,
+			last_notify_at, last_run_at, last_status, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '[]', '', '', '', ?, ?)`,
 		input.Name, input.RSSURL, input.Format, input.Mode, boolToInt(input.RecognizeEnabled),
 		strings.TrimSpace(input.IncludeRule), strings.TrimSpace(input.ExcludeRule),
 		input.MinSizeMB, input.MaxSizeMB, input.IntervalMinutes,
 		strings.TrimSpace(input.SavePath), strings.TrimSpace(input.Category), strings.TrimSpace(input.Tags), strings.TrimSpace(input.DownloaderID),
-		boolToInt(input.UseProxy), boolToInt(input.Enabled), now, now,
+		boolToInt(input.UseProxy), boolToInt(input.Enabled), boolToInt(input.NotifyEnabled), input.NotifyIntervalDays, now, now,
 	)
 	if err != nil {
 		return RSSTask{}, err
@@ -1197,6 +1203,22 @@ func (s *Service) RunRSSTask(ctx context.Context, id int64) (pushed int, err err
 		return 0, err
 	}
 
+	// Process RSS update notification tracking (baseline on first run, incremental digest afterwards).
+	notifySummary := ""
+	if task.NotifyEnabled {
+		notifySummary = s.processRSSUpdateNotification(ctx, &task, items)
+	}
+
+	// Mode "N" (notify-only): never auto-download anything; user browses & downloads manually.
+	if task.Mode == "N" {
+		status := fmt.Sprintf("检查完成（共 %d 条，仅监控通知）", len(items))
+		if notifySummary != "" {
+			status = fmt.Sprintf("检查完成（共 %d 条 · %s）", len(items), notifySummary)
+		}
+		s.updateTaskStatus(ctx, task.ID, status)
+		return 0, nil
+	}
+
 	activeSubs, _ := s.ListSubscriptions(ctx, "")
 	for _, it := range items {
 		if strings.TrimSpace(it.Enclosure) == "" || s.isEnclosureProcessed(ctx, it.Enclosure) {
@@ -1304,7 +1326,11 @@ func (s *Service) RunRSSTask(ctx context.Context, id int64) (pushed int, err err
 		slog.Info("custom rss pushed torrent", "task", task.Name, "title", it.Title)
 	}
 
-	s.updateTaskStatus(ctx, task.ID, fmt.Sprintf("检查完成（共 %d 条，新推送 %d 条）", len(items), pushed))
+	statusMsg := fmt.Sprintf("检查完成（共 %d 条，新推送 %d 条）", len(items), pushed)
+	if notifySummary != "" {
+		statusMsg = fmt.Sprintf("检查完成（共 %d 条，新推送 %d 条 · %s）", len(items), pushed, notifySummary)
+	}
+	s.updateTaskStatus(ctx, task.ID, statusMsg)
 	if pushed > 0 {
 		s.notify(ctx, notify.Message{
 			Event:          notify.EventDownload,
@@ -1639,11 +1665,13 @@ func scanMediaSub(r rowScanner) (MediaSubscription, error) {
 
 func scanRSSTask(r rowScanner) (RSSTask, error) {
 	var t RSSTask
-	var rec, proxy, enabled int
+	var rec, proxy, enabled, notifyEnabled int
+	var seenJSON, pendingJSON string
 	if err := r.Scan(
 		&t.ID, &t.Name, &t.RSSURL, &t.Format, &t.Mode, &rec, &t.IncludeRule, &t.ExcludeRule,
 		&t.MinSizeMB, &t.MaxSizeMB, &t.IntervalMinutes, &t.SavePath, &t.Category, &t.Tags, &t.DownloaderID,
-		&proxy, &enabled, &t.LastRunAt, &t.LastStatus, &t.CreatedAt, &t.UpdatedAt,
+		&proxy, &enabled, &notifyEnabled, &t.NotifyIntervalDays, &seenJSON, &pendingJSON,
+		&t.LastNotifyAt, &t.LastRunAt, &t.LastStatus, &t.CreatedAt, &t.UpdatedAt,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return RSSTask{}, errors.New("未找到该 RSS 任务")
@@ -1653,7 +1681,197 @@ func scanRSSTask(r rowScanner) (RSSTask, error) {
 	t.RecognizeEnabled = rec == 1
 	t.UseProxy = proxy == 1
 	t.Enabled = enabled == 1
+	t.NotifyEnabled = notifyEnabled == 1
+	_ = json.Unmarshal([]byte(seenJSON), &t.seenKeys)
+	_ = json.Unmarshal([]byte(pendingJSON), &t.pendingNotify)
+	if t.seenKeys == nil {
+		t.seenKeys = []string{}
+	}
+	if t.pendingNotify == nil {
+		t.pendingNotify = []RSSPendingNotifyItem{}
+	}
+	t.PendingNotifyCount = len(t.pendingNotify)
 	return t, nil
+}
+
+func rssItemIdentityKey(it rss.Item) string {
+	for _, v := range []string{it.Enclosure, it.GUID, it.Link, it.Title} {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func formatRSSBytes(n int64) string {
+	if n <= 0 {
+		return ""
+	}
+	const (
+		kb = 1024.0
+		mb = kb * 1024.0
+		gb = mb * 1024.0
+	)
+	f := float64(n)
+	switch {
+	case f >= gb:
+		return fmt.Sprintf("%.1f GB", f/gb)
+	case f >= mb:
+		return fmt.Sprintf("%.0f MB", f/mb)
+	default:
+		return fmt.Sprintf("%.0f KB", f/kb)
+	}
+}
+
+func (s *Service) saveRSSTaskNotifyState(ctx context.Context, taskID int64, seen []string, pending []RSSPendingNotifyItem, lastNotifyAt string) {
+	if len(seen) > 500 {
+		seen = seen[len(seen)-500:]
+	}
+	if len(pending) > 100 {
+		pending = pending[:100]
+	}
+	seenJSON, _ := json.Marshal(seen)
+	pendingJSON, _ := json.Marshal(pending)
+	_, _ = s.db.SQL().ExecContext(ctx,
+		`UPDATE rss_tasks SET seen_keys_json = ?, pending_notify_json = ?, last_notify_at = ? WHERE id = ?`,
+		string(seenJSON), string(pendingJSON), lastNotifyAt, taskID,
+	)
+}
+
+func (s *Service) processRSSUpdateNotification(ctx context.Context, task *RSSTask, items []rss.Item) string {
+	now := time.Now()
+	nowStr := now.Format(time.RFC3339)
+
+	// First run baseline: record existing feed items silently without flooding notifications.
+	if len(task.seenKeys) == 0 && strings.TrimSpace(task.LastNotifyAt) == "" {
+		baseline := make([]string, 0, len(items))
+		seen := make(map[string]struct{}, len(items))
+		for _, it := range items {
+			k := rssItemIdentityKey(it)
+			if k == "" {
+				continue
+			}
+			if _, ok := seen[k]; ok {
+				continue
+			}
+			seen[k] = struct{}{}
+			baseline = append(baseline, k)
+		}
+		if len(baseline) > 0 {
+			task.seenKeys = baseline
+			task.LastNotifyAt = nowStr
+			s.saveRSSTaskNotifyState(ctx, task.ID, task.seenKeys, task.pendingNotify, task.LastNotifyAt)
+			return "已建立更新基线，后续新发布将按频率通知"
+		}
+		return "暂无条目"
+	}
+
+	seenSet := make(map[string]struct{}, len(task.seenKeys))
+	for _, k := range task.seenKeys {
+		seenSet[k] = struct{}{}
+	}
+	pendingSet := make(map[string]struct{}, len(task.pendingNotify))
+	for _, p := range task.pendingNotify {
+		pendingSet[p.Key] = struct{}{}
+	}
+
+	newFound := make([]RSSPendingNotifyItem, 0)
+	for _, it := range items {
+		k := rssItemIdentityKey(it)
+		if k == "" {
+			continue
+		}
+		if _, exists := seenSet[k]; exists {
+			continue
+		}
+		seenSet[k] = struct{}{}
+		task.seenKeys = append(task.seenKeys, k)
+
+		ok, _ := rss.MatchRule(it.Title, it.SizeBytes, task.IncludeRule, task.ExcludeRule, task.MinSizeMB, task.MaxSizeMB)
+		if !ok {
+			continue
+		}
+		if _, dup := pendingSet[k]; dup {
+			continue
+		}
+		pendingSet[k] = struct{}{}
+		newFound = append(newFound, RSSPendingNotifyItem{
+			Key:       k,
+			Title:     strings.TrimSpace(it.Title),
+			Link:      strings.TrimSpace(it.Link),
+			SizeBytes: it.SizeBytes,
+		})
+	}
+	if len(newFound) > 0 {
+		// Prepend newest discoveries so digest lists freshest items first.
+		task.pendingNotify = append(newFound, task.pendingNotify...)
+	}
+
+	due := false
+	if len(task.pendingNotify) > 0 {
+		if task.NotifyIntervalDays <= 0 || strings.TrimSpace(task.LastNotifyAt) == "" {
+			due = true
+		} else if lastT, err := time.Parse(time.RFC3339, task.LastNotifyAt); err != nil {
+			due = true
+		} else if now.Sub(lastT) >= time.Duration(task.NotifyIntervalDays)*24*time.Hour {
+			due = true
+		}
+	}
+
+	if due {
+		count := len(task.pendingNotify)
+		var periodLabel string
+		if task.NotifyIntervalDays <= 0 {
+			periodLabel = "本次巡检"
+		} else if task.NotifyIntervalDays == 1 {
+			periodLabel = "近 1 天"
+		} else {
+			periodLabel = fmt.Sprintf("近 %d 天", task.NotifyIntervalDays)
+		}
+		maxShow := 10
+		if count < maxShow {
+			maxShow = count
+		}
+		lines := make([]string, 0, maxShow+3)
+		lines = append(lines, fmt.Sprintf("%s共发现 %d 条新发布：", periodLabel, count))
+		for i := 0; i < maxShow; i++ {
+			p := task.pendingNotify[i]
+			sz := formatRSSBytes(p.SizeBytes)
+			if sz != "" {
+				lines = append(lines, fmt.Sprintf("%d. %s (%s)", i+1, p.Title, sz))
+			} else {
+				lines = append(lines, fmt.Sprintf("%d. %s", i+1, p.Title))
+			}
+		}
+		if count > maxShow {
+			lines = append(lines, fmt.Sprintf("……等共 %d 条更新", count))
+		}
+		lines = append(lines, "💡 可前往「影视订阅 → 通用 RSS → 浏览资源」查看或一键下载")
+
+		firstTitle := task.pendingNotify[0].Title
+		simpleText := fmt.Sprintf("%s 新增 %d 条更新：%s", task.Name, count, firstTitle)
+		if count > 1 {
+			simpleText += " 等"
+		}
+
+		s.notify(ctx, notify.Message{
+			Event:          notify.EventSubscribe,
+			Title:          fmt.Sprintf("📡 RSS 更新提醒 · %s（新增 %d 条）", task.Name, count),
+			Text:           strings.Join(lines, "\n"),
+			SimplifiedText: simpleText,
+		})
+
+		task.pendingNotify = []RSSPendingNotifyItem{}
+		task.LastNotifyAt = nowStr
+		s.saveRSSTaskNotifyState(ctx, task.ID, task.seenKeys, task.pendingNotify, task.LastNotifyAt)
+		return fmt.Sprintf("已推送更新通知（%d 条）", count)
+	}
+
+	s.saveRSSTaskNotifyState(ctx, task.ID, task.seenKeys, task.pendingNotify, task.LastNotifyAt)
+	if len(task.pendingNotify) > 0 {
+		return fmt.Sprintf("新增 %d 条，已攒 %d 条待每 %d 天汇总通知", len(newFound), len(task.pendingNotify), task.NotifyIntervalDays)
+	}
+	return "暂无新发布"
 }
 
 func firstNonEmpty(vals ...string) string {

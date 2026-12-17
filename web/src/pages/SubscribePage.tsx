@@ -300,7 +300,7 @@ export function SubscribePage() {
     name: '',
     rssUrl: '',
     format: 'xml',
-    mode: 'R',
+    mode: 'N',
     recognizeEnabled: false,
     includeRule: '',
     excludeRule: '',
@@ -310,6 +310,8 @@ export function SubscribePage() {
     savePath: '',
     useProxy: false,
     enabled: true,
+    notifyEnabled: true,
+    notifyIntervalDays: 1,
   })
   const [rssPreview, setRssPreview] = useState<RSSPreviewItem[] | null>(null)
 
@@ -840,7 +842,7 @@ export function SubscribePage() {
         name: '',
         rssUrl: '',
         format: 'xml',
-        mode: 'R',
+        mode: 'N',
         recognizeEnabled: false,
         includeRule: '',
         excludeRule: '',
@@ -850,6 +852,8 @@ export function SubscribePage() {
         savePath: '',
         useProxy: false,
         enabled: true,
+        notifyEnabled: true,
+        notifyIntervalDays: 1,
       })
     }
     rssDlgRef.current?.showModal()
@@ -1293,9 +1297,6 @@ export function SubscribePage() {
                         {item.hidden ? <Badge variant="warning">已隐藏</Badge> : null}
                         {item.tmdbId > 0 ? <Badge variant="outline">TMDB {item.tmdbId}</Badge> : null}
                         {item.overEdition ? <Badge variant="warning">洗版</Badge> : null}
-                        {item.mediaType === 'tv' && (item.startEpisode || 1) > 1 ? (
-                          <Badge variant="outline">第{item.startEpisode}集起</Badge>
-                        ) : null}
                         {item.mediaType === 'tv' && item.totalEpisodes === 0 && item.manualTotalEpisodes ? (
                           <Badge variant="outline">无限集</Badge>
                         ) : null}
@@ -1515,12 +1516,28 @@ export function SubscribePage() {
                         {t.name}
                       </button>
                       <Badge variant={t.enabled ? 'success' : 'outline'}>
-                        {t.enabled ? '自动下载中' : '仅手动浏览'}
+                        {!t.enabled
+                          ? '仅手动浏览'
+                          : t.mode === 'N'
+                            ? '定时监控通知'
+                            : '定时自动下载'}
                       </Badge>
                       <Badge variant="outline">
-                        {t.mode === 'R' ? '仅匹配我的订阅' : '符合规则即下载'}
+                        {t.mode === 'N'
+                          ? '仅通知不下载'
+                          : t.mode === 'R'
+                            ? '仅匹配我的订阅'
+                            : '符合规则即下载'}
                       </Badge>
-                      {t.enabled ? <Badge variant="outline">每 {t.intervalMinutes} 分钟</Badge> : null}
+                      {t.notifyEnabled ? (
+                        <Badge variant="outline">
+                          {t.notifyIntervalDays === 0
+                            ? '有更新即通知'
+                            : `每 ${t.notifyIntervalDays} 天汇总通知`}
+                          {t.pendingNotifyCount ? `（待发 ${t.pendingNotifyCount}）` : ''}
+                        </Badge>
+                      ) : null}
+                      {t.enabled ? <Badge variant="outline">每 {t.intervalMinutes} 分钟巡检</Badge> : null}
                     </div>
                     <p className="truncate font-mono text-xs text-[var(--color-muted)]">{t.rssUrl}</p>
                     <p className="text-xs text-[var(--color-muted)]">
@@ -2930,12 +2947,20 @@ export function SubscribePage() {
             <div>
               <label className="mb-1 block text-xs text-[var(--color-muted)]">触发模式</label>
               <select
-                value={rssForm.mode ?? 'R'}
-                onChange={(e) => setRssForm({ ...rssForm, mode: e.target.value as 'D' | 'R' })}
+                value={rssForm.mode ?? 'N'}
+                onChange={(e) => {
+                  const nextMode = e.target.value as 'N' | 'D' | 'R'
+                  setRssForm({
+                    ...rssForm,
+                    mode: nextMode,
+                    notifyEnabled: nextMode === 'N' ? true : rssForm.notifyEnabled,
+                  })
+                }}
                 className="h-9 w-full rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)] px-3 text-sm"
               >
-                <option value="R">仅下载命中我影视订阅的条目</option>
-                <option value="D">符合过滤规则且未入库即直接下载</option>
+                <option value="N">仅检查更新并通知（不自动下载）</option>
+                <option value="R">仅下载命中我影视订阅的条目（需开启识别 TMDB）</option>
+                <option value="D">符合过滤规则即直接下载</option>
               </select>
             </div>
           </div>
@@ -2983,6 +3008,66 @@ export function SubscribePage() {
             </div>
           </div>
 
+          <div className="space-y-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/40 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="flex items-center gap-2 text-sm font-medium">
+                <Switch
+                  checked={rssForm.notifyEnabled ?? false}
+                  onCheckedChange={(v) => setRssForm({ ...rssForm, notifyEnabled: v })}
+                />
+                发现新资源时推送通知
+              </label>
+              <span className="text-[11px] text-[var(--color-muted)]">
+                复用系统消息通知的「订阅 / 完结」渠道
+              </span>
+            </div>
+
+            {rssForm.notifyEnabled ? (
+              <div className="space-y-2 border-t border-[var(--color-border)]/70 pt-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="text-xs text-[var(--color-muted)]">通知频率（天，0 = 有更新即发）：</label>
+                  <Input
+                    type="number"
+                    min={0}
+                    className="h-8 w-24"
+                    value={rssForm.notifyIntervalDays ?? 1}
+                    onChange={(e) =>
+                      setRssForm({
+                        ...rssForm,
+                        notifyIntervalDays: Math.max(0, Number(e.target.value) || 0),
+                      })
+                    }
+                  />
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {[
+                      { days: 0, label: '有更新即发' },
+                      { days: 1, label: '每 1 天' },
+                      { days: 3, label: '每 3 天' },
+                      { days: 7, label: '每 7 天' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.days}
+                        type="button"
+                        onClick={() => setRssForm({ ...rssForm, notifyIntervalDays: opt.days })}
+                        className={cn(
+                          'cursor-pointer rounded-full border px-2.5 py-0.5 text-xs transition-colors',
+                          (rssForm.notifyIntervalDays ?? 1) === opt.days
+                            ? 'border-[var(--color-accent)] bg-[var(--color-accent)] text-white'
+                            : 'border-[var(--color-border)] bg-[var(--color-surface)] hover:border-[var(--color-accent)]',
+                        )}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <p className="text-[11px] text-[var(--color-muted)]">
+                  首次巡检仅记录当前列表为基线，不会把历史老资源当新更新推送；后续有新发布按频率汇总通知，无更新不打扰。
+                </p>
+              </div>
+            ) : null}
+          </div>
+
           <div className="flex flex-wrap gap-6">
             <label className="flex items-center gap-2 text-sm">
               <Switch
@@ -3003,7 +3088,7 @@ export function SubscribePage() {
                 checked={rssForm.enabled ?? true}
                 onCheckedChange={(v) => setRssForm({ ...rssForm, enabled: v })}
               />
-              启用定时自动下载（关闭则仅手动浏览）
+              启用后台定时巡检（关闭则暂停自动下载与通知，仅手动浏览）
             </label>
           </div>
 
@@ -3066,7 +3151,11 @@ export function SubscribePage() {
                     {browsingRssTask.name} · 资源浏览
                   </h2>
                   <Badge variant={browsingRssTask.enabled ? 'success' : 'outline'}>
-                    {browsingRssTask.enabled ? '自动下载中' : '仅手动浏览'}
+                    {!browsingRssTask.enabled
+                      ? '仅手动浏览'
+                      : browsingRssTask.mode === 'N'
+                        ? '定时监控通知'
+                        : '定时自动下载'}
                   </Badge>
                 </div>
                 <p className="mt-0.5 truncate font-mono text-xs text-[var(--color-muted)]">

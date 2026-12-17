@@ -176,29 +176,45 @@ type MissingReport struct {
 	Episodes               []MissingEpisodeItem       `json:"episodes"`
 }
 
+// RSSPendingNotifyItem represents one newly discovered RSS entry queued for update digest notification.
+type RSSPendingNotifyItem struct {
+	Key       string `json:"key"`
+	Title     string `json:"title"`
+	Link      string `json:"link,omitempty"`
+	SizeBytes int64  `json:"sizeBytes,omitempty"`
+}
+
 // RSSTask represents a generic/custom RSS subscription polling task.
 type RSSTask struct {
-	ID               int64  `json:"id"`
-	Name             string `json:"name"`
-	RSSURL           string `json:"rssUrl"`
-	Format           string `json:"format"` // "xml" | "json"
-	Mode             string `json:"mode"`   // "D" (direct download) | "R" (match active subscriptions only)
-	RecognizeEnabled bool   `json:"recognizeEnabled"`
-	IncludeRule      string `json:"includeRule"`
-	ExcludeRule      string `json:"excludeRule"`
-	MinSizeMB        int64  `json:"minSizeMb"`
-	MaxSizeMB        int64  `json:"maxSizeMb"`
-	IntervalMinutes  int    `json:"intervalMinutes"`
-	SavePath         string `json:"savePath"`
-	Category         string `json:"category"`
-	Tags             string `json:"tags"`
-	DownloaderID     string `json:"downloaderId"`
-	UseProxy         bool   `json:"useProxy"`
-	Enabled          bool   `json:"enabled"`
-	LastRunAt        string `json:"lastRunAt"`
-	LastStatus       string `json:"lastStatus"`
-	CreatedAt        string `json:"createdAt"`
-	UpdatedAt        string `json:"updatedAt"`
+	ID                 int64  `json:"id"`
+	Name               string `json:"name"`
+	RSSURL             string `json:"rssUrl"`
+	Format             string `json:"format"` // "xml" | "json"
+	Mode               string `json:"mode"`   // "N" (notify only) | "R" (match active subscriptions) | "D" (direct download)
+	RecognizeEnabled   bool   `json:"recognizeEnabled"`
+	IncludeRule        string `json:"includeRule"`
+	ExcludeRule        string `json:"excludeRule"`
+	MinSizeMB          int64  `json:"minSizeMb"`
+	MaxSizeMB          int64  `json:"maxSizeMb"`
+	IntervalMinutes    int    `json:"intervalMinutes"`
+	SavePath           string `json:"savePath"`
+	Category           string `json:"category"`
+	Tags               string `json:"tags"`
+	DownloaderID       string `json:"downloaderId"`
+	UseProxy           bool   `json:"useProxy"`
+	Enabled            bool   `json:"enabled"`
+	NotifyEnabled      bool   `json:"notifyEnabled"`
+	NotifyIntervalDays int    `json:"notifyIntervalDays"` // 0 = immediate on each poll, >=1 = digest every N days
+	LastNotifyAt       string `json:"lastNotifyAt,omitempty"`
+	PendingNotifyCount int    `json:"pendingNotifyCount,omitempty"`
+	LastRunAt          string `json:"lastRunAt"`
+	LastStatus         string `json:"lastStatus"`
+	CreatedAt          string `json:"createdAt"`
+	UpdatedAt          string `json:"updatedAt"`
+
+	// Internal persisted notification tracking state (not exposed in JSON)
+	seenKeys      []string               `json:"-"`
+	pendingNotify []RSSPendingNotifyItem `json:"-"`
 }
 
 // RSSPreviewItem summarizes one RSS item checked against rules and library status.

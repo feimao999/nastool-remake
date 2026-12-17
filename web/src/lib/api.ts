@@ -828,7 +828,7 @@ export interface RSSTask {
   name: string
   rssUrl: string
   format: 'xml' | 'json'
-  mode: 'D' | 'R'
+  mode: 'N' | 'D' | 'R'
   recognizeEnabled: boolean
   includeRule: string
   excludeRule: string
@@ -841,6 +841,10 @@ export interface RSSTask {
   downloaderId?: string
   useProxy: boolean
   enabled: boolean
+  notifyEnabled: boolean
+  notifyIntervalDays: number
+  lastNotifyAt?: string
+  pendingNotifyCount?: number
   lastRunAt: string
   lastStatus: string
   createdAt: string

@@ -424,6 +424,17 @@ CREATE INDEX IF NOT EXISTS idx_download_hints_title ON download_hints(title_norm
 CREATE INDEX IF NOT EXISTS idx_download_hints_created ON download_hints(created_at DESC);
 `,
 	},
+	{
+		version: 12,
+		name:    "rss_task_update_notifications",
+		upSQL: `
+ALTER TABLE rss_tasks ADD COLUMN notify_enabled INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE rss_tasks ADD COLUMN notify_interval_days INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE rss_tasks ADD COLUMN seen_keys_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE rss_tasks ADD COLUMN pending_notify_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE rss_tasks ADD COLUMN last_notify_at TEXT NOT NULL DEFAULT '';
+`,
+	},
 }
 
 func openSQLite(dbPath string) (*sql.DB, error) {

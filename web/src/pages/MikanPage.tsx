@@ -1060,9 +1060,6 @@ export function MikanPage() {
                               <Badge variant="danger">仅订阅</Badge>
                             )}
                             {sub.hidden ? <Badge variant="warning">已隐藏</Badge> : null}
-                            {(sub.startEpisode || 1) > 1 ? (
-                              <Badge variant="outline">第{sub.startEpisode}集起</Badge>
-                            ) : null}
                             {sub.totalEpisodes === 0 && sub.manualTotalEpisodes ? (
                               <Badge variant="outline">无限集</Badge>
                             ) : null}
