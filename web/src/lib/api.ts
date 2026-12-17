@@ -512,6 +512,7 @@ export interface MikanSubscription {
   airWeekday: number
   totalEpisodes: number
   manualTotalEpisodes: boolean
+  manualTotalOverride?: boolean
   tmdbEpCheckCount: number
   nextTmdbEpCheckTs: number
   autoComplete: boolean
@@ -696,12 +697,17 @@ export interface MediaSubscription {
   posterUrl: string
   overview: string
   keyword: string
+  subgroup?: string
   quickIncludes: string[]
   includeRule: string
   excludeRule: string
   minSizeMb: number
   maxSizeMb: number
   totalEpisodes: number
+  manualTotalEpisodes?: boolean
+  manualTotalOverride?: boolean
+  tmdbEpCheckCount?: number
+  nextTmdbEpCheckTs?: number
   lackEpisodes: number[]
   downloadedEpisodes: number[]
   downloadedEnclosures?: string[]

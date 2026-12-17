@@ -775,20 +775,6 @@ export function MikanPage() {
             variant="outline"
             size="sm"
             onClick={() => {
-              setScriptOrigin(window.location.origin)
-              setCopiedScript(false)
-              setCopyErr('')
-              void scriptQuery.refetch()
-              scriptDlgRef.current?.showModal()
-            }}
-          >
-            <Code2 className="h-4 w-4" />
-            油猴脚本
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
               setSettingsDraft(settingsQuery.data ?? null)
               settingsDlgRef.current?.showModal()
             }}
@@ -807,24 +793,20 @@ export function MikanPage() {
             <CheckSquare className="h-4 w-4" />
             {selectMode ? '退出批量' : '批量选择'}
           </Button>
-          <button
-            type="button"
-            onClick={() => setShowHidden((v) => !v)}
-            aria-label={showHidden ? '隐藏已隐藏的番剧海报' : '显示已隐藏的番剧海报'}
-            title={
-              showHidden
-                ? `已点亮：正在显示隐藏海报（共 ${hiddenCount} 部），点击关闭`
-                : `显示被隐藏的番剧海报（当前隐藏 ${hiddenCount} 部）`
-            }
-            className={cn(
-              'inline-flex h-8 w-8 items-center justify-center rounded-xl border transition-colors cursor-pointer',
-              showHidden
-                ? 'border-amber-400 bg-amber-400 text-slate-950 shadow-sm hover:bg-amber-300'
-                : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-muted)] hover:border-amber-400/70 hover:text-amber-500',
-            )}
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setScriptOrigin(window.location.origin)
+              setCopiedScript(false)
+              setCopyErr('')
+              void scriptQuery.refetch()
+              scriptDlgRef.current?.showModal()
+            }}
           >
-            {showHidden ? <Lightbulb className="h-4 w-4" /> : <LightbulbOff className="h-4 w-4" />}
-          </button>
+            <Code2 className="h-4 w-4" />
+            油猴脚本
+          </Button>
           <Button
             size="sm"
             onClick={() => {
@@ -847,6 +829,24 @@ export function MikanPage() {
             <Plus className="h-4 w-4" />
             添加订阅
           </Button>
+          <button
+            type="button"
+            onClick={() => setShowHidden((v) => !v)}
+            aria-label={showHidden ? '隐藏已隐藏的番剧海报' : '显示已隐藏的番剧海报'}
+            title={
+              showHidden
+                ? `已点亮：正在显示隐藏海报（共 ${hiddenCount} 部），点击关闭`
+                : `显示被隐藏的番剧海报（当前隐藏 ${hiddenCount} 部）`
+            }
+            className={cn(
+              'inline-flex h-8 w-8 items-center justify-center rounded-xl border transition-colors cursor-pointer',
+              showHidden
+                ? 'border-amber-400 bg-amber-400 text-slate-950 shadow-sm hover:bg-amber-300'
+                : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-muted)] hover:border-amber-400/70 hover:text-amber-500',
+            )}
+          >
+            {showHidden ? <Lightbulb className="h-4 w-4" /> : <LightbulbOff className="h-4 w-4" />}
+          </button>
         </div>
       </div>
 
@@ -1873,18 +1873,41 @@ export function MikanPage() {
                       />
                     </div>
                     <div>
-                      <label className="mb-1 block text-xs text-[var(--color-muted)]">本季总集数</label>
+                      <div className="mb-1 flex items-center justify-between gap-1 text-xs text-[var(--color-muted)]">
+                        <span>本季总集数</span>
+                        {editSub.manualTotalEpisodes ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditSub({
+                                ...editSub,
+                                manualTotalEpisodes: false,
+                                manualTotalOverride: false,
+                              })
+                            }
+                            className="cursor-pointer text-[11px] text-[var(--color-accent)] hover:underline"
+                          >
+                            已手动固定 · 恢复自动
+                          </button>
+                        ) : (
+                          <span className="text-[11px]">
+                            每6天校对 ({Math.min(editSub.tmdbEpCheckCount || 0, 3)}/3)
+                          </span>
+                        )}
+                      </div>
                       <Input
                         type="number"
                         min={0}
                         value={editSub.totalEpisodes}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          const val = Number(e.target.value) || 0
                           setEditSub({
                             ...editSub,
-                            totalEpisodes: Number(e.target.value) || 0,
-                            manualTotalEpisodes: true,
+                            totalEpisodes: val,
+                            manualTotalEpisodes: val > 0,
+                            manualTotalOverride: val > 0,
                           })
-                        }
+                        }}
                       />
                     </div>
                   </div>
@@ -2027,6 +2050,21 @@ export function MikanPage() {
                       </Button>
                       <Button
                         type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() =>
+                          updateSubMutation.mutate({
+                            sub: editSub,
+                            closeOnSuccess: false,
+                            label: '配置',
+                          })
+                        }
+                        disabled={updateSubMutation.isPending}
+                      >
+                        保存
+                      </Button>
+                      <Button
+                        type="button"
                         size="sm"
                         onClick={() =>
                           updateSubMutation.mutate({
@@ -2037,7 +2075,7 @@ export function MikanPage() {
                         }
                         disabled={updateSubMutation.isPending}
                       >
-                        保存修改
+                        保存退出
                       </Button>
                     </div>
                   </div>

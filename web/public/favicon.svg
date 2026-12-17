@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="fBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3730a3"/>
+      <stop offset="48%" stop-color="#4f46e5"/>
+      <stop offset="100%" stop-color="#9333ea"/>
+    </linearGradient>
+    <linearGradient id="fAcc" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#22d3ee"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#fBg)"/>
+  <rect x="4" y="4" width="56" height="56" rx="13" fill="none" stroke="#ffffff" stroke-opacity="0.25" stroke-width="1.5"/>
+  <!-- Top mini film play bar -->
+  <rect x="10" y="9" width="44" height="14" rx="4.5" fill="#ffffff" fill-opacity="0.20"/>
+  <rect x="13" y="13" width="3.5" height="6" rx="1" fill="#ffffff" fill-opacity="0.85"/>
+  <rect x="47.5" y="13" width="3.5" height="6" rx="1" fill="#ffffff" fill-opacity="0.85"/>
+  <path d="M29 12.2 L37.5 16 L29 19.8 Z" fill="url(#fAcc)"/>
+  <!-- Crisp high-contrast NR monogram -->
+  <text
+    x="32"
+    y="50"
+    text-anchor="middle"
+    fill="#ffffff"
+    font-family="'Segoe UI', 'Inter', Arial, sans-serif"
+    font-size="29"
+    font-weight="900"
+    letter-spacing="0.5"
+  >NR</text>
+</svg>

@@ -9,16 +9,19 @@ type QuickPreset struct {
 	Pattern string `json:"pattern"`
 }
 
-// DefaultMediaQuickPresets provides common movie/TV release filter pills.
+// DefaultMediaQuickPresets aligns with Mikan subtitle/resolution presets plus common movie/TV release tags.
 var DefaultMediaQuickPresets = []QuickPreset{
-	{Key: "2160p", Label: "4K / 2160P", Pattern: `2160p|\b4K\b|3840[x×]2160|\bUHD\b`},
+	{Key: "chs_jpn", Label: "简日双语", Pattern: `简日|简中双语|JPSC|CHS[&_+\-\s]?JPN|JPN[&_+\-\s]?CHS`},
+	{Key: "chs", Label: "简体/简中", Pattern: `简体|简中|简日|\bCHS\b|\bGB\b|\bJPSC\b|中字|中文字幕|中英`},
+	{Key: "chs_cht", Label: "简繁双语", Pattern: `简繁|双语字幕|CHS[&_+\-\s]?CHT|CHT[&_+\-\s]?CHS`},
+	{Key: "chs_cht_jpn", Label: "简日繁/三语", Pattern: `简日繁|简繁日|繁简日|繁日简|三语|CHS[&_+\-\s]*CHT[&_+\-\s]*JPN|JPSC[&_+\-\s]*JPTC`},
+	{Key: "cht", Label: "繁体/繁日", Pattern: `繁体|繁中|繁日|\bCHT\b|\bBIG5\b|\bJPTC\b`},
+	{Key: "soft_sub", Label: "内封", Pattern: `内封|软字幕`},
+	{Key: "hard_sub", Label: "内嵌", Pattern: `内嵌|硬字幕`},
 	{Key: "1080p", Label: "1080P", Pattern: `1080[pi]|1920[x×]1080|\bFHD\b`},
+	{Key: "2160p", Label: "4K/2160P", Pattern: `2160p|\b4K\b|3840[x×]2160|\bUHD\b`},
 	{Key: "webdl", Label: "WEB-DL", Pattern: `WEB[\s._\-]?DL|WEBRip`},
 	{Key: "bluray", Label: "BluRay / 原盘", Pattern: `Blu[\s._\-]?Ray|BDRip|BDMV|REMUX`},
-	{Key: "remux", Label: "REMUX", Pattern: `\bREMUX\b`},
-	{Key: "chs", Label: "中字 / 简繁", Pattern: `中字|中文字幕|简繁|简体|繁体|双语|国语|\bCHS\b|\bCHT\b|\bZH\b|中英`},
-	{Key: "hdr", Label: "HDR / 杜比", Pattern: `\bHDR\d*\b|DoVi|Dolby[\s._\-]?Vision|\bDV\b`},
-	{Key: "h265", Label: "H.265 / HEVC", Pattern: `H\.?265|x265|HEVC`},
 }
 
 // DefaultSettings configures global defaults for Movie/TV subscriptions.
@@ -45,12 +48,17 @@ type MediaSubscription struct {
 	PosterURL            string   `json:"posterUrl"`
 	Overview             string   `json:"overview"`
 	Keyword              string   `json:"keyword"`
+	Subgroup             string   `json:"subgroup"`
 	QuickIncludes        []string `json:"quickIncludes"`
 	IncludeRule          string   `json:"includeRule"`
 	ExcludeRule          string   `json:"excludeRule"`
 	MinSizeMB            int64    `json:"minSizeMb"`
 	MaxSizeMB            int64    `json:"maxSizeMb"`
 	TotalEpisodes        int      `json:"totalEpisodes"`
+	ManualTotalEpisodes  bool     `json:"manualTotalEpisodes"`
+	ManualTotalOverride  *bool    `json:"manualTotalOverride,omitempty"`
+	TMDBEpCheckCount     int      `json:"tmdbEpCheckCount"`
+	NextTMDBEpCheckTS    int64    `json:"nextTmdbEpCheckTs"`
 	LackEpisodes         []int    `json:"lackEpisodes"`
 	DownloadedEpisodes   []int    `json:"downloadedEpisodes"`
 	DownloadedEnclosures []string `json:"downloadedEnclosures"`

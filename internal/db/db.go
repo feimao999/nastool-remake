@@ -389,6 +389,16 @@ CREATE TABLE IF NOT EXISTS media_subscribe_history (
 CREATE INDEX IF NOT EXISTS idx_media_sub_history_finished ON media_subscribe_history(finished_at DESC);
 `,
 	},
+	{
+		version: 10,
+		name:    "media_sub_subgroup_and_ep_checks",
+		upSQL: `
+ALTER TABLE media_subscriptions ADD COLUMN subgroup TEXT NOT NULL DEFAULT '';
+ALTER TABLE media_subscriptions ADD COLUMN manual_total_episodes INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE media_subscriptions ADD COLUMN tmdb_ep_check_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE media_subscriptions ADD COLUMN next_tmdb_ep_check_ts INTEGER NOT NULL DEFAULT 0;
+`,
+	},
 }
 
 func openSQLite(dbPath string) (*sql.DB, error) {

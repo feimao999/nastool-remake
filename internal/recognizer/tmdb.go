@@ -56,10 +56,11 @@ func (c *TMDBClient) ClearCache() {
 
 // ClearSeasonCache evicts cached season details for a specific TMDB TV show.
 func (c *TMDBClient) ClearSeasonCache(tvID int) {
-	prefix := fmt.Sprintf("tv:%d:", tvID)
+	prefixPlain := fmt.Sprintf("%d:", tvID)
+	prefixTV := fmt.Sprintf("tv:%d:", tvID)
 	c.mu.Lock()
 	for k := range c.seasonCache {
-		if strings.HasPrefix(k, prefix) {
+		if strings.HasPrefix(k, prefixPlain) || strings.HasPrefix(k, prefixTV) {
 			delete(c.seasonCache, k)
 		}
 	}

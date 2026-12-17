@@ -30,6 +30,7 @@ const (
 	defaultIntervalMins = 120
 	maxDownloadRetries  = 3
 	maxTMDBEpChecks     = 3
+	tmdbEpCheckInterval = 6 * 24 * time.Hour
 )
 
 // Service manages Mikan subscriptions, RSS polling, TMDB matching, and missing-episode reports.
@@ -326,10 +327,27 @@ func (s *Service) UpdateSubscription(ctx context.Context, id string, patch Subsc
 		cur.TMDBID = patch.TMDBID
 		offsetInvalidated = true
 	}
-	if patch.TotalEpisodes >= 0 {
-		if patch.TotalEpisodes != cur.TotalEpisodes {
+	if patch.ManualTotalOverride != nil && !*patch.ManualTotalOverride {
+		// User explicitly unlocked manual total episodes -> resume periodic 6-day TMDB checks.
+		cur.ManualTotalEpisodes = false
+		cur.TMDBEpCheckCount = 0
+		cur.NextTMDBEpCheckTS = 0
+		if patch.TotalEpisodes >= 0 {
 			cur.TotalEpisodes = patch.TotalEpisodes
-			cur.ManualTotalEpisodes = patch.ManualTotalEpisodes || patch.TotalEpisodes > 0
+		}
+	} else if patch.TotalEpisodes >= 0 {
+		if patch.TotalEpisodes == 0 && cur.TotalEpisodes != 0 {
+			cur.TotalEpisodes = 0
+			cur.ManualTotalEpisodes = false
+			cur.TMDBEpCheckCount = 0
+			cur.NextTMDBEpCheckTS = 0
+		} else if patch.TotalEpisodes != cur.TotalEpisodes {
+			cur.TotalEpisodes = patch.TotalEpisodes
+			cur.ManualTotalEpisodes = true
+			cur.NextTMDBEpCheckTS = 0
+		} else if patch.ManualTotalOverride != nil && *patch.ManualTotalOverride {
+			cur.ManualTotalEpisodes = true
+			cur.NextTMDBEpCheckTS = 0
 		}
 	}
 	if patch.AirWeekday >= -1 && patch.AirWeekday <= 6 {
@@ -494,8 +512,12 @@ func (s *Service) RescrapeTMDB(ctx context.Context, id string, tmdbID, season in
 	}
 
 	sub.CachedEpOffset = nil
-	sub.TMDBEpCheckCount++
-	sub.NextTMDBEpCheckTS = time.Now().Add(6 * time.Hour).Unix()
+	if !sub.ManualTotalEpisodes {
+		sub.TMDBEpCheckCount = 1
+		sub.NextTMDBEpCheckTS = time.Now().Add(tmdbEpCheckInterval).Unix()
+	} else {
+		sub.NextTMDBEpCheckTS = 0
+	}
 	sub.UpdatedAt = time.Now().Format(time.RFC3339)
 
 	if err := s.saveSubscription(ctx, sub); err != nil {
@@ -1371,25 +1393,28 @@ func (s *Service) enrichInitialMetadata(ctx context.Context, sub *Subscription, 
 			sub.AirWeekday = wd
 		}
 	}
-	sub.TMDBEpCheckCount = 1
-	sub.NextTMDBEpCheckTS = time.Now().Add(6 * time.Hour).Unix()
+	if !sub.ManualTotalEpisodes {
+		sub.TMDBEpCheckCount = 1
+		sub.NextTMDBEpCheckTS = time.Now().Add(tmdbEpCheckInterval).Unix()
+	}
 }
 
 func (s *Service) maybeRefreshTotalEpisodes(ctx context.Context, sub *Subscription) {
 	if sub.ManualTotalEpisodes || sub.TMDBID <= 0 || s.recognizer == nil {
 		return
 	}
-	nowTS := time.Now().Unix()
-	if sub.TotalEpisodes >= 3 && sub.NextTMDBEpCheckTS > nowTS {
+	if sub.TMDBEpCheckCount >= maxTMDBEpChecks && sub.TotalEpisodes > 0 {
 		return
 	}
-	if sub.TMDBEpCheckCount >= maxTMDBEpChecks && sub.TotalEpisodes > 0 {
+	nowTS := time.Now().Unix()
+	if sub.TotalEpisodes > 0 && sub.NextTMDBEpCheckTS > nowTS {
 		return
 	}
 	tmdbKey, proxyURL := s.recognizer.LoadTMDBAndProxy(ctx)
 	if tmdbKey == "" {
 		return
 	}
+	s.recognizer.TMDB().ClearSeasonCache(sub.TMDBID)
 	detail, err := s.recognizer.TMDB().GetSeasonDetail(ctx, tmdbKey, proxyURL, sub.TMDBID, maxInt(sub.Season, 1))
 	if err != nil || detail == nil {
 		return
@@ -1398,7 +1423,11 @@ func (s *Service) maybeRefreshTotalEpisodes(ctx context.Context, sub *Subscripti
 		sub.TotalEpisodes = detail.TotalEpisodes
 	}
 	sub.TMDBEpCheckCount++
-	sub.NextTMDBEpCheckTS = time.Now().Add(6 * time.Hour).Unix()
+	if sub.TMDBEpCheckCount < maxTMDBEpChecks {
+		sub.NextTMDBEpCheckTS = time.Now().Add(tmdbEpCheckInterval).Unix()
+	} else {
+		sub.NextTMDBEpCheckTS = 0
+	}
 	_ = s.saveSubscription(ctx, *sub)
 }
 

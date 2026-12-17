@@ -1,10 +1,106 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
-    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#6366f1"/>
-      <stop offset="100%" stop-color="#3b82f6"/>
+    <!-- Primary Indigo to Electric Violet Gradient -->
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3730a3"/>
+      <stop offset="42%" stop-color="#4f46e5"/>
+      <stop offset="78%" stop-color="#7c3aed"/>
+      <stop offset="100%" stop-color="#9333ea"/>
     </linearGradient>
+
+    <!-- Soft top-left luminous glow -->
+    <radialGradient id="topGlow" cx="22%" cy="16%" r="65%">
+      <stop offset="0%" stop-color="#67e8f9" stop-opacity="0.42"/>
+      <stop offset="55%" stop-color="#818cf8" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#4f46e5" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Bottom-right subtle depth glow -->
+    <radialGradient id="botGlow" cx="85%" cy="88%" r="55%">
+      <stop offset="0%" stop-color="#c084fc" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#4f46e5" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Frosted glass card gradient -->
+    <linearGradient id="glassGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.30"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.10"/>
+    </linearGradient>
+
+    <!-- Glass card border -->
+    <linearGradient id="glassStroke" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.65"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.16"/>
+    </linearGradient>
+
+    <!-- REMAKE pill cyan-indigo highlight -->
+    <linearGradient id="pillGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#22d3ee"/>
+      <stop offset="50%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#a855f7"/>
+    </linearGradient>
+
+    <filter id="softShadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#1e1b4b" flood-opacity="0.35"/>
+    </filter>
   </defs>
-  <rect width="128" height="128" rx="28" fill="url(#g)"/>
-  <path d="M40 36h48a8 8 0 0 1 8 8v40a8 8 0 0 1-8 8H40a8 8 0 0 1-8-8V44a8 8 0 0 1 8-8zm16 16v24l22-12-22-12z" fill="#fff"/>
+
+  <!-- Rounded Square Card Base -->
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bgGrad)"/>
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#topGlow)"/>
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#botGlow)"/>
+  <!-- Subtle inner glass bevel -->
+  <rect x="20" y="20" width="472" height="472" rx="108" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="4"/>
+
+  <!-- Top Half: Translucent Glass Film + Play Card -->
+  <g filter="url(#softShadow)">
+    <rect x="128" y="66" width="256" height="198" rx="40" fill="url(#glassGrad)" stroke="url(#glassStroke)" stroke-width="3.5"/>
+
+    <!-- Left Film Sprocket Holes -->
+    <rect x="148" y="92" width="18" height="24" rx="5" fill="#ffffff" fill-opacity="0.72"/>
+    <rect x="148" y="132" width="18" height="24" rx="5" fill="#ffffff" fill-opacity="0.72"/>
+    <rect x="148" y="172" width="18" height="24" rx="5" fill="#ffffff" fill-opacity="0.72"/>
+    <rect x="148" y="212" width="18" height="24" rx="5" fill="#ffffff" fill-opacity="0.72"/>
+
+    <!-- Right Film Sprocket Holes -->
+    <rect x="346" y="92" width="18" height="24" rx="5" fill="#ffffff" fill-opacity="0.72"/>
+    <rect x="346" y="132" width="18" height="24" rx="5" fill="#ffffff" fill-opacity="0.72"/>
+    <rect x="346" y="172" width="18" height="24" rx="5" fill="#ffffff" fill-opacity="0.72"/>
+    <rect x="346" y="212" width="18" height="24" rx="5" fill="#ffffff" fill-opacity="0.72"/>
+
+    <!-- Center Inner Frame -->
+    <rect x="180" y="88" width="152" height="154" rx="22" fill="#1e1b4b" fill-opacity="0.22" stroke="#ffffff" stroke-opacity="0.24" stroke-width="2"/>
+
+    <!-- Play Triangle -->
+    <path d="M235 128 C235 122 242 119 247 122 L298 158 C303 161 303 169 298 172 L247 208 C242 211 235 208 235 202 Z" fill="#ffffff"/>
+  </g>
+
+  <!-- Bottom Half: NASTOOL bold title -->
+  <text
+    x="258"
+    y="354"
+    text-anchor="middle"
+    fill="#ffffff"
+    font-family="'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif"
+    font-size="78"
+    font-weight="900"
+    letter-spacing="4"
+    filter="url(#softShadow)"
+  >NASTOOL</text>
+
+  <!-- REMAKE Luminous Capsule Pill -->
+  <g filter="url(#softShadow)">
+    <rect x="136" y="384" width="240" height="60" rx="30" fill="url(#pillGrad)"/>
+    <rect x="138" y="386" width="236" height="56" rx="28" fill="none" stroke="#ffffff" stroke-opacity="0.45" stroke-width="2.5"/>
+    <text
+      x="259"
+      y="425"
+      text-anchor="middle"
+      fill="#0f172a"
+      font-family="'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif"
+      font-size="33"
+      font-weight="900"
+      letter-spacing="6.5"
+    >REMAKE</text>
+  </g>
 </svg>

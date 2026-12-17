@@ -5,7 +5,6 @@ import {
   AlertTriangle,
   Eye,
   EyeOff,
-  Film,
   KeyRound,
   Lock,
   ShieldAlert,
@@ -74,9 +73,11 @@ export function LoginPage({ authStatus }: LoginPageProps) {
     <div className="flex min-h-dvh items-center justify-center bg-[radial-gradient(ellipse_at_top,_rgba(99,102,241,0.2),_transparent_60%)] px-4 py-10">
       <Card className="w-full max-w-md border-[var(--color-border)] shadow-xl">
         <CardHeader className="items-center text-center pb-4">
-          <div className="mb-2 flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--color-accent)] text-white shadow-md">
-            <Film className="h-6 w-6" />
-          </div>
+          <img
+            src="/icon-192.png"
+            alt="Nastool Remake"
+            className="mb-2 h-16 w-16 rounded-2xl shadow-md"
+          />
           <div className="flex items-center gap-2">
             <CardTitle className="text-xl">Nastool Remake</CardTitle>
             {isSetup ? <Badge variant="warning">首次初始化</Badge> : null}

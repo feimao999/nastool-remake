@@ -5,7 +5,6 @@ import {
   Calendar,
   Download,
   ExternalLink,
-  Film,
   FolderSync,
   LayoutDashboard,
   LogOut,
@@ -95,9 +94,11 @@ export function AppShell({ authStatus, siteTitle = 'Nastool Remake', children }:
       <aside className="hidden w-64 shrink-0 flex-col justify-between border-r border-[var(--color-border)] bg-[var(--color-surface)]/90 p-4 backdrop-blur-md md:flex md:sticky md:top-0 md:h-dvh">
         <div className="flex flex-col gap-6">
           <div className="flex items-center gap-3 px-2 pt-1">
-            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[var(--color-accent)] text-white shadow-sm">
-              <Film className="h-5 w-5" />
-            </div>
+            <img
+              src="/icon-192.png"
+              alt={siteTitle}
+              className="h-11 w-11 shrink-0 rounded-xl shadow-sm"
+            />
             <div className="min-w-0">
               <p className="truncate text-base font-bold tracking-tight">{siteTitle}</p>
               <a
@@ -210,9 +211,11 @@ export function AppShell({ authStatus, siteTitle = 'Nastool Remake', children }:
         {/* Mobile Header */}
         <header className="sticky top-0 z-20 flex items-center justify-between border-b border-[var(--color-border)] bg-[var(--color-surface)]/90 px-4 py-3 backdrop-blur-md md:hidden">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--color-accent)] text-white">
-              <Film className="h-4 w-4" />
-            </div>
+            <img
+              src="/icon-192.png"
+              alt={siteTitle}
+              className="h-9 w-9 shrink-0 rounded-lg shadow-sm"
+            />
             <span className="text-sm font-bold">{siteTitle}</span>
             {appVersion ? (
               <a

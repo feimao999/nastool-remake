@@ -275,3 +275,106 @@ func TestSubscribeMikanParityFeatures(t *testing.T) {
 		t.Fatalf("expected history row deleted after resubscribe, got %d", len(histAfter))
 	}
 }
+
+func TestSubgroupFilterAndTMDBEpisodeCheckCadence(t *testing.T) {
+	if !MatchSubgroup("[LoliHouse] 葬送的芙莉莲 - 01 [WebRip 1080p]", "LoliHouse|桜都字幕组") {
+		t.Fatalf("expected subgroup LoliHouse to match")
+	}
+	if MatchSubgroup("[ANi] 葬送的芙莉莲 - 01 [1080P]", "LoliHouse|桜都字幕组") {
+		t.Fatalf("expected subgroup ANi not to match LoliHouse|桜都字幕组")
+	}
+	if ok, _ := MatchQuickAndRules("[LoliHouse] Demo - 01 [简日双语 1080P]", 0, "LoliHouse", []string{"chs_jpn", "1080p"}, "", "", 0, 0); !ok {
+		t.Fatalf("expected MatchQuickAndRules with Mikan presets + subgroup to match")
+	}
+
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	epCount := 2
+	tmdbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/tv/777":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 777, "name": "测试新番", "first_air_date": "2026-01-01"})
+		case "/tv/777/season/1":
+			eps := make([]map[string]any, 0, epCount)
+			for i := 1; i <= epCount; i++ {
+				eps = append(eps, map[string]any{"episode_number": i, "name": "Ep", "air_date": "2026-01-01"})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "第 1 季", "episodes": eps})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+		}
+	}))
+	defer tmdbSrv.Close()
+
+	ctx := context.Background()
+	_ = database.SetConfig(ctx, "system.basic", map[string]any{"tmdbKey": "test-key"})
+	recSvc := recognizer.NewService(database)
+	recSvc.SetTMDBBaseURL(tmdbSrv.URL)
+	svc := NewService(database, recSvc, nil, nil)
+
+	// 1. Auto total episodes: check #1 happens on create, next check scheduled +6 days.
+	sub, err := svc.CreateSubscription(ctx, MediaSubscription{
+		MediaType: "tv",
+		TMDBID:    777,
+		Season:    1,
+		Subgroup:  "LoliHouse",
+	})
+	if err != nil {
+		t.Fatalf("create sub: %v", err)
+	}
+	if sub.TotalEpisodes != 2 || sub.TMDBEpCheckCount != 1 || sub.ManualTotalEpisodes || sub.NextTMDBEpCheckTS <= 0 {
+		t.Fatalf("expected initial check count 1 & total=2, got %+v", sub)
+	}
+	if sub.Subgroup != "LoliHouse" {
+		t.Fatalf("expected subgroup LoliHouse persisted, got %q", sub.Subgroup)
+	}
+
+	// 2. Before 6 days elapsed, even if TMDB changes to 12, TotalEpisodes stays 2.
+	epCount = 12
+	checkedEarly, err := svc.CheckOneSubscription(ctx, sub.ID)
+	if err != nil {
+		t.Fatalf("early check: %v", err)
+	}
+	if checkedEarly.TotalEpisodes != 2 || checkedEarly.TMDBEpCheckCount != 1 {
+		t.Fatalf("expected no refresh before 6 days, got total=%d count=%d", checkedEarly.TotalEpisodes, checkedEarly.TMDBEpCheckCount)
+	}
+
+	// 3. Simulate 6 days passed -> check #2 updates total to 12.
+	_, _ = database.SQL().ExecContext(ctx, `UPDATE media_subscriptions SET next_tmdb_ep_check_ts = 1 WHERE id = ?`, sub.ID)
+	checkedDue, err := svc.CheckOneSubscription(ctx, sub.ID)
+	if err != nil {
+		t.Fatalf("due check #2: %v", err)
+	}
+	if checkedDue.TotalEpisodes != 12 || checkedDue.TMDBEpCheckCount != 2 {
+		t.Fatalf("expected check #2 to update total=12 count=2, got total=%d count=%d", checkedDue.TotalEpisodes, checkedDue.TMDBEpCheckCount)
+	}
+
+	// 4. Manual lock sets ManualTotalEpisodes=true and blocks further auto updates.
+	checkedDue.TotalEpisodes = 24
+	locked, err := svc.UpdateSubscription(ctx, sub.ID, checkedDue)
+	if err != nil || !locked.ManualTotalEpisodes || locked.TotalEpisodes != 24 {
+		t.Fatalf("expected manual lock total=24, got %+v err=%v", locked, err)
+	}
+	epCount = 13
+	_, _ = database.SQL().ExecContext(ctx, `UPDATE media_subscriptions SET next_tmdb_ep_check_ts = 1 WHERE id = ?`, sub.ID)
+	afterLock, err := svc.CheckOneSubscription(ctx, sub.ID)
+	if err != nil || afterLock.TotalEpisodes != 24 {
+		t.Fatalf("expected manual total=24 preserved, got %+v err=%v", afterLock, err)
+	}
+
+	// 5. Explicitly unlock manual total -> resumes auto checks on next check.
+	unlock := false
+	afterLock.ManualTotalOverride = &unlock
+	unlocked, err := svc.UpdateSubscription(ctx, sub.ID, afterLock)
+	if err != nil || unlocked.ManualTotalEpisodes || unlocked.TMDBEpCheckCount != 0 {
+		t.Fatalf("expected unlocked auto check state, got %+v err=%v", unlocked, err)
+	}
+	refreshed, err := svc.CheckOneSubscription(ctx, sub.ID)
+	if err != nil || refreshed.TotalEpisodes != 13 || refreshed.TMDBEpCheckCount != 1 {
+		t.Fatalf("expected unlocked check to refresh total=13 count=1, got %+v err=%v", refreshed, err)
+	}
+}

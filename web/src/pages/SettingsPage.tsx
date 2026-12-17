@@ -74,39 +74,24 @@ type SettingsTabId =
   | 'authentik'
   | 'appearance'
 
-const SETTINGS_GROUPS: {
-  groupLabel: string
-  items: { id: SettingsTabId; label: string; icon: typeof Sliders }[]
-}[] = [
-  {
-    groupLabel: '核心服务',
-    items: [
-      { id: 'basic', label: '基础设置', icon: Sliders },
-      { id: 'media', label: '媒体服务器', icon: Tv },
-      { id: 'downloader', label: '下载器', icon: Download },
-      { id: 'indexer', label: '内建索引器', icon: Globe },
-    ],
-  },
-  {
-    groupLabel: '媒体与通知',
-    items: [
-      { id: 'transfer', label: '整理与分类', icon: FolderCog },
-      { id: 'ai', label: 'AI 识别', icon: Bot },
-      { id: 'notify', label: '消息通知', icon: Bell },
-    ],
-  },
-  {
-    groupLabel: '系统与安全',
-    items: [
-      { id: 'backup', label: '备份恢复', icon: ArchiveRestore },
-      { id: 'security', label: '账号与安全', icon: Shield },
-      { id: 'authentik', label: 'Authentik 登录', icon: KeyRound },
-      { id: 'appearance', label: '外观与系统', icon: Palette },
-    ],
-  },
+const SETTINGS_ROW_1: { id: SettingsTabId; label: string; icon: typeof Sliders }[] = [
+  { id: 'basic', label: '基础设置', icon: Sliders },
+  { id: 'media', label: '媒体服务器', icon: Tv },
+  { id: 'downloader', label: '下载器', icon: Download },
+  { id: 'indexer', label: '内建索引器', icon: Globe },
+  { id: 'transfer', label: '整理与分类', icon: FolderCog },
+  { id: 'ai', label: 'AI 识别', icon: Bot },
 ]
 
-const SETTINGS_TABS = SETTINGS_GROUPS.flatMap((g) => g.items)
+const SETTINGS_ROW_2: { id: SettingsTabId; label: string; icon: typeof Sliders }[] = [
+  { id: 'notify', label: '消息通知', icon: Bell },
+  { id: 'backup', label: '备份恢复', icon: ArchiveRestore },
+  { id: 'security', label: '账号与安全', icon: Shield },
+  { id: 'authentik', label: 'Authentik 登录', icon: KeyRound },
+  { id: 'appearance', label: '外观与系统', icon: Palette },
+]
+
+const SETTINGS_TABS = [...SETTINGS_ROW_1, ...SETTINGS_ROW_2]
 
 function normalizeTab(raw: string | null): SettingsTabId {
   if (
@@ -166,11 +151,11 @@ export function SettingsPage() {
         </div>
       ) : null}
 
-      {/* Mobile horizontal switcher */}
+      {/* Mobile & Tablet compact horizontal switcher */}
       <div
         role="tablist"
         aria-label="系统设置分类"
-        className="flex flex-wrap gap-1.5 rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)]/80 p-2 lg:hidden"
+        className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)]/85 p-2 sm:grid-cols-3 lg:hidden"
       >
         {SETTINGS_TABS.map((tab) => {
           const Icon = tab.icon
@@ -183,78 +168,93 @@ export function SettingsPage() {
               aria-selected={selected}
               onClick={() => selectTab(tab.id)}
               className={cn(
-                'flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap',
+                'flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap',
                 selected
                   ? 'border-[var(--color-accent)] bg-[var(--color-accent)] text-white shadow-sm'
                   : 'border-transparent bg-[var(--color-elevated)]/60 text-[var(--color-muted)] hover:border-[var(--color-border)] hover:text-[var(--color-text)]',
               )}
             >
-              <Icon className="h-3.5 w-3.5" />
-              <span>{tab.label}</span>
+              <Icon className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{tab.label}</span>
             </button>
           )
         })}
       </div>
 
-      {/* Desktop two-column grouped directory + content */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[14rem_minmax(0,1fr)] lg:items-start">
-        <aside
-          role="tablist"
-          aria-label="系统设置目录"
-          aria-orientation="vertical"
-          className="hidden lg:sticky lg:top-6 lg:flex lg:flex-col lg:gap-4 rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)]/85 p-3 shadow-sm"
-        >
-          {SETTINGS_GROUPS.map((group, gi) => (
-            <div key={group.groupLabel} className={cn(gi > 0 && 'border-t border-[var(--color-border)]/70 pt-3')}>
-              <p className="mb-1.5 px-2.5 text-[11px] font-semibold tracking-wider text-[var(--color-muted)]">
-                {group.groupLabel}
-              </p>
-              <div className="flex flex-col gap-1">
-                {group.items.map((tab) => {
-                  const Icon = tab.icon
-                  const selected = activeTab === tab.id
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      role="tab"
-                      id={`tab-${tab.id}`}
-                      aria-selected={selected}
-                      onClick={() => selectTab(tab.id)}
-                      className={cn(
-                        'flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-medium transition-colors cursor-pointer whitespace-nowrap',
-                        selected
-                          ? 'bg-[var(--color-accent)] text-white shadow-sm'
-                          : 'text-[var(--color-muted)] hover:bg-[var(--color-elevated)] hover:text-[var(--color-text)]',
-                      )}
-                    >
-                      <Icon className="h-4 w-4 shrink-0" />
-                      <span className="truncate">{tab.label}</span>
-                    </button>
-                  )
-                })}
-              </div>
-            </div>
-          ))}
-        </aside>
-
-        <div
-          role="tabpanel"
-          aria-labelledby={`tab-${activeTab}`}
-          className="min-w-0 focus:outline-none"
-        >
-          {activeTab === 'basic' ? <BasicSettingsPanel /> : null}
-          {activeTab === 'media' ? <MediaSettingsPanel /> : null}
-          {activeTab === 'downloader' ? <DownloaderSettingsPanel /> : null}
-          {activeTab === 'indexer' ? <IndexerSettingsPanel /> : null}
-          {activeTab === 'transfer' ? <TransferSettingsPanel /> : null}
-          {activeTab === 'ai' ? <AISettingsPanel /> : null}
-          {activeTab === 'notify' ? <NotificationsPanel /> : null}
-          {activeTab === 'backup' ? <BackupPanel /> : null}
-          {activeTab === 'security' ? <SecuritySettingsPanel /> : null}
-          {activeTab === 'authentik' ? <AuthentikSettingsPanel /> : null}
-          {activeTab === 'appearance' ? <AppearanceSettingsPanel /> : null}
+      {/* Desktop two-row equal-width aligned horizontal grid navigation (6 + 5) */}
+      <nav
+        role="tablist"
+        aria-label="系统设置分类"
+        className="hidden flex-col gap-2 rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)]/85 p-2.5 shadow-sm lg:flex"
+      >
+        <div className="grid grid-cols-6 gap-2">
+          {SETTINGS_ROW_1.map((tab) => {
+            const Icon = tab.icon
+            const selected = activeTab === tab.id
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                id={`tab-${tab.id}`}
+                aria-selected={selected}
+                onClick={() => selectTab(tab.id)}
+                className={cn(
+                  'flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-sm font-medium transition-all cursor-pointer whitespace-nowrap',
+                  selected
+                    ? 'border-[var(--color-accent)] bg-[var(--color-accent)] text-white shadow-sm'
+                    : 'border-transparent bg-[var(--color-elevated)]/55 text-[var(--color-muted)] hover:border-[var(--color-border)] hover:bg-[var(--color-elevated)] hover:text-[var(--color-text)]',
+                )}
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                <span className="truncate">{tab.label}</span>
+              </button>
+            )
+          })}
         </div>
+        <div className="grid grid-cols-5 gap-2">
+          {SETTINGS_ROW_2.map((tab) => {
+            const Icon = tab.icon
+            const selected = activeTab === tab.id
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                id={`tab-${tab.id}`}
+                aria-selected={selected}
+                onClick={() => selectTab(tab.id)}
+                className={cn(
+                  'flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-sm font-medium transition-all cursor-pointer whitespace-nowrap',
+                  selected
+                    ? 'border-[var(--color-accent)] bg-[var(--color-accent)] text-white shadow-sm'
+                    : 'border-transparent bg-[var(--color-elevated)]/55 text-[var(--color-muted)] hover:border-[var(--color-border)] hover:bg-[var(--color-elevated)] hover:text-[var(--color-text)]',
+                )}
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                <span className="truncate">{tab.label}</span>
+              </button>
+            )
+          })}
+        </div>
+      </nav>
+
+      <div
+        role="tabpanel"
+        aria-labelledby={`tab-${activeTab}`}
+        className="min-w-0 focus:outline-none"
+      >
+        {activeTab === 'basic' ? <BasicSettingsPanel /> : null}
+        {activeTab === 'media' ? <MediaSettingsPanel /> : null}
+        {activeTab === 'downloader' ? <DownloaderSettingsPanel /> : null}
+        {activeTab === 'indexer' ? <IndexerSettingsPanel /> : null}
+        {activeTab === 'transfer' ? <TransferSettingsPanel /> : null}
+        {activeTab === 'ai' ? <AISettingsPanel /> : null}
+        {activeTab === 'notify' ? <NotificationsPanel /> : null}
+        {activeTab === 'backup' ? <BackupPanel /> : null}
+        {activeTab === 'security' ? <SecuritySettingsPanel /> : null}
+        {activeTab === 'authentik' ? <AuthentikSettingsPanel /> : null}
+        {activeTab === 'appearance' ? <AppearanceSettingsPanel /> : null}
       </div>
     </div>
   )

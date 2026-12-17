@@ -568,6 +568,7 @@ func (s *Server) handlePreviewSubscribeItem(w http.ResponseWriter, r *http.Reque
 	}
 	var body struct {
 		Force         bool     `json:"force"`
+		Subgroup      *string  `json:"subgroup"`
 		QuickIncludes []string `json:"quickIncludes"`
 		IncludeRule   *string  `json:"includeRule"`
 		ExcludeRule   *string  `json:"excludeRule"`
@@ -575,7 +576,7 @@ func (s *Server) handlePreviewSubscribeItem(w http.ResponseWriter, r *http.Reque
 		MaxSizeMB     *int64   `json:"maxSizeMb"`
 	}
 	_ = decodeJSON(r, &body)
-	res, err := s.subscribe.PreviewIndexerResources(r.Context(), id, body.Force, body.QuickIncludes, body.IncludeRule, body.ExcludeRule, body.MinSizeMB, body.MaxSizeMB)
+	res, err := s.subscribe.PreviewIndexerResources(r.Context(), id, body.Force, body.Subgroup, body.QuickIncludes, body.IncludeRule, body.ExcludeRule, body.MinSizeMB, body.MaxSizeMB)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "subscribe_preview_failed", err.Error())
 		return

@@ -62,6 +62,7 @@ type Subscription struct {
 	AirWeekday           int             `json:"airWeekday"` // 0=Sun..6=Sat, -1=unknown
 	TotalEpisodes        int             `json:"totalEpisodes"`
 	ManualTotalEpisodes  bool            `json:"manualTotalEpisodes"`
+	ManualTotalOverride  *bool           `json:"manualTotalOverride,omitempty"`
 	TMDBEpCheckCount     int             `json:"tmdbEpCheckCount"`
 	NextTMDBEpCheckTS    int64           `json:"nextTmdbEpCheckTs"`
 	AutoComplete         bool            `json:"autoComplete"`

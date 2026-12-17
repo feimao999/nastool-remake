@@ -76,8 +76,42 @@ func (s *Service) SaveDefaultSettings(ctx context.Context, next DefaultSettings)
 	return next, nil
 }
 
-// MatchQuickAndRules evaluates quick filter presets + custom include/exclude regex + size bounds.
-func MatchQuickAndRules(title string, sizeBytes int64, quickIncludes []string, includeRule, excludeRule string, minMB, maxMB int64) (bool, string) {
+// MatchSubgroup checks whether title matches an optional subgroup/fansub filter.
+// Supports multiple group names separated by `|`, `,`, `、`, or `;` (case-insensitive).
+func MatchSubgroup(title, subgroup string) bool {
+	sg := strings.TrimSpace(subgroup)
+	if sg == "" {
+		return true
+	}
+	lowerTitle := strings.ToLower(title)
+	parts := strings.FieldsFunc(sg, func(r rune) bool {
+		return r == '|' || r == ',' || r == '，' || r == '、' || r == ';' || r == '；'
+	})
+	matchedAny := false
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		matchedAny = true
+		if strings.Contains(lowerTitle, strings.ToLower(p)) {
+			return true
+		}
+	}
+	if !matchedAny {
+		return true
+	}
+	if re, err := regexp.Compile("(?i)" + sg); err == nil && re.MatchString(title) {
+		return true
+	}
+	return false
+}
+
+// MatchQuickAndRules evaluates subgroup filter + quick filter presets + custom include/exclude regex + size bounds.
+func MatchQuickAndRules(title string, sizeBytes int64, subgroup string, quickIncludes []string, includeRule, excludeRule string, minMB, maxMB int64) (bool, string) {
+	if !MatchSubgroup(title, subgroup) {
+		return false, "未命中字幕组：" + strings.TrimSpace(subgroup)
+	}
 	if len(quickIncludes) > 0 {
 		presetMap := make(map[string]QuickPreset, len(DefaultMediaQuickPresets))
 		for _, p := range DefaultMediaQuickPresets {
@@ -155,6 +189,7 @@ func (s *Service) PreviewIndexerResources(
 	ctx context.Context,
 	id int64,
 	force bool,
+	overrideSubgroup *string,
 	overrideQuick []string,
 	overrideInclude, overrideExclude *string,
 	overrideMinMB, overrideMaxMB *int64,
@@ -167,6 +202,10 @@ func (s *Service) PreviewIndexerResources(
 		return IndexerPreviewResponse{Items: []IndexerPreviewItem{}, Warning: "内建索引器服务未启用"}, nil
 	}
 
+	sg := sub.Subgroup
+	if overrideSubgroup != nil {
+		sg = strings.TrimSpace(*overrideSubgroup)
+	}
 	quick := sub.QuickIncludes
 	if overrideQuick != nil {
 		quick = overrideQuick
@@ -271,7 +310,7 @@ func (s *Service) PreviewIndexerResources(
 			item.MatchedShow = pSeason == targetSeason && matchesSubName(hit.Title, parsedTitle, &sub)
 		}
 
-		ruleOK, ruleReason := MatchQuickAndRules(hit.Title, hit.SizeBytes, quick, inc, exc, minMB, maxMB)
+		ruleOK, ruleReason := MatchQuickAndRules(hit.Title, hit.SizeBytes, sg, quick, inc, exc, minMB, maxMB)
 		item.FilterMatch = ruleOK
 		item.FilterReason = ruleReason
 

@@ -1,10 +1,8 @@
 import { FormEvent, useId, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link } from 'react-router-dom'
 import {
   Archive,
   BookmarkPlus,
-  Calendar,
   CheckCircle2,
   CheckSquare,
   Download,
@@ -13,6 +11,7 @@ import {
   Film,
   History,
   Lightbulb,
+  LightbulbOff,
   ListChecks,
   Pause,
   Play,
@@ -21,7 +20,7 @@ import {
   RotateCcw,
   Rss,
   Search,
-  SlidersHorizontal,
+  Settings2,
   Trash2,
   Tv,
   X,
@@ -53,9 +52,27 @@ type SubTab = 'media' | 'completed' | 'rss' | 'history'
 type DetailTab = 'base' | 'preview' | 'missing'
 type PreviewStatusFilter = 'all' | 'will_download' | 'downloaded' | 'skipped' | 'filtered'
 
+function matchSubgroupLive(title: string, subgroup: string): boolean {
+  const sg = subgroup.trim()
+  if (!sg) return true
+  const lower = title.toLowerCase()
+  const parts = sg
+    .split(/[|,，、;；]+/)
+    .map((p) => p.trim())
+    .filter(Boolean)
+  if (parts.length === 0) return true
+  if (parts.some((p) => lower.includes(p.toLowerCase()))) return true
+  try {
+    return new RegExp(sg, 'i').test(title)
+  } catch {
+    return false
+  }
+}
+
 function matchQuickAndCustomLive(
   title: string,
   sizeBytes: number,
+  subgroup: string,
   quickKeys: string[],
   presets: SubscribeQuickPreset[],
   includeRule: string,
@@ -63,6 +80,9 @@ function matchQuickAndCustomLive(
   minSizeMb: number,
   maxSizeMb: number,
 ): { ok: boolean; reason: string } {
+  if (!matchSubgroupLive(title, subgroup)) {
+    return { ok: false, reason: `未命中字幕组：${subgroup.trim()}` }
+  }
   for (const key of quickKeys) {
     const preset = presets.find((p) => p.key === key)
     if (!preset) continue
@@ -131,6 +151,7 @@ export function SubscribePage() {
     season: 1,
     totalEpisodes: 0,
     keyword: '',
+    subgroup: '',
     quickIncludes: [] as string[],
     includeRule: '',
     excludeRule: '',
@@ -268,6 +289,7 @@ export function SubscribePage() {
       keepFilterInputs && prev
         ? {
             ...updated,
+            subgroup: prev.subgroup,
             quickIncludes: prev.quickIncludes,
             includeRule: prev.includeRule,
             excludeRule: prev.excludeRule,
@@ -311,7 +333,7 @@ export function SubscribePage() {
   })
 
   const saveEditSubMutation = useMutation({
-    mutationFn: async (opts: { closeOnDone: boolean }) => {
+    mutationFn: async (opts: { closeOnDone: boolean; label?: string }) => {
       if (!editSub) throw new Error('无待保存数据')
       const saved = await apiRequest<MediaSubscription>(`/api/subscribe/items/${editSub.id}`, {
         method: 'PUT',
@@ -321,15 +343,15 @@ export function SubscribePage() {
           autoCompleteOverride: editSub.autoComplete,
         }),
       })
-      return { saved, closeOnDone: opts.closeOnDone }
+      return { saved, closeOnDone: opts.closeOnDone, label: opts.label }
     },
-    onSuccess: ({ saved, closeOnDone }) => {
+    onSuccess: ({ saved, closeOnDone, label }) => {
       syncUpdatedSub(saved)
       if (closeOnDone) {
         detailDlgRef.current?.close()
         flash(`已保存《${saved.name}》配置`)
       } else {
-        setDialogFeedback({ ok: true, msg: '过滤规则已保存' })
+        setDialogFeedback({ ok: true, msg: label ? `${label}已保存` : '配置已保存' })
       }
     },
     onError: (err: Error) => setDialogFeedback({ ok: false, msg: err.message }),
@@ -570,6 +592,7 @@ export function SubscribePage() {
       season: 1,
       totalEpisodes: 0,
       keyword: '',
+      subgroup: '',
       quickIncludes: defaults?.defaultQuickIncludes ? [...defaults.defaultQuickIncludes] : [],
       includeRule: defaults?.defaultIncludeRule || '',
       excludeRule: defaults?.defaultExcludeRule || '',
@@ -659,6 +682,7 @@ export function SubscribePage() {
       const rule = matchQuickAndCustomLive(
         it.title,
         it.sizeBytes,
+        editSub.subgroup ?? '',
         editSub.quickIncludes ?? [],
         presets,
         editSub.includeRule ?? '',
@@ -730,15 +754,8 @@ export function SubscribePage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Link
-            to="/calendar"
-            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-xs font-medium hover:border-[var(--color-accent)]"
-          >
-            <Calendar className="h-4 w-4" />
-            订阅日历
-          </Link>
           <Button variant="outline" size="sm" onClick={openDefaults}>
-            <SlidersHorizontal className="h-4 w-4" />
+            <Settings2 className="h-4 w-4" />
             全局设置
           </Button>
           <Button
@@ -750,20 +767,7 @@ export function SubscribePage() {
             }}
           >
             <CheckSquare className="h-4 w-4" />
-            批量选择
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setShowHidden((v) => !v)}
-            title={showHidden ? '隐藏已折叠的订阅' : `显示已隐藏的订阅 (${hiddenCount})`}
-            aria-label={showHidden ? '隐藏已折叠的订阅' : '显示已隐藏的订阅'}
-            className={cn(
-              showHidden &&
-                'border-amber-400/70 bg-amber-400/20 text-[light-dark(#b45309,#fde047)] hover:bg-amber-400/30',
-            )}
-          >
-            <Lightbulb className="h-4 w-4" />
+            {batchMode ? '退出批量' : '批量选择'}
           </Button>
           <Button variant="outline" size="sm" onClick={() => openAddTask()}>
             <Rss className="h-4 w-4" />
@@ -773,6 +777,24 @@ export function SubscribePage() {
             <Plus className="h-4 w-4" />
             添加订阅
           </Button>
+          <button
+            type="button"
+            onClick={() => setShowHidden((v) => !v)}
+            aria-label={showHidden ? '隐藏已隐藏的订阅' : '显示已隐藏的订阅'}
+            title={
+              showHidden
+                ? `已点亮：正在显示隐藏订阅（共 ${hiddenCount} 项），点击关闭`
+                : `显示被隐藏的订阅（当前隐藏 ${hiddenCount} 项）`
+            }
+            className={cn(
+              'inline-flex h-8 w-8 items-center justify-center rounded-xl border transition-colors cursor-pointer',
+              showHidden
+                ? 'border-amber-400 bg-amber-400 text-slate-950 shadow-sm hover:bg-amber-300'
+                : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-muted)] hover:border-amber-400/70 hover:text-amber-500',
+            )}
+          >
+            {showHidden ? <Lightbulb className="h-4 w-4" /> : <LightbulbOff className="h-4 w-4" />}
+          </button>
         </div>
       </div>
 
@@ -997,6 +1019,7 @@ export function SubscribePage() {
                         ) : (
                           <Badge variant="danger">仅订阅</Badge>
                         )}
+                        {item.subgroup ? <Badge variant="default">{item.subgroup}</Badge> : null}
                         {item.hidden ? <Badge variant="warning">已隐藏</Badge> : null}
                         {item.tmdbId > 0 ? <Badge variant="outline">TMDB {item.tmdbId}</Badge> : null}
                         {item.overEdition ? <Badge variant="warning">洗版</Badge> : null}
@@ -1386,7 +1409,7 @@ export function SubscribePage() {
           </div>
 
           <div>
-            <span className="mb-1.5 block text-xs text-[var(--color-muted)]">默认快捷过滤胶囊</span>
+            <span className="mb-1.5 block text-xs text-[var(--color-muted)]">默认快捷过滤</span>
             <div className="flex flex-wrap gap-1.5">
               {presets.map((p) => {
                 const active = defaultsForm.defaultQuickIncludes.includes(p.key)
@@ -1603,7 +1626,18 @@ export function SubscribePage() {
           </div>
 
           <div>
-            <span className="mb-1.5 block text-xs text-[var(--color-muted)]">快捷过滤胶囊（可选）</span>
+            <label className="mb-1 block text-xs text-[var(--color-muted)]">
+              过滤字幕组（可选，多个用 | 分隔）
+            </label>
+            <Input
+              value={addForm.subgroup}
+              onChange={(e) => setAddForm({ ...addForm, subgroup: e.target.value })}
+              placeholder="例如：LoliHouse|桜都字幕组（留空不限）"
+            />
+          </div>
+
+          <div>
+            <span className="mb-1.5 block text-xs text-[var(--color-muted)]">快捷过滤（可选）</span>
             <div className="flex flex-wrap gap-1.5">
               {presets.map((p) => {
                 const active = addForm.quickIncludes.includes(p.key)
@@ -1843,14 +1877,41 @@ export function SubscribePage() {
                         />
                       </div>
                       <div>
-                        <label className="mb-1 block text-xs text-[var(--color-muted)]">总集数</label>
+                        <div className="mb-1 flex items-center justify-between gap-1 text-xs text-[var(--color-muted)]">
+                          <span>总集数</span>
+                          {editSub.manualTotalEpisodes ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditSub({
+                                  ...editSub,
+                                  manualTotalEpisodes: false,
+                                  manualTotalOverride: false,
+                                })
+                              }
+                              className="cursor-pointer text-[11px] text-[var(--color-accent)] hover:underline"
+                            >
+                              已固定 · 恢复自动
+                            </button>
+                          ) : (
+                            <span className="text-[11px]">
+                              每6天校对 ({Math.min(editSub.tmdbEpCheckCount || 0, 3)}/3)
+                            </span>
+                          )}
+                        </div>
                         <Input
                           type="number"
                           min={0}
                           value={editSub.totalEpisodes || 0}
-                          onChange={(e) =>
-                            setEditSub({ ...editSub, totalEpisodes: Number(e.target.value) || 0 })
-                          }
+                          onChange={(e) => {
+                            const val = Number(e.target.value) || 0
+                            setEditSub({
+                              ...editSub,
+                              totalEpisodes: val,
+                              manualTotalEpisodes: val > 0,
+                              manualTotalOverride: val > 0,
+                            })
+                          }}
                         />
                       </div>
                     </>
@@ -1865,6 +1926,17 @@ export function SubscribePage() {
                       placeholder="替代片名检索"
                     />
                   </div>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs text-[var(--color-muted)]">
+                    过滤字幕组（可选，多个用 | 分隔）
+                  </label>
+                  <Input
+                    value={editSub.subgroup ?? ''}
+                    onChange={(e) => setEditSub({ ...editSub, subgroup: e.target.value })}
+                    placeholder="例如：LoliHouse|桜都字幕组（留空不限）"
+                  />
                 </div>
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -1949,8 +2021,19 @@ export function SubscribePage() {
                   <Button type="button" variant="ghost" onClick={() => detailDlgRef.current?.close()}>
                     取消
                   </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={saveEditSubMutation.isPending}
+                    onClick={() => {
+                      setDialogFeedback(null)
+                      saveEditSubMutation.mutate({ closeOnDone: false, label: '配置' })
+                    }}
+                  >
+                    {saveEditSubMutation.isPending ? '保存中...' : '保存'}
+                  </Button>
                   <Button type="submit" disabled={saveEditSubMutation.isPending}>
-                    {saveEditSubMutation.isPending ? '保存中...' : '保存修改'}
+                    {saveEditSubMutation.isPending ? '保存中...' : '保存退出'}
                   </Button>
                 </div>
               </form>
@@ -1990,7 +2073,15 @@ export function SubscribePage() {
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                    <div>
+                      <label className="mb-1 block text-xs text-[var(--color-muted)]">过滤字幕组（多个用 | 分隔）</label>
+                      <Input
+                        value={editSub.subgroup ?? ''}
+                        onChange={(e) => setEditSub({ ...editSub, subgroup: e.target.value })}
+                        placeholder="例如：LoliHouse|桜都字幕组"
+                      />
+                    </div>
                     <div>
                       <label className="mb-1 block text-xs text-[var(--color-muted)]">自定义包含词（正则）</label>
                       <Input
@@ -2086,7 +2177,7 @@ export function SubscribePage() {
                         disabled={saveEditSubMutation.isPending}
                         onClick={() => {
                           setDialogFeedback(null)
-                          saveEditSubMutation.mutate({ closeOnDone: false })
+                          saveEditSubMutation.mutate({ closeOnDone: false, label: '过滤规则' })
                         }}
                       >
                         保存过滤规则
