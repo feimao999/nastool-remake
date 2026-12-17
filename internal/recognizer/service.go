@@ -395,12 +395,13 @@ func (s *Service) RecognizeWithOptions(ctx context.Context, input string, hintTM
 	// Helper to run two-phase AI recognition (extract clean queries -> TMDB lookup -> AI select).
 	runAIRecognition := func(modeLabel string) (*RecognizeResult, bool) {
 		normAI := NormalizeAIConfig(aiCfg)
+		aiInput := SanitizeAIInput(input)
 		if !normAI.CompactLog {
 			s.logAI("INFO", "[%s] 输入: %q | 规则预解析: title=%q year=%q type=%s queries=%v | 模型: %s/%s | 原生联网=%v Tavily=%v",
-				modeLabel, input, parsed.Title, parsed.Year, parsed.Type, parsed.SearchQueries,
+				modeLabel, aiInput, parsed.Title, parsed.Year, parsed.Type, parsed.SearchQueries,
 				normAI.Provider, normAI.Model, normAI.WebSearch && normAI.Provider != "local", normAI.TavilyEnabled && normAI.TavilyAPIKey != "")
 		}
-		extracted, err := s.ai.ExtractMediaName(aiCtx, aiCfg, proxy, input)
+		extracted, err := s.ai.ExtractMediaName(aiCtx, aiCfg, proxy, aiInput)
 		if err != nil {
 			res.Warnings = append(res.Warnings, "AI 第一阶段解析失败: "+err.Error())
 			return nil, false
@@ -466,7 +467,7 @@ func (s *Service) RecognizeWithOptions(ctx context.Context, input string, hintTM
 		if len(top) > 12 {
 			top = top[:12]
 		}
-		sel, err := s.ai.SelectTMDBCandidate(aiCtx, aiCfg, proxy, input, extracted, top)
+		sel, err := s.ai.SelectTMDBCandidate(aiCtx, aiCfg, proxy, aiInput, extracted, top)
 		if err != nil {
 			res.Warnings = append(res.Warnings, "AI 候选匹配失败: "+err.Error())
 			return nil, false

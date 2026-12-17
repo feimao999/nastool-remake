@@ -60,6 +60,7 @@ type Subscription struct {
 	BackdropURL          string          `json:"backdropUrl"`
 	Overview             string          `json:"overview"`
 	AirWeekday           int             `json:"airWeekday"` // 0=Sun..6=Sat, -1=unknown
+	StartEpisode         int             `json:"startEpisode"`
 	TotalEpisodes        int             `json:"totalEpisodes"`
 	ManualTotalEpisodes  bool            `json:"manualTotalEpisodes"`
 	ManualTotalOverride  *bool           `json:"manualTotalOverride,omitempty"`

@@ -76,11 +76,63 @@ var defaultProviderModels = map[string]string{
 }
 
 var (
-	thinkTagRe     = regexp.MustCompile(`(?is)<think>.*?</think>`)
-	fencedJSONRe   = regexp.MustCompile("(?is)```(?:json)?\\s*(\\{.*?\\})\\s*```")
-	jsonNoNoiseRe  = regexp.MustCompile(`(?i)\.(mp4|mkv|ts|iso|rmvb|avi|mov|mpeg|mpg|wmv|m4v|flv|srt|ass|ssa)$`)
-	crcOrBracketRe = regexp.MustCompile(`(?i)[\[\(][0-9a-f]{8}[\]\)]|\[[^\]]*\]`)
+	thinkTagRe         = regexp.MustCompile(`(?is)<think>.*?</think>`)
+	fencedJSONRe       = regexp.MustCompile("(?is)```(?:json)?\\s*(\\{.*?\\})\\s*```")
+	jsonNoNoiseRe      = regexp.MustCompile(`(?i)\.(mp4|mkv|ts|iso|rmvb|avi|mov|mpeg|mpg|wmv|m4v|flv|srt|ass|ssa)$`)
+	crcOrBracketRe     = regexp.MustCompile(`(?i)[\[\(][0-9a-f]{8}[\]\)]|\[[^\]]*\]`)
+	tavilySeasonEpRe   = regexp.MustCompile(`(?i)\bS\d{1,2}\s*E\d{1,4}(?:\s*[-~]\s*E?\d{1,4})?(?:v\d+)?\b`)
+	tavilyDashEpRe     = regexp.MustCompile(`(?i)(?:\s+[-~]\s*|\s+EP?)\d{1,4}(?:v\d+)?(?:\s|$)`)
+	tavilyCNEpRe       = regexp.MustCompile(`第\s*\d{1,4}\s*[集话話期]`)
+	tavilyTechNoiseRe  = regexp.MustCompile(`(?i)\b(2160p|1080p|720p|480p|4k|uhd|webrip|web-dl|webdl|bdrip|bluray|blu-ray|remux|hdtv|hevc|avc|x265|x264|h265|h264|10bit|8bit|aac|flac|ac3|dts|ddp[\d.]*|atmos|hdr10\+?|hdr|dv|dolby|srtx?\d*|assx?\d*|chs|cht|jpn|eng|multi)\b`)
+	winDriveSegmentRe  = regexp.MustCompile(`^[A-Za-z]:$`)
+	genericStorageDirs = map[string]bool{
+		"downloads": true, "download": true, "complete": true, "completed": true,
+		"incomplete": true, "downloading": true, "media": true, "data": true,
+		"mnt": true, "share": true, "volume1": true, "volume2": true, "volume3": true,
+		"vol1": true, "vol2": true, "video": true, "videos": true,
+		"tv": true, "tvs": true, "movie": true, "movies": true, "anime": true, "animes": true,
+		"qbittorrent": true, "qbt": true, "transmission": true, "bt": true, "pt": true,
+		"tmp": true, "temp": true, "config": true, "nas": true, "nastool": true,
+		"jellyfin": true, "emby": true, "plex": true, "sync": true, "link": true, "links": true,
+	}
 )
+
+// SanitizeAIInput strips leading storage/download root path prefixes (such as "/downloads/downloads/")
+// while preserving meaningful torrent folder names and filenames, and avoiding damage to titles
+// containing " / " (like bilingual fansub titles).
+func SanitizeAIInput(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	isAbsPath := strings.HasPrefix(s, "/") || strings.HasPrefix(s, "\\") ||
+		(len(s) >= 3 && ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')) && s[1] == ':' && (s[2] == '/' || s[2] == '\\'))
+	// If it is not a filesystem path and contains spaced slashes ("Title A / Title B"), leave intact.
+	if !isAbsPath && strings.Contains(s, " / ") {
+		return s
+	}
+	if !isAbsPath && !strings.ContainsAny(s, `/\`) {
+		return s
+	}
+	norm := strings.ReplaceAll(s, "\\", "/")
+	parts := strings.Split(norm, "/")
+	clean := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" || p == "." || winDriveSegmentRe.MatchString(p) {
+			continue
+		}
+		clean = append(clean, p)
+	}
+	if len(clean) == 0 {
+		return s
+	}
+	// Trim only leading generic mount/download root directories, keeping at least the filename.
+	for len(clean) > 1 && genericStorageDirs[strings.ToLower(clean[0])] {
+		clean = clean[1:]
+	}
+	return strings.Join(clean, "/")
+}
 
 // AIExtractResult holds structured fields extracted by AI from a filename/torrent title.
 type AIExtractResult struct {
@@ -1152,9 +1204,26 @@ func extractJSON(raw string) (string, bool) {
 }
 
 func buildTavilyQuery(source string) string {
-	q := jsonNoNoiseRe.ReplaceAllString(strings.TrimSpace(source), "")
-	q = crcOrBracketRe.ReplaceAllString(q, " ")
-	q = multiSpaceRe.ReplaceAllString(strings.TrimSpace(q), " ")
+	cleaned := SanitizeAIInput(source)
+	// When cleaned still contains directory segments (e.g. "ShowFolder/Season 1/01.mkv"),
+	// prefer the leaf filename if it carries real title text, otherwise fall back to the parent folder.
+	candidate := cleaned
+	if strings.Contains(cleaned, "/") && !strings.Contains(cleaned, " / ") {
+		segs := strings.Split(cleaned, "/")
+		leaf := cleanTavilyText(segs[len(segs)-1])
+		if len([]rune(leaf)) >= 3 && !isPureDigitsOrEpisode(leaf) {
+			candidate = segs[len(segs)-1]
+		} else {
+			for i := len(segs) - 2; i >= 0; i-- {
+				p := cleanTavilyText(segs[i])
+				if len([]rune(p)) >= 2 && !isPureDigitsOrEpisode(p) && !plainSeasonDir.MatchString(strings.TrimSpace(segs[i])) {
+					candidate = segs[i]
+					break
+				}
+			}
+		}
+	}
+	q := cleanTavilyText(candidate)
 	if q == "" {
 		return ""
 	}
@@ -1169,6 +1238,31 @@ func buildTavilyQuery(source string) string {
 		q += " 中文 译名 TMDB"
 	}
 	return q
+}
+
+func cleanTavilyText(s string) string {
+	q := jsonNoNoiseRe.ReplaceAllString(strings.TrimSpace(s), "")
+	q = crcOrBracketRe.ReplaceAllString(q, " ")
+	q = tavilySeasonEpRe.ReplaceAllString(q, " ")
+	q = tavilyDashEpRe.ReplaceAllString(q, " ")
+	q = tavilyCNEpRe.ReplaceAllString(q, " ")
+	q = tavilyTechNoiseRe.ReplaceAllString(q, " ")
+	q = strings.ReplaceAll(q, "_", " ")
+	q = strings.Trim(multiSpaceRe.ReplaceAllString(strings.TrimSpace(q), " "), "-–—·. ")
+	return strings.TrimSpace(q)
+}
+
+func isPureDigitsOrEpisode(s string) bool {
+	s = strings.TrimSpace(strings.ToLower(s))
+	if s == "" {
+		return true
+	}
+	for _, r := range s {
+		if !(unicode.IsDigit(r) || r == 'e' || r == 'p' || r == 's' || r == 'v' || r == '-' || r == ' ' || r == '.') {
+			return false
+		}
+	}
+	return true
 }
 
 func buildHTTPClient(targetURL, proxyURL string, timeout time.Duration) *http.Client {

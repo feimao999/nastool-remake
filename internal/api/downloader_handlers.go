@@ -9,6 +9,7 @@ import (
 	"github.com/feimao999/nastool-remake/internal/auth"
 	"github.com/feimao999/nastool-remake/internal/downloader"
 	"github.com/feimao999/nastool-remake/internal/logbus"
+	"github.com/feimao999/nastool-remake/internal/recognizer"
 	"github.com/feimao999/nastool-remake/internal/transfer"
 )
 
@@ -18,10 +19,25 @@ func NewDownloaderMonitorHandler(xfer *transfer.Service, bus *logbus.Bus) downlo
 		if xfer == nil {
 			return downloader.MonitorTransferOutcome{Message: "文件整理服务未初始化"}
 		}
-		rep, err := xfer.TransferPath(ctx, transfer.TransferRequest{
-			SourcePath: task.SourcePath,
-			Mode:       transfer.Mode(task.TransferMode),
-		})
+		req := transfer.TransferRequest{
+			SourcePath:      task.SourcePath,
+			RecognitionRoot: task.SaveRoot,
+			Mode:            transfer.Mode(task.TransferMode),
+		}
+		if task.Hint != nil && task.Hint.TMDBID > 0 {
+			req.TMDBID = task.Hint.TMDBID
+			if mt := strings.TrimSpace(task.Hint.MediaType); mt != "" {
+				req.MediaType = recognizer.MediaType(mt)
+			}
+			if task.Hint.Season > 0 && req.MediaType != recognizer.MediaTypeMovie {
+				req.HintSeason = task.Hint.Season
+			}
+			if bus != nil {
+				bus.Info("transfer", fmt.Sprintf("[监控下载器:%s] 《%s》命中订阅直通记录，直接锁定 TMDB #%d（跳过 AI 盲猜）",
+					task.ClientName, task.Name, task.Hint.TMDBID))
+			}
+		}
+		rep, err := xfer.TransferPath(ctx, req)
 		if err != nil {
 			if bus != nil {
 				bus.Warn("transfer", fmt.Sprintf("[监控下载器:%s] 《%s》转移失败：%v", task.ClientName, task.Name, err))

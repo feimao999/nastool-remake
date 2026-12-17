@@ -196,11 +196,12 @@ func (w *Watcher) flushDue(ctx context.Context) {
 		}
 		rename := ev.rule.RenameEnabled
 		if _, err := w.svc.TransferPath(ctx, TransferRequest{
-			SourcePath:    ev.filePath,
-			TargetDir:     ev.rule.TargetDir,
-			UnknownDir:    ev.rule.UnknownDir,
-			Mode:          ev.rule.Mode,
-			RenameEnabled: &rename,
+			SourcePath:      ev.filePath,
+			RecognitionRoot: ev.rule.SourceDir,
+			TargetDir:       ev.rule.TargetDir,
+			UnknownDir:      ev.rule.UnknownDir,
+			Mode:            ev.rule.Mode,
+			RenameEnabled:   &rename,
 		}); err != nil {
 			slog.Warn("watcher transfer failed", "path", ev.filePath, "err", err)
 		}
@@ -218,11 +219,12 @@ func (w *Watcher) pollCompatDirs(ctx context.Context, rules []SyncDir) {
 			}
 			rename := r.RenameEnabled
 			_, _ = w.svc.TransferPath(ctx, TransferRequest{
-				SourcePath:    p,
-				TargetDir:     r.TargetDir,
-				UnknownDir:    r.UnknownDir,
-				Mode:          r.Mode,
-				RenameEnabled: &rename,
+				SourcePath:      p,
+				RecognitionRoot: r.SourceDir,
+				TargetDir:       r.TargetDir,
+				UnknownDir:      r.UnknownDir,
+				Mode:            r.Mode,
+				RenameEnabled:   &rename,
 			})
 			return nil
 		})

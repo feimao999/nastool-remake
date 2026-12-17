@@ -154,7 +154,7 @@ func (s *Service) ListSubscriptions(ctx context.Context) ([]Subscription, error)
 	rows, err := s.db.SQL().QueryContext(ctx, `
 		SELECT id, bangumi_id, subgroup_id, name, raw_name, subgroup_name, rss_url, bangumi_url,
 		       tmdb_id, year, season, poster_url, backdrop_url, overview, air_weekday,
-		       total_episodes, manual_total_episodes, tmdb_ep_check_count, next_tmdb_ep_check_ts,
+		       start_episode, total_episodes, manual_total_episodes, tmdb_ep_check_count, next_tmdb_ep_check_ts,
 		       auto_complete, disable_offset, offset_value, hidden, cached_ep_offset_json, enabled, interval_minutes,
 		       quick_includes_json, custom_include, custom_exclude, save_path, category, tags, downloader_id,
 		       downloaded_enclosures_json, downloaded_episodes_json, episode_versions_json, failed_enclosures_json,
@@ -182,7 +182,7 @@ func (s *Service) GetSubscription(ctx context.Context, id string) (Subscription,
 	row := s.db.SQL().QueryRowContext(ctx, `
 		SELECT id, bangumi_id, subgroup_id, name, raw_name, subgroup_name, rss_url, bangumi_url,
 		       tmdb_id, year, season, poster_url, backdrop_url, overview, air_weekday,
-		       total_episodes, manual_total_episodes, tmdb_ep_check_count, next_tmdb_ep_check_ts,
+		       start_episode, total_episodes, manual_total_episodes, tmdb_ep_check_count, next_tmdb_ep_check_ts,
 		       auto_complete, disable_offset, offset_value, hidden, cached_ep_offset_json, enabled, interval_minutes,
 		       quick_includes_json, custom_include, custom_exclude, save_path, category, tags, downloader_id,
 		       downloaded_enclosures_json, downloaded_episodes_json, episode_versions_json, failed_enclosures_json,
@@ -236,6 +236,9 @@ func (s *Service) CreateOrPush(ctx context.Context, input Subscription) (sub Sub
 	}
 	if sub.Season <= 0 {
 		sub.Season = 1
+	}
+	if sub.StartEpisode < 1 {
+		sub.StartEpisode = 1
 	}
 	if sub.IntervalMinutes <= 0 {
 		sub.IntervalMinutes = defaults.IntervalMinutes
@@ -327,27 +330,38 @@ func (s *Service) UpdateSubscription(ctx context.Context, id string, patch Subsc
 		cur.TMDBID = patch.TMDBID
 		offsetInvalidated = true
 	}
+	if patch.StartEpisode > 0 {
+		cur.StartEpisode = patch.StartEpisode
+	}
+	restoredAutoTotal := false
 	if patch.ManualTotalOverride != nil && !*patch.ManualTotalOverride {
-		// User explicitly unlocked manual total episodes -> resume periodic 6-day TMDB checks.
+		// User explicitly unlocked manual total episodes -> reset & immediately refetch from TMDB.
 		cur.ManualTotalEpisodes = false
 		cur.TMDBEpCheckCount = 0
 		cur.NextTMDBEpCheckTS = 0
+		cur.TotalEpisodes = 0
+		restoredAutoTotal = true
+	} else if patch.ManualTotalOverride != nil && *patch.ManualTotalOverride {
+		// Explicit manual lock (including 0 = infinite episodes that never auto-complete or get overwritten).
 		if patch.TotalEpisodes >= 0 {
 			cur.TotalEpisodes = patch.TotalEpisodes
 		}
-	} else if patch.TotalEpisodes >= 0 {
-		if patch.TotalEpisodes == 0 && cur.TotalEpisodes != 0 {
-			cur.TotalEpisodes = 0
-			cur.ManualTotalEpisodes = false
-			cur.TMDBEpCheckCount = 0
-			cur.NextTMDBEpCheckTS = 0
-		} else if patch.TotalEpisodes != cur.TotalEpisodes {
-			cur.TotalEpisodes = patch.TotalEpisodes
-			cur.ManualTotalEpisodes = true
-			cur.NextTMDBEpCheckTS = 0
-		} else if patch.ManualTotalOverride != nil && *patch.ManualTotalOverride {
-			cur.ManualTotalEpisodes = true
-			cur.NextTMDBEpCheckTS = 0
+		cur.ManualTotalEpisodes = true
+		cur.NextTMDBEpCheckTS = 0
+	} else if patch.TotalEpisodes >= 0 && patch.TotalEpisodes != cur.TotalEpisodes {
+		cur.TotalEpisodes = patch.TotalEpisodes
+		cur.ManualTotalEpisodes = true
+		cur.NextTMDBEpCheckTS = 0
+	}
+	if restoredAutoTotal && cur.TMDBID > 0 && s.recognizer != nil {
+		tmdbKey, proxyURL := s.recognizer.LoadTMDBAndProxy(ctx)
+		if tmdbKey != "" {
+			s.recognizer.TMDB().ClearSeasonCache(cur.TMDBID)
+			if detail, derr := s.recognizer.TMDB().GetSeasonDetail(ctx, tmdbKey, proxyURL, cur.TMDBID, maxInt(cur.Season, 1)); derr == nil && detail != nil && detail.TotalEpisodes > 0 {
+				cur.TotalEpisodes = detail.TotalEpisodes
+				cur.TMDBEpCheckCount = 1
+				cur.NextTMDBEpCheckTS = time.Now().Add(tmdbEpCheckInterval).Unix()
+			}
 		}
 	}
 	if patch.AirWeekday >= -1 && patch.AirWeekday <= 6 {
@@ -583,6 +597,9 @@ func (s *Service) FetchRSSPreview(ctx context.Context, subID string, override *S
 	if sub.Season <= 0 {
 		sub.Season = 1
 	}
+	if sub.StartEpisode < 1 {
+		sub.StartEpisode = 1
+	}
 
 	defaults, _ := s.GetDefaultSettings(ctx)
 	proxyURL := s.effectiveProxy(ctx, defaults)
@@ -680,6 +697,10 @@ func (s *Service) CheckOne(ctx context.Context, id string) (int, error) {
 		}
 		sea, ep := ExtractEpisode(it.Title, sub.Season)
 		adjSea, adjEp := s.applyEpisodeOffset(ctx, &sub, sea, ep)
+		startEp := maxInt(sub.StartEpisode, 1)
+		if adjEp > 0 && adjEp < startEp {
+			continue
+		}
 		epKey := FormatEpisodeKey(adjSea, adjEp)
 		rev := ExtractRevisionVersion(it.Title)
 		if epKey != "" && rev > bestRevByEp[epKey] {
@@ -720,12 +741,26 @@ func (s *Service) CheckOne(ctx context.Context, id string) (int, error) {
 		}
 		dlID := firstNonEmpty(sub.DownloaderID, defaults.DefaultDownloaderID)
 		savePath := firstNonEmpty(sub.SavePath, defaults.DefaultSavePath)
+		var hint *downloader.DownloadHintInput
+		if sub.TMDBID > 0 {
+			hint = &downloader.DownloadHintInput{
+				Title:      c.item.Title,
+				Enclosure:  c.item.Enclosure,
+				SourceType: "mikan",
+				SourceID:   sub.ID,
+				MediaType:  "anime",
+				TMDBID:     sub.TMDBID,
+				Season:     maxInt(sub.Season, 1),
+				ProxyURL:   proxyURL,
+			}
+		}
 		pushErr := s.downloader.AddWithDefaults(ctx, downloader.AddTorrentRequest{
 			DownloaderID: dlID,
 			URLs:         c.item.Enclosure,
 			SavePath:     savePath,
 			Category:     sub.Category,
 			Tags:         sub.Tags,
+			Hint:         hint,
 		})
 		if pushErr != nil {
 			var cdErr *downloader.CooldownError
@@ -863,12 +898,27 @@ func (s *Service) DownloadSingleItem(ctx context.Context, id, enclosure, title s
 	defaults, _ := s.GetDefaultSettings(ctx)
 	dlID := firstNonEmpty(sub.DownloaderID, defaults.DefaultDownloaderID)
 	savePath := firstNonEmpty(sub.SavePath, defaults.DefaultSavePath)
+	proxyURL := s.effectiveProxy(ctx, defaults)
+	var hint *downloader.DownloadHintInput
+	if sub.TMDBID > 0 {
+		hint = &downloader.DownloadHintInput{
+			Title:      title,
+			Enclosure:  enclosure,
+			SourceType: "mikan",
+			SourceID:   sub.ID,
+			MediaType:  "anime",
+			TMDBID:     sub.TMDBID,
+			Season:     maxInt(sub.Season, 1),
+			ProxyURL:   proxyURL,
+		}
+	}
 	if err := s.downloader.AddWithDefaults(ctx, downloader.AddTorrentRequest{
 		DownloaderID: dlID,
 		URLs:         enclosure,
 		SavePath:     savePath,
 		Category:     sub.Category,
 		Tags:         sub.Tags,
+		Hint:         hint,
 	}); err != nil {
 		return Subscription{}, err
 	}
@@ -1096,16 +1146,18 @@ func (s *Service) CheckMissing(ctx context.Context, id string) (MissingReport, e
 	}
 
 	today := time.Now().Format("2006-01-02")
+	startEp := maxInt(sub.StartEpisode, 1)
 	if len(tmdbEps) > 0 {
 		for _, tep := range tmdbEps {
 			epNum := tep.EpisodeNumber
 			aired := tep.AirDate == "" || tep.AirDate <= today
 			inLib := libSet[epNum]
 			downloaded := dlSet[epNum]
-			missing := aired && !inLib && !downloaded
+			belowStart := epNum < startEp
+			missing := aired && !inLib && !downloaded && !belowStart
 			if aired {
 				report.AiredEpisodes++
-				if !inLib {
+				if !inLib && !belowStart {
 					report.LibraryMissingEpisodes = append(report.LibraryMissingEpisodes, epNum)
 				}
 			}
@@ -1152,14 +1204,15 @@ func (s *Service) CheckMissing(ctx context.Context, id string) (MissingReport, e
 	for epNum := 1; epNum <= maxSlot; epNum++ {
 		inLib := libSet[epNum]
 		downloaded := dlSet[epNum]
-		missing := !inLib && !downloaded
+		belowStart := epNum < startEp
+		missing := !inLib && !downloaded && !belowStart
 		if downloaded {
 			report.DownloadedCount++
 		}
 		if inLib {
 			report.LibraryCount++
 		}
-		if !inLib {
+		if !inLib && !belowStart {
 			report.LibraryMissingEpisodes = append(report.LibraryMissingEpisodes, epNum)
 		}
 		if missing {
@@ -1435,7 +1488,21 @@ func (s *Service) shouldAutoComplete(sub Subscription, defaults DefaultSettings)
 	if !sub.Enabled || !sub.AutoComplete || !defaults.AutoComplete {
 		return false
 	}
-	if sub.TotalEpisodes <= 0 || len(sub.DownloadedEpisodes) < sub.TotalEpisodes {
+	if sub.TotalEpisodes <= 0 {
+		return false
+	}
+	startEp := maxInt(sub.StartEpisode, 1)
+	needed := sub.TotalEpisodes - startEp + 1
+	if needed <= 0 {
+		return false
+	}
+	inRange := 0
+	for _, key := range sub.DownloadedEpisodes {
+		if _, ep := parseCanonicalEpKey(key); ep >= startEp && ep <= sub.TotalEpisodes {
+			inRange++
+		}
+	}
+	if inRange < needed {
 		return false
 	}
 	// Guard against week-1 TMDB placeholders with only 1-2 episodes until checked 3 times.
@@ -1500,15 +1567,15 @@ func (s *Service) insertSubscription(ctx context.Context, sub Subscription) erro
 		INSERT INTO mikan_subscriptions (
 			id, bangumi_id, subgroup_id, name, raw_name, subgroup_name, rss_url, bangumi_url,
 			tmdb_id, year, season, poster_url, backdrop_url, overview, air_weekday,
-			total_episodes, manual_total_episodes, tmdb_ep_check_count, next_tmdb_ep_check_ts,
+			start_episode, total_episodes, manual_total_episodes, tmdb_ep_check_count, next_tmdb_ep_check_ts,
 			auto_complete, disable_offset, offset_value, hidden, cached_ep_offset_json, enabled, interval_minutes,
 			quick_includes_json, custom_include, custom_exclude, save_path, category, tags, downloader_id,
 			downloaded_enclosures_json, downloaded_episodes_json, episode_versions_json, failed_enclosures_json,
 			download_count, last_check_at, last_error, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		sub.ID, sub.BangumiID, sub.SubgroupID, sub.Name, sub.RawName, sub.SubgroupName, sub.RSSURL, sub.BangumiURL,
 		sub.TMDBID, sub.Year, sub.Season, sub.PosterURL, sub.BackdropURL, sub.Overview, sub.AirWeekday,
-		sub.TotalEpisodes, boolToInt(sub.ManualTotalEpisodes), sub.TMDBEpCheckCount, sub.NextTMDBEpCheckTS,
+		maxInt(sub.StartEpisode, 1), sub.TotalEpisodes, boolToInt(sub.ManualTotalEpisodes), sub.TMDBEpCheckCount, sub.NextTMDBEpCheckTS,
 		boolToInt(sub.AutoComplete), boolToInt(sub.DisableOffset), sub.OffsetValue, boolToInt(sub.Hidden), cachedOffJSON, boolToInt(sub.Enabled), sub.IntervalMinutes,
 		string(qiJSON), sub.CustomInclude, sub.CustomExclude, sub.SavePath, sub.Category, sub.Tags, strings.TrimSpace(sub.DownloaderID),
 		string(dlEncJSON), string(dlEpJSON), string(epVerJSON), string(failJSON),
@@ -1535,7 +1602,7 @@ func (s *Service) saveSubscription(ctx context.Context, sub Subscription) error 
 		UPDATE mikan_subscriptions SET
 			bangumi_id=?, subgroup_id=?, name=?, raw_name=?, subgroup_name=?, rss_url=?, bangumi_url=?,
 			tmdb_id=?, year=?, season=?, poster_url=?, backdrop_url=?, overview=?, air_weekday=?,
-			total_episodes=?, manual_total_episodes=?, tmdb_ep_check_count=?, next_tmdb_ep_check_ts=?,
+			start_episode=?, total_episodes=?, manual_total_episodes=?, tmdb_ep_check_count=?, next_tmdb_ep_check_ts=?,
 			auto_complete=?, disable_offset=?, offset_value=?, hidden=?, cached_ep_offset_json=?, enabled=?, interval_minutes=?,
 			quick_includes_json=?, custom_include=?, custom_exclude=?, save_path=?, category=?, tags=?, downloader_id=?,
 			downloaded_enclosures_json=?, downloaded_episodes_json=?, episode_versions_json=?, failed_enclosures_json=?,
@@ -1543,7 +1610,7 @@ func (s *Service) saveSubscription(ctx context.Context, sub Subscription) error 
 		WHERE id = ?`,
 		sub.BangumiID, sub.SubgroupID, sub.Name, sub.RawName, sub.SubgroupName, sub.RSSURL, sub.BangumiURL,
 		sub.TMDBID, sub.Year, sub.Season, sub.PosterURL, sub.BackdropURL, sub.Overview, sub.AirWeekday,
-		sub.TotalEpisodes, boolToInt(sub.ManualTotalEpisodes), sub.TMDBEpCheckCount, sub.NextTMDBEpCheckTS,
+		maxInt(sub.StartEpisode, 1), sub.TotalEpisodes, boolToInt(sub.ManualTotalEpisodes), sub.TMDBEpCheckCount, sub.NextTMDBEpCheckTS,
 		boolToInt(sub.AutoComplete), boolToInt(sub.DisableOffset), sub.OffsetValue, boolToInt(sub.Hidden), cachedOffJSON, boolToInt(sub.Enabled), sub.IntervalMinutes,
 		string(qiJSON), sub.CustomInclude, sub.CustomExclude, sub.SavePath, sub.Category, sub.Tags, strings.TrimSpace(sub.DownloaderID),
 		string(dlEncJSON), string(dlEpJSON), string(epVerJSON), string(failJSON),
@@ -1563,7 +1630,7 @@ func scanSubscription(r rowScanner) (Subscription, error) {
 	err := r.Scan(
 		&sub.ID, &sub.BangumiID, &sub.SubgroupID, &sub.Name, &sub.RawName, &sub.SubgroupName, &sub.RSSURL, &sub.BangumiURL,
 		&sub.TMDBID, &sub.Year, &sub.Season, &sub.PosterURL, &sub.BackdropURL, &sub.Overview, &sub.AirWeekday,
-		&sub.TotalEpisodes, &manualTotal, &sub.TMDBEpCheckCount, &sub.NextTMDBEpCheckTS,
+		&sub.StartEpisode, &sub.TotalEpisodes, &manualTotal, &sub.TMDBEpCheckCount, &sub.NextTMDBEpCheckTS,
 		&autoComplete, &disableOffset, &sub.OffsetValue, &hidden, &cachedOffJSON, &enabled, &sub.IntervalMinutes,
 		&qiJSON, &sub.CustomInclude, &sub.CustomExclude, &sub.SavePath, &sub.Category, &sub.Tags, &sub.DownloaderID,
 		&dlEncJSON, &dlEpJSON, &epVerJSON, &failJSON,
@@ -1574,6 +1641,9 @@ func scanSubscription(r rowScanner) (Subscription, error) {
 			return Subscription{}, errors.New("未找到该 Mikan 订阅")
 		}
 		return Subscription{}, err
+	}
+	if sub.StartEpisode < 1 {
+		sub.StartEpisode = 1
 	}
 	sub.ManualTotalEpisodes = manualTotal == 1
 	sub.AutoComplete = autoComplete == 1

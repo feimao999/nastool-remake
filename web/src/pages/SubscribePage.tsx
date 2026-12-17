@@ -2,6 +2,8 @@ import { FormEvent, useCallback, useId, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Archive,
+  ArrowDown,
+  ArrowUp,
   BookmarkPlus,
   CheckCircle2,
   CheckSquare,
@@ -234,7 +236,8 @@ export function SubscribePage() {
     year: '',
     tmdbId: 0,
     season: 1,
-    totalEpisodes: 0,
+    startEpisode: 1,
+    totalEpisodesInput: '',
     keyword: '',
     subgroup: '',
     quickIncludes: [] as string[],
@@ -276,8 +279,18 @@ export function SubscribePage() {
   const [editSub, setEditSub] = useState<MediaSubscription | null>(null)
   const [detailTab, setDetailTab] = useState<DetailTab>('base')
   const [previewFilter, setPreviewFilter] = useState<PreviewStatusFilter>('all')
+  const [previewSortOrder, setPreviewSortOrder] = useState<'asc' | 'desc'>('asc')
+  const [selectedPreviewSites, setSelectedPreviewSites] = useState<string[]>([])
   const [previewForceTick, setPreviewForceTick] = useState(0)
   const [inspectSeason, setInspectSeason] = useState<number>(1)
+
+  // Dedicated Generic RSS Resource Browser Dialog
+  const rssBrowseDlgRef = useRef<HTMLDialogElement>(null)
+  const rssBrowseTitleId = useId()
+  const [browsingRssTask, setBrowsingRssTask] = useState<RSSTask | null>(null)
+  const [rssBrowseSearch, setRssBrowseSearch] = useState('')
+  const [rssBrowseFilter, setRssBrowseFilter] = useState<'all' | 'match' | 'processed' | 'excluded'>('all')
+  const [rssBrowseSort, setRssBrowseSort] = useState<'newest' | 'oldest'>('newest')
 
   // Add/Edit Custom RSS Task dialog
   const rssDlgRef = useRef<HTMLDialogElement>(null)
@@ -288,7 +301,7 @@ export function SubscribePage() {
     rssUrl: '',
     format: 'xml',
     mode: 'R',
-    recognizeEnabled: true,
+    recognizeEnabled: false,
     includeRule: '',
     excludeRule: '',
     minSizeMb: 0,
@@ -425,15 +438,24 @@ export function SubscribePage() {
   })
 
   const createSubMutation = useMutation({
-    mutationFn: () =>
-      apiRequest<MediaSubscription>('/api/subscribe/items', {
+    mutationFn: () => {
+      const rawTotal = addForm.totalEpisodesInput.trim()
+      const hasExplicitTotal = rawTotal !== ''
+      const parsedTotal = hasExplicitTotal ? Math.max(0, Number(rawTotal) || 0) : 0
+      const { totalEpisodesInput: _unused, ...rest } = addForm
+      void _unused
+      return apiRequest<MediaSubscription>('/api/subscribe/items', {
         method: 'POST',
         body: JSON.stringify({
-          ...addForm,
+          ...rest,
+          startEpisode: Math.max(1, addForm.startEpisode || 1),
+          totalEpisodes: parsedTotal,
+          manualTotalOverride: hasExplicitTotal ? true : false,
           enabledOverride: addForm.enabled,
           autoCompleteOverride: addForm.autoComplete,
         }),
-      }),
+      })
+    },
     onSuccess: (saved) => {
       void qc.invalidateQueries({ queryKey: ['subscribe-items'] })
       void qc.invalidateQueries({ queryKey: ['subscribe-calendar'] })
@@ -694,6 +716,64 @@ export function SubscribePage() {
     onError: flashErr,
   })
 
+  const rssBrowseQuery = useQuery({
+    queryKey: ['rss-task-browse', browsingRssTask?.id],
+    enabled: Boolean(browsingRssTask?.id),
+    staleTime: 60_000,
+    queryFn: () =>
+      apiRequest<{ items: RSSPreviewItem[]; task?: RSSTask }>(
+        `/api/rss/tasks/${browsingRssTask!.id}/preview?skipRecognize=1`,
+        { method: 'POST' },
+      ),
+  })
+
+  const rssBrowseDownloadMutation = useMutation({
+    mutationFn: (it: RSSPreviewItem) => {
+      if (!browsingRssTask) throw new Error('未选择 RSS 任务')
+      return apiRequest<{ ok: boolean; message: string }>(
+        `/api/rss/tasks/${browsingRssTask.id}/download`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            title: it.title,
+            enclosure: it.enclosure,
+            link: it.link,
+            sizeBytes: it.sizeBytes,
+          }),
+        },
+      )
+    },
+    onSuccess: (_res, it) => {
+      if (browsingRssTask) {
+        qc.setQueryData<{ items: RSSPreviewItem[]; task?: RSSTask }>(
+          ['rss-task-browse', browsingRssTask.id],
+          (old) =>
+            old
+              ? {
+                  ...old,
+                  items: old.items.map((x) =>
+                    x.enclosure === it.enclosure && x.title === it.title
+                      ? { ...x, processed: true }
+                      : x,
+                  ),
+                }
+              : old,
+        )
+      }
+      void qc.invalidateQueries({ queryKey: ['rss-history'] })
+      flash(`已推送《${it.title}》到下载器`)
+    },
+    onError: flashErr,
+  })
+
+  function openBrowseRssTask(task: RSSTask) {
+    setBrowsingRssTask(task)
+    setRssBrowseSearch('')
+    setRssBrowseFilter('all')
+    setRssBrowseSort('newest')
+    rssBrowseDlgRef.current?.showModal()
+  }
+
   function openAddMedia() {
     setAddForm({
       mediaType: 'tv',
@@ -701,7 +781,8 @@ export function SubscribePage() {
       year: '',
       tmdbId: 0,
       season: 1,
-      totalEpisodes: 0,
+      startEpisode: 1,
+      totalEpisodesInput: '',
       keyword: '',
       subgroup: defaults?.defaultSubgroup || '',
       quickIncludes: defaults?.defaultQuickIncludes ? [...defaults.defaultQuickIncludes] : [],
@@ -737,10 +818,13 @@ export function SubscribePage() {
     setActiveSub(item)
     setEditSub({
       ...item,
+      startEpisode: Math.max(1, item.startEpisode || 1),
       quickIncludes: item.quickIncludes ? [...item.quickIncludes] : [],
     })
     setDetailTab(initialTab)
     setPreviewFilter('all')
+    setPreviewSortOrder('asc')
+    setSelectedPreviewSites([])
     setPreviewForceTick(0)
     setInspectSeason(item.season || 1)
     detailDlgRef.current?.showModal()
@@ -757,7 +841,7 @@ export function SubscribePage() {
         rssUrl: '',
         format: 'xml',
         mode: 'R',
-        recognizeEnabled: true,
+        recognizeEnabled: false,
         includeRule: '',
         excludeRule: '',
         minSizeMb: 0,
@@ -806,6 +890,11 @@ export function SubscribePage() {
         dlEncSet.has(it.enclosure) ||
         (activeSub.mediaType === 'tv' && it.episodes?.length === 1 && dlEpSet.has(it.episodes[0]))
 
+      const startEp = Math.max(1, editSub.startEpisode || 1)
+      const eps = it.episodes ?? []
+      const allBelowStart =
+        activeSub.mediaType === 'tv' && startEp > 1 && eps.length > 0 && eps.every((e) => e < startEp)
+
       let status: SubscribeIndexerPreviewItem['status'] = 'will_download'
       let filterReason = rule.reason
       if (isDl) {
@@ -815,13 +904,18 @@ export function SubscribePage() {
       } else if (!it.matchedShow) {
         status = 'skipped'
         if (!filterReason) filterReason = '片名或季号不匹配当前订阅'
+      } else if (allBelowStart) {
+        status = 'skipped'
+        filterReason = `低于起始集数（从第 ${startEp} 集起）`
       } else if (
         activeSub.mediaType === 'tv' &&
-        (it.episodes?.length ?? 0) > 0 &&
+        eps.length > 0 &&
         !activeSub.overEdition
       ) {
-        const needsAny = (it.episodes ?? []).some(
-          (ep) => lackSet.has(ep) || (activeSub.lackEpisodes?.length ?? 0) === 0,
+        const needsAny = eps.some(
+          (ep) =>
+            ep >= startEp &&
+            (lackSet.has(ep) || (activeSub.lackEpisodes?.length ?? 0) === 0 || activeSub.totalEpisodes === 0),
         )
         if (!needsAny) {
           status = 'skipped'
@@ -838,18 +932,84 @@ export function SubscribePage() {
     })
   }, [previewQuery.data?.items, activeSub, editSub, presets])
 
+  const previewSiteCounts = useMemo(() => {
+    const map = new Map<string, number>()
+    for (const it of livePreviewItems) {
+      const site = (it.siteName || '未知站点').trim()
+      map.set(site, (map.get(site) ?? 0) + 1)
+    }
+    return Array.from(map.entries())
+      .map(([site, count]) => ({ site, count }))
+      .sort((a, b) => b.count - a.count || a.site.localeCompare(b.site))
+  }, [livePreviewItems])
+
+  const siteFilteredPreviewItems = useMemo(() => {
+    if (selectedPreviewSites.length === 0) return livePreviewItems
+    const allowed = new Set(selectedPreviewSites)
+    return livePreviewItems.filter((it) => allowed.has((it.siteName || '未知站点').trim()))
+  }, [livePreviewItems, selectedPreviewSites])
+
   const previewCounts = useMemo(() => {
     const counts = { will_download: 0, downloaded: 0, skipped: 0, filtered: 0 }
-    for (const it of livePreviewItems) {
+    for (const it of siteFilteredPreviewItems) {
       counts[it.status]++
     }
     return counts
-  }, [livePreviewItems])
+  }, [siteFilteredPreviewItems])
 
   const shownPreviewItems = useMemo(() => {
-    if (previewFilter === 'all') return livePreviewItems
-    return livePreviewItems.filter((it) => it.status === previewFilter)
-  }, [livePreviewItems, previewFilter])
+    const base =
+      previewFilter === 'all'
+        ? siteFilteredPreviewItems
+        : siteFilteredPreviewItems.filter((it) => it.status === previewFilter)
+    const groupOrder: Record<SubscribeIndexerPreviewItem['status'], number> = {
+      will_download: 0,
+      downloaded: 1,
+      skipped: 2,
+      filtered: 3,
+    }
+    const dir = previewSortOrder === 'asc' ? 1 : -1
+    return base
+      .map((it, idx) => ({ it, idx }))
+      .sort((a, b) => {
+        if (groupOrder[a.it.status] !== groupOrder[b.it.status]) {
+          return groupOrder[a.it.status] - groupOrder[b.it.status]
+        }
+        if (activeSub?.mediaType === 'tv') {
+          const epA = a.it.episodes && a.it.episodes.length > 0 ? a.it.episodes[0] : 999999
+          const epB = b.it.episodes && b.it.episodes.length > 0 ? b.it.episodes[0] : 999999
+          if (epA !== epB) return (epA - epB) * dir
+        }
+        return (a.idx - b.idx) * dir
+      })
+      .map((x) => x.it)
+  }, [siteFilteredPreviewItems, previewFilter, previewSortOrder, activeSub?.mediaType])
+
+  const rssBrowseItems = useMemo(() => {
+    const raw = rssBrowseQuery.data?.items ?? []
+    const q = rssBrowseSearch.trim().toLowerCase()
+    const filtered = raw.filter((it) => {
+      if (q && !it.title.toLowerCase().includes(q)) return false
+      if (rssBrowseFilter === 'processed') return it.processed
+      if (rssBrowseFilter === 'match') return it.filterMatch && !it.processed
+      if (rssBrowseFilter === 'excluded') return !it.filterMatch && !it.processed
+      return true
+    })
+    return rssBrowseSort === 'newest' ? filtered : [...filtered].reverse()
+  }, [rssBrowseQuery.data?.items, rssBrowseSearch, rssBrowseFilter, rssBrowseSort])
+
+  const rssBrowseCounts = useMemo(() => {
+    const raw = rssBrowseQuery.data?.items ?? []
+    let match = 0
+    let processed = 0
+    let excluded = 0
+    for (const it of raw) {
+      if (it.processed) processed++
+      else if (it.filterMatch) match++
+      else excluded++
+    }
+    return { total: raw.length, match, processed, excluded }
+  }, [rssBrowseQuery.data?.items])
 
   const toggleSelect = (id: number) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
@@ -1133,6 +1293,12 @@ export function SubscribePage() {
                         {item.hidden ? <Badge variant="warning">已隐藏</Badge> : null}
                         {item.tmdbId > 0 ? <Badge variant="outline">TMDB {item.tmdbId}</Badge> : null}
                         {item.overEdition ? <Badge variant="warning">洗版</Badge> : null}
+                        {item.mediaType === 'tv' && (item.startEpisode || 1) > 1 ? (
+                          <Badge variant="outline">第{item.startEpisode}集起</Badge>
+                        ) : null}
+                        {item.mediaType === 'tv' && item.totalEpisodes === 0 && item.manualTotalEpisodes ? (
+                          <Badge variant="outline">无限集</Badge>
+                        ) : null}
                       </div>
 
                       <div className="mt-2.5 space-y-1 text-xs text-[var(--color-muted)]">
@@ -1140,7 +1306,9 @@ export function SubscribePage() {
                           <>
                             <div className="flex items-center justify-between gap-2">
                               <span>
-                                已推 {item.downloadedEpisodes?.length ?? 0} / {item.totalEpisodes > 0 ? `${item.totalEpisodes} 集` : '未知总集数'}
+                                {item.totalEpisodes > 0
+                                  ? `已推 ${item.downloadedEpisodes?.length ?? 0} / ${item.totalEpisodes} 集`
+                                  : `已推 ${item.downloadedEpisodes?.length ?? 0} 集`}
                               </span>
                               <span>
                                 缺集{' '}
@@ -1156,28 +1324,28 @@ export function SubscribePage() {
                                 </span>
                               </span>
                             </div>
-                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--color-elevated)]">
-                              <div
-                                className={cn(
-                                  'h-full rounded-full transition-all',
-                                  item.enabled || item.state === 'completed'
-                                    ? 'bg-[var(--color-accent)]'
-                                    : 'bg-rose-400/75',
-                                )}
-                                style={{
-                                  width: `${
-                                    item.totalEpisodes > 0
-                                      ? Math.min(
+                            {item.totalEpisodes > 0 ? (
+                              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--color-elevated)]">
+                                <div
+                                  className={cn(
+                                    'h-full rounded-full transition-all',
+                                    item.enabled || item.state === 'completed'
+                                      ? 'bg-[var(--color-accent)]'
+                                      : 'bg-rose-400/75',
+                                  )}
+                                  style={{
+                                    width: `${Math.min(
+                                      100,
+                                      Math.round(
+                                        ((item.downloadedEpisodes?.length ?? 0) /
+                                          Math.max(1, item.totalEpisodes - Math.max(1, item.startEpisode || 1) + 1)) *
                                           100,
-                                          Math.round(
-                                            ((item.downloadedEpisodes?.length ?? 0) / item.totalEpisodes) * 100,
-                                          ),
-                                        )
-                                      : 0
-                                  }%`,
-                                }}
-                              />
-                            </div>
+                                      ),
+                                    )}%`,
+                                  }}
+                                />
+                              </div>
+                            ) : null}
                           </>
                         ) : (
                           <p>
@@ -1338,23 +1506,34 @@ export function SubscribePage() {
                 <CardContent className="flex flex-wrap items-center justify-between gap-4 p-4">
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="font-semibold">{t.name}</h3>
-                      <Badge variant={t.enabled ? 'success' : 'warning'}>
-                        {t.enabled ? '运行中' : '已暂停'}
+                      <button
+                        type="button"
+                        onClick={() => openBrowseRssTask(t)}
+                        className="cursor-pointer text-left font-semibold hover:text-[var(--color-accent)]"
+                        title="点击浏览 RSS 全部资源"
+                      >
+                        {t.name}
+                      </button>
+                      <Badge variant={t.enabled ? 'success' : 'outline'}>
+                        {t.enabled ? '自动下载中' : '仅手动浏览'}
                       </Badge>
                       <Badge variant="outline">
                         {t.mode === 'R' ? '仅匹配我的订阅' : '符合规则即下载'}
                       </Badge>
-                      <Badge variant="outline">每 {t.intervalMinutes} 分钟</Badge>
+                      {t.enabled ? <Badge variant="outline">每 {t.intervalMinutes} 分钟</Badge> : null}
                     </div>
                     <p className="truncate font-mono text-xs text-[var(--color-muted)]">{t.rssUrl}</p>
                     <p className="text-xs text-[var(--color-muted)]">
-                      {t.lastRunAt ? `上次：${formatRelativeTime(t.lastRunAt)}` : '尚未执行'}
+                      {t.lastRunAt ? `上次巡检：${formatRelativeTime(t.lastRunAt)}` : '尚未自动巡检'}
                       {t.lastStatus ? ` · ${t.lastStatus}` : ''}
                     </p>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
+                    <Button size="sm" onClick={() => openBrowseRssTask(t)}>
+                      <Eye className="h-3.5 w-3.5" />
+                      浏览资源
+                    </Button>
                     <Button
                       size="sm"
                       variant="outline"
@@ -1365,7 +1544,8 @@ export function SubscribePage() {
                       立即巡检
                     </Button>
                     <Button size="sm" variant="outline" onClick={() => openAddTask(t)}>
-                      编辑 / 预览
+                      <Pencil className="h-3.5 w-3.5" />
+                      编辑
                     </Button>
                     <Button
                       size="sm"
@@ -1754,14 +1934,24 @@ export function SubscribePage() {
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs text-[var(--color-muted)]">总集数（0自动）</label>
+                  <label className="mb-1 block text-xs text-[var(--color-muted)]">起始集数</label>
+                  <Input
+                    type="number"
+                    min={1}
+                    value={addForm.startEpisode}
+                    onChange={(e) =>
+                      setAddForm({ ...addForm, startEpisode: Math.max(1, Number(e.target.value) || 1) })
+                    }
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs text-[var(--color-muted)]">总集数（0无限）</label>
                   <Input
                     type="number"
                     min={0}
-                    value={addForm.totalEpisodes}
-                    onChange={(e) =>
-                      setAddForm({ ...addForm, totalEpisodes: Number(e.target.value) || 0 })
-                    }
+                    placeholder="自动"
+                    value={addForm.totalEpisodesInput}
+                    onChange={(e) => setAddForm({ ...addForm, totalEpisodesInput: e.target.value })}
                   />
                 </div>
               </>
@@ -1973,7 +2163,7 @@ export function SubscribePage() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
                   <div>
                     <label className="mb-1 block text-xs text-[var(--color-muted)]">TMDB ID</label>
                     <Input
@@ -1998,46 +2188,77 @@ export function SubscribePage() {
                         />
                       </div>
                       <div>
+                        <label className="mb-1 block text-xs text-[var(--color-muted)]">起始集数</label>
+                        <Input
+                          type="number"
+                          min={1}
+                          value={editSub.startEpisode || 1}
+                          onChange={(e) =>
+                            setEditSub({
+                              ...editSub,
+                              startEpisode: Math.max(1, Number(e.target.value) || 1),
+                            })
+                          }
+                        />
+                      </div>
+                      <div>
                         <div className="mb-1 flex items-center justify-between gap-1 text-xs text-[var(--color-muted)]">
-                          <span>总集数</span>
+                          <span title="填 0 为无限集（不自动完结）">总集数</span>
                           {editSub.manualTotalEpisodes ? (
                             <button
                               type="button"
                               onClick={() =>
                                 setEditSub({
                                   ...editSub,
+                                  totalEpisodes: 0,
                                   manualTotalEpisodes: false,
                                   manualTotalOverride: false,
                                 })
                               }
-                              className="cursor-pointer text-[11px] text-[var(--color-accent)] hover:underline"
+                              className="cursor-pointer truncate text-[11px] text-[var(--color-accent)] hover:underline"
+                              title="取消手动固定，保存后将立即从 TMDB 自动拉取"
                             >
-                              已固定 · 恢复自动
+                              {editSub.totalEpisodes === 0 ? '无限 · 恢复自动' : '恢复自动'}
                             </button>
                           ) : (
-                            <span className="text-[11px]">
-                              每6天校对 ({Math.min(editSub.tmdbEpCheckCount || 0, 3)}/3)
+                            <span className="truncate text-[11px]" title="未手动固定时每 6 天自动校对一次，最多 3 次">
+                              校对 {Math.min(editSub.tmdbEpCheckCount || 0, 3)}/3
                             </span>
                           )}
                         </div>
                         <Input
                           type="number"
                           min={0}
-                          value={editSub.totalEpisodes || 0}
+                          placeholder="自动"
+                          value={
+                            !editSub.manualTotalEpisodes && editSub.totalEpisodes === 0
+                              ? ''
+                              : editSub.totalEpisodes
+                          }
                           onChange={(e) => {
-                            const val = Number(e.target.value) || 0
+                            const raw = e.target.value.trim()
+                            if (raw === '') {
+                              setEditSub({
+                                ...editSub,
+                                totalEpisodes: 0,
+                                manualTotalEpisodes: false,
+                                manualTotalOverride: false,
+                              })
+                              return
+                            }
+                            const val = Math.max(0, Number(raw) || 0)
                             setEditSub({
                               ...editSub,
                               totalEpisodes: val,
-                              manualTotalEpisodes: val > 0,
-                              manualTotalOverride: val > 0,
+                              manualTotalEpisodes: true,
+                              manualTotalOverride: true,
                             })
                           }}
                         />
                       </div>
                     </>
                   ) : null}
-                  <div>
+                  <div className={editSub.mediaType === 'tv' ? '' : 'sm:col-span-4'}>
                     <label className="mb-1 block text-xs text-[var(--color-muted)]">
                       搜索关键词（可选）
                     </label>
@@ -2232,6 +2453,43 @@ export function SubscribePage() {
                     </div>
                   </div>
 
+                  {previewSiteCounts.length > 0 ? (
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                      <span className="text-[var(--color-muted)]">站点筛选（可多选）：</span>
+                      {previewSiteCounts.map(({ site, count }) => {
+                        const active = selectedPreviewSites.includes(site)
+                        return (
+                          <button
+                            key={site}
+                            type="button"
+                            onClick={() =>
+                              setSelectedPreviewSites((prev) =>
+                                prev.includes(site) ? prev.filter((x) => x !== site) : [...prev, site],
+                              )
+                            }
+                            className={cn(
+                              'cursor-pointer rounded-full border px-2.5 py-0.5 font-medium transition-colors',
+                              active
+                                ? 'border-[var(--color-accent)] bg-[var(--color-accent)] text-white'
+                                : 'border-[var(--color-border)] bg-[var(--color-surface)] hover:border-[var(--color-accent)]',
+                            )}
+                          >
+                            {site} ({count})
+                          </button>
+                        )
+                      })}
+                      {selectedPreviewSites.length > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedPreviewSites([])}
+                          className="cursor-pointer px-1 text-[11px] text-[var(--color-muted)] hover:text-[var(--color-accent)] hover:underline"
+                        >
+                          显示全部站点
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
+
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                     <div className="flex flex-wrap items-center gap-1.5 text-xs">
                       <button
@@ -2293,6 +2551,30 @@ export function SubscribePage() {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setPreviewSortOrder((o) => (o === 'asc' ? 'desc' : 'asc'))}
+                        title={
+                          activeSub.mediaType === 'tv'
+                            ? '切换各状态组内的集号升序 / 倒序'
+                            : '切换正序 / 倒序显示'
+                        }
+                      >
+                        {previewSortOrder === 'asc' ? (
+                          <ArrowUp className="h-3.5 w-3.5" />
+                        ) : (
+                          <ArrowDown className="h-3.5 w-3.5" />
+                        )}
+                        {activeSub.mediaType === 'tv'
+                          ? previewSortOrder === 'asc'
+                            ? '集号升序'
+                            : '集号倒序'
+                          : previewSortOrder === 'asc'
+                            ? '正序'
+                            : '倒序'}
+                      </Button>
                       <Button
                         type="button"
                         size="sm"
@@ -2704,7 +2986,7 @@ export function SubscribePage() {
           <div className="flex flex-wrap gap-6">
             <label className="flex items-center gap-2 text-sm">
               <Switch
-                checked={rssForm.recognizeEnabled ?? true}
+                checked={rssForm.recognizeEnabled ?? false}
                 onCheckedChange={(v) => setRssForm({ ...rssForm, recognizeEnabled: v })}
               />
               识别 TMDB 并过滤媒体库已有内容
@@ -2721,7 +3003,7 @@ export function SubscribePage() {
                 checked={rssForm.enabled ?? true}
                 onCheckedChange={(v) => setRssForm({ ...rssForm, enabled: v })}
               />
-              启用任务
+              启用定时自动下载（关闭则仅手动浏览）
             </label>
           </div>
 
@@ -2766,6 +3048,214 @@ export function SubscribePage() {
             </div>
           </div>
         </form>
+      </dialog>
+      {/* Dedicated Generic RSS Full Resource Browser Dialog */}
+      <dialog
+        ref={rssBrowseDlgRef}
+        aria-labelledby={rssBrowseTitleId}
+        closedby="any"
+        onClose={() => setBrowsingRssTask(null)}
+        className="app-dialog w-[min(96vw,64rem)]"
+      >
+        {browsingRssTask ? (
+          <div className="space-y-4 p-5">
+            <div className="flex items-start justify-between gap-3 border-b border-[var(--color-border)] pb-3">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 id={rssBrowseTitleId} className="truncate text-lg font-semibold">
+                    {browsingRssTask.name} · 资源浏览
+                  </h2>
+                  <Badge variant={browsingRssTask.enabled ? 'success' : 'outline'}>
+                    {browsingRssTask.enabled ? '自动下载中' : '仅手动浏览'}
+                  </Badge>
+                </div>
+                <p className="mt-0.5 truncate font-mono text-xs text-[var(--color-muted)]">
+                  {browsingRssTask.rssUrl}
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => rssBrowseDlgRef.current?.close()}
+              >
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+
+            <div className="space-y-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/40 p-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative min-w-52 flex-1">
+                  <Search className="pointer-events-none absolute top-2.5 left-2.5 h-4 w-4 text-[var(--color-muted)]" />
+                  <Input
+                    value={rssBrowseSearch}
+                    onChange={(e) => setRssBrowseSearch(e.target.value)}
+                    placeholder="按标题关键词筛选（例如番剧名、1080p、字幕组）..."
+                    className="pl-8"
+                  />
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    setRssBrowseSort((s) => (s === 'newest' ? 'oldest' : 'newest'))
+                  }
+                >
+                  {rssBrowseSort === 'newest' ? (
+                    <ArrowDown className="h-3.5 w-3.5" />
+                  ) : (
+                    <ArrowUp className="h-3.5 w-3.5" />
+                  )}
+                  {rssBrowseSort === 'newest' ? '最新在前' : '最早在前'}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={rssBrowseQuery.isFetching}
+                  onClick={() => void rssBrowseQuery.refetch()}
+                >
+                  <RefreshCw
+                    className={cn('h-3.5 w-3.5', rssBrowseQuery.isFetching && 'animate-spin')}
+                  />
+                  刷新列表
+                </Button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setRssBrowseFilter('all')}
+                  className={cn(
+                    'cursor-pointer rounded-full border px-2.5 py-0.5 font-medium transition-colors',
+                    rssBrowseFilter === 'all'
+                      ? 'border-[var(--color-accent)] bg-[var(--color-accent)] text-white'
+                      : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-muted)]',
+                  )}
+                >
+                  全部 {rssBrowseCounts.total}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setRssBrowseFilter((f) => (f === 'match' ? 'all' : 'match'))
+                  }
+                  className={cn(
+                    'cursor-pointer rounded-full border px-2.5 py-0.5 font-medium transition-colors',
+                    rssBrowseFilter === 'match'
+                      ? 'border-emerald-500 bg-emerald-500 text-white'
+                      : 'border-emerald-500/30 bg-emerald-500/15 text-[light-dark(#047857,#6ee7b7)]',
+                  )}
+                >
+                  规则命中 {rssBrowseCounts.match}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setRssBrowseFilter((f) => (f === 'processed' ? 'all' : 'processed'))
+                  }
+                  className={cn(
+                    'cursor-pointer rounded-full border px-2.5 py-0.5 font-medium transition-colors',
+                    rssBrowseFilter === 'processed'
+                      ? 'border-sky-500 bg-sky-500 text-white'
+                      : 'border-sky-500/30 bg-sky-500/15 text-[light-dark(#0369a1,#7dd3fc)]',
+                  )}
+                >
+                  已下载 {rssBrowseCounts.processed}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setRssBrowseFilter((f) => (f === 'excluded' ? 'all' : 'excluded'))
+                  }
+                  className={cn(
+                    'cursor-pointer rounded-full border px-2.5 py-0.5 font-medium transition-colors',
+                    rssBrowseFilter === 'excluded'
+                      ? 'border-[var(--color-text)] bg-[var(--color-text)] text-[var(--color-surface)]'
+                      : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-muted)]',
+                  )}
+                >
+                  规则排除 {rssBrowseCounts.excluded}
+                </button>
+              </div>
+            </div>
+
+            {rssBrowseQuery.isPending ? (
+              <p className="py-12 text-center text-sm text-[var(--color-muted)]">
+                正在拉取 RSS 全部资源条目...
+              </p>
+            ) : rssBrowseQuery.isError ? (
+              <p className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-500">
+                拉取失败：{(rssBrowseQuery.error as Error)?.message || '请检查 RSS 地址或网络代理设置'}
+              </p>
+            ) : rssBrowseItems.length === 0 ? (
+              <p className="py-10 text-center text-sm text-[var(--color-muted)]">
+                当前筛选条件下暂无条目
+              </p>
+            ) : (
+              <div className="max-h-[60vh] space-y-2 overflow-y-auto pr-1">
+                {rssBrowseItems.map((it, idx) => (
+                  <div
+                    key={`${it.enclosure || it.link}-${idx}`}
+                    className={cn(
+                      'flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs',
+                      it.processed
+                        ? 'border-sky-500/30 bg-sky-500/5'
+                        : it.filterMatch
+                          ? 'border-emerald-500/30 bg-emerald-500/5'
+                          : 'border-[var(--color-border)] bg-[var(--color-surface)] opacity-80',
+                    )}
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <p className="break-all font-medium" title={it.title}>
+                        {it.title}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--color-muted)]">
+                        {it.processed ? (
+                          <Badge variant="outline">已下载</Badge>
+                        ) : it.filterMatch ? (
+                          <Badge variant="success">规则命中</Badge>
+                        ) : (
+                          <Badge variant="outline">{it.filterReason || '规则排除'}</Badge>
+                        )}
+                        {it.sizeBytes > 0 ? <span>{formatBytes(it.sizeBytes)}</span> : null}
+                        {it.pubDate ? <span>{it.pubDate}</span> : null}
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {it.link ? (
+                        <a
+                          href={it.link}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--color-border)] px-2.5 text-xs font-medium hover:border-[var(--color-accent)]"
+                          title="在新标签页打开资源原网页"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          打开网址
+                        </a>
+                      ) : null}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={it.processed ? 'outline' : 'default'}
+                        disabled={
+                          rssBrowseDownloadMutation.isPending || (!it.enclosure && !it.link)
+                        }
+                        onClick={() => rssBrowseDownloadMutation.mutate(it)}
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        {it.processed ? '重新下载' : '下载'}
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : null}
       </dialog>
     </div>
   )

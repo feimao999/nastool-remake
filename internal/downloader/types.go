@@ -139,14 +139,39 @@ type TorrentItem struct {
 	AddedOn     int64   `json:"addedOn"`
 }
 
+// DownloadHintInput carries subscription identity when pushing a torrent so the transfer monitor
+// can directly use the known TMDB ID without guessing from abbreviated release filenames.
+type DownloadHintInput struct {
+	Title      string // RSS/torrent title as seen when pushing
+	Enclosure  string // magnet or .torrent URL
+	SourceType string // "subscribe" | "mikan"
+	SourceID   string // media_subscriptions.id or mikan_subscriptions.id
+	MediaType  string // "movie" | "tv" | "anime"
+	TMDBID     int
+	Season     int
+	ProxyURL   string // optional proxy for fetching .torrent bytes to compute InfoHash
+}
+
+// DownloadHint is a resolved hint linking a completed torrent back to its originating subscription/TMDB ID.
+type DownloadHint struct {
+	InfoHash   string
+	TitleRaw   string
+	SourceType string
+	SourceID   string
+	MediaType  string
+	TMDBID     int
+	Season     int
+}
+
 // AddTorrentRequest defines parameters for pushing a torrent/magnet link.
 type AddTorrentRequest struct {
-	DownloaderID string `json:"downloaderId,omitempty"`
-	URLs         string `json:"urls"`
-	SavePath     string `json:"savePath"`
-	Category     string `json:"category"`
-	Tags         string `json:"tags"`
-	Paused       bool   `json:"paused"`
+	DownloaderID string             `json:"downloaderId,omitempty"`
+	URLs         string             `json:"urls"`
+	SavePath     string             `json:"savePath"`
+	Category     string             `json:"category"`
+	Tags         string             `json:"tags"`
+	Paused       bool               `json:"paused"`
+	Hint         *DownloadHintInput `json:"-"`
 }
 
 // DashboardData bundles downloader status and active torrent list.
@@ -164,6 +189,8 @@ type MonitorTask struct {
 	Hash         string
 	Name         string
 	SourcePath   string
+	SaveRoot     string
+	Hint         *DownloadHint
 }
 
 // MonitorTransferOutcome reports the result of transferring a single torrent's files.

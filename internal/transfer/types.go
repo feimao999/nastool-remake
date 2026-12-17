@@ -175,6 +175,8 @@ type TransferRequest struct {
 	TMDBID         int                  `json:"tmdbId,omitempty"`
 	MediaType      recognizer.MediaType `json:"mediaType,omitempty"`
 	SeasonOverride         *int                         `json:"seasonOverride,omitempty"`
+	HintSeason             int                          `json:"-"` // Soft fallback season from subscription hint when filename omits explicit season
+	RecognitionRoot        string                       `json:"-"` // Download/sync root prefix stripped before AI/Tavily recognition
 	MinSizeMB              *int                         `json:"minSizeMb,omitempty"`
 	BatchStats             *recognizer.BatchSeasonStats `json:"-"`
 	EpisodeOffsetOverride  int                          `json:"-"`

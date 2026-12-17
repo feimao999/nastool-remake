@@ -137,6 +137,19 @@ func (s *Service) PlanComplexCollection(
 	videoFiles []string,
 	isSpecialFn func(path string) bool,
 ) *CollectionPlan {
+	return s.PlanComplexCollectionWithHint(ctx, rootDir, videoFiles, 0, "", isSpecialFn)
+}
+
+// PlanComplexCollectionWithHint is identical to PlanComplexCollection except that when hintTMDBID > 0,
+// it directly uses the known TMDB show instead of re-guessing from filenames.
+func (s *Service) PlanComplexCollectionWithHint(
+	ctx context.Context,
+	rootDir string,
+	videoFiles []string,
+	hintTMDBID int,
+	hintMediaType MediaType,
+	isSpecialFn func(path string) bool,
+) *CollectionPlan {
 	if len(videoFiles) == 0 {
 		return nil
 	}
@@ -219,22 +232,45 @@ func (s *Service) PlanComplexCollection(
 		return nil
 	}
 
-	// Step 1: Identify primary TV/Anime show (using first main episode or root directory name).
+	// Step 1: Identify primary TV/Anime show (prefer direct subscription TMDB hint when provided).
 	var primaryInfo *TMDBInfo
 	var primaryType MediaType
-	probeInputs := make([]string, 0, 3)
-	if len(mainCandidates) > 0 {
-		probeInputs = append(probeInputs, mainCandidates[0])
+	if hintTMDBID > 0 && hintMediaType != MediaTypeMovie {
+		if detail, err := s.tmdb.GetDetail(ctx, tmdbKey, proxy, MediaTypeTV, hintTMDBID); err == nil && detail != nil {
+			primaryInfo = detail
+			if hintMediaType == MediaTypeAnime {
+				primaryType = MediaTypeAnime
+			} else {
+				isAnim := false
+				for _, g := range detail.GenreIDs {
+					if g == 16 {
+						isAnim = true
+						break
+					}
+				}
+				if isAnim {
+					primaryType = MediaTypeAnime
+				} else {
+					primaryType = MediaTypeTV
+				}
+			}
+		}
 	}
-	if rootBase := filepath.Base(strings.TrimRight(rootDir, `/\`)); rootBase != "" && rootBase != "." {
-		probeInputs = append(probeInputs, rootBase)
-	}
-	for _, probe := range probeInputs {
-		rec := s.RecognizeWithOptions(ctx, probe, 0, "", nil, RecognizeOptions{})
-		if rec.Matched && rec.TMDB != nil && rec.TMDB.Type != MediaTypeMovie {
-			primaryInfo = rec.TMDB
-			primaryType = rec.MediaType
-			break
+	if primaryInfo == nil {
+		probeInputs := make([]string, 0, 3)
+		if len(mainCandidates) > 0 {
+			probeInputs = append(probeInputs, SanitizeAIInput(mainCandidates[0]))
+		}
+		if rootBase := filepath.Base(strings.TrimRight(rootDir, `/\`)); rootBase != "" && rootBase != "." {
+			probeInputs = append(probeInputs, rootBase)
+		}
+		for _, probe := range probeInputs {
+			rec := s.RecognizeWithOptions(ctx, probe, 0, "", nil, RecognizeOptions{})
+			if rec.Matched && rec.TMDB != nil && rec.TMDB.Type != MediaTypeMovie {
+				primaryInfo = rec.TMDB
+				primaryType = rec.MediaType
+				break
+			}
 		}
 	}
 	if primaryInfo == nil {

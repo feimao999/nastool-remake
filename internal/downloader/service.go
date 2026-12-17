@@ -965,8 +965,16 @@ func (s *Service) AddWithDefaults(ctx context.Context, req AddTorrentRequest) er
 	err = cli.AddTorrent(ctx, req)
 	if err != nil {
 		s.enterClientCooldown(cfg.ID, err)
+		return err
 	}
-	return err
+	if req.Hint != nil && req.Hint.TMDBID > 0 {
+		h := *req.Hint
+		if strings.TrimSpace(h.Enclosure) == "" {
+			h.Enclosure = strings.TrimSpace(req.URLs)
+		}
+		s.RecordDownloadHint(ctx, h)
+	}
+	return nil
 }
 
 // RunMonitorTransfer scans monitored downloaders for completed torrents without the "已整理" tag and invokes handler.
@@ -1040,6 +1048,9 @@ func (s *Service) RunMonitorTransfer(ctx context.Context, clientID string, handl
 				continue
 			}
 
+			saveRoot, _ := MatchDownloadPath(t.SavePath, c.DownloadDirs)
+			hint := s.ResolveDownloadHint(ctx, t.Hash, t.Name)
+
 			report.MatchedTasks++
 			outcome := handler(ctx, MonitorTask{
 				ClientID:     c.ID,
@@ -1048,6 +1059,8 @@ func (s *Service) RunMonitorTransfer(ctx context.Context, clientID string, handl
 				Hash:         t.Hash,
 				Name:         t.Name,
 				SourcePath:   srcPath,
+				SaveRoot:     saveRoot,
+				Hint:         hint,
 			})
 			if outcome.Succeeded {
 				report.Succeeded++

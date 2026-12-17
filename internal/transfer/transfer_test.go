@@ -239,8 +239,8 @@ func TestCollectionTransferScrapingUnmatchedAndWatcher(t *testing.T) {
 		filepath.Join(showDir, "fanart.jpg"),
 		filepath.Join(showDir, "文件夹内容说明.txt"),
 		filepath.Join(showDir, "Season 1", "season.nfo"),
-		filepath.Join(showDir, "Season 1", "葬送的芙莉莲 - S01E01 - 第01集.mkv"),
-		filepath.Join(showDir, "Season 1", "葬送的芙莉莲 - S01E01 - 第01集.nfo"),
+		filepath.Join(showDir, "Season 1", "葬送的芙莉莲 - S01E01 - 第1集.mkv"),
+		filepath.Join(showDir, "Season 1", "葬送的芙莉莲 - S01E01 - 第1集.nfo"),
 		filepath.Join(showDir, "Specials", "[ANi] 葬送的芙莉莲 [Visual Commentary 01].mkv"),
 	} {
 		if _, err := os.Stat(mustExist); err != nil {

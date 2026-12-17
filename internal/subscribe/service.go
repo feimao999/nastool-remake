@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -166,7 +167,7 @@ func (s *Service) SearchToSubscribe(ctx context.Context, query, mediaType string
 func (s *Service) ListSubscriptions(ctx context.Context, mediaType string) ([]MediaSubscription, error) {
 	query := `
 		SELECT id, media_type, name, year, tmdb_id, season, poster_url, overview, keyword, subgroup,
-		       include_rule, exclude_rule, min_size_mb, max_size_mb, total_episodes,
+		       include_rule, exclude_rule, min_size_mb, max_size_mb, start_episode, total_episodes,
 		       manual_total_episodes, tmdb_ep_check_count, next_tmdb_ep_check_ts,
 		       lack_episodes_json, downloaded_episodes_json, save_path, category, tags, downloader_id,
 		       over_edition, interval_minutes, state, note, last_check_at, created_at, updated_at,
@@ -200,7 +201,7 @@ func (s *Service) ListSubscriptions(ctx context.Context, mediaType string) ([]Me
 func (s *Service) GetSubscription(ctx context.Context, id int64) (MediaSubscription, error) {
 	row := s.db.SQL().QueryRowContext(ctx, `
 		SELECT id, media_type, name, year, tmdb_id, season, poster_url, overview, keyword, subgroup,
-		       include_rule, exclude_rule, min_size_mb, max_size_mb, total_episodes,
+		       include_rule, exclude_rule, min_size_mb, max_size_mb, start_episode, total_episodes,
 		       manual_total_episodes, tmdb_ep_check_count, next_tmdb_ep_check_ts,
 		       lack_episodes_json, downloaded_episodes_json, save_path, category, tags, downloader_id,
 		       over_edition, interval_minutes, state, note, last_check_at, created_at, updated_at,
@@ -225,12 +226,15 @@ func (s *Service) CreateSubscription(ctx context.Context, input MediaSubscriptio
 	}
 	if mt == "movie" {
 		input.Season = 0
+		input.StartEpisode = 1
+	} else if input.StartEpisode < 1 {
+		input.StartEpisode = 1
 	}
 
-	if mt == "tv" && input.TotalEpisodes > 0 {
+	if mt == "tv" {
 		if input.ManualTotalOverride != nil {
 			input.ManualTotalEpisodes = *input.ManualTotalOverride
-		} else {
+		} else if input.TotalEpisodes > 0 {
 			input.ManualTotalEpisodes = true
 		}
 	}
@@ -265,7 +269,7 @@ func (s *Service) CreateSubscription(ctx context.Context, input MediaSubscriptio
 				if info.PosterPath != "" && input.PosterURL == "" {
 					input.PosterURL = "/api/media/tmdb-image?path=" + url.QueryEscape(info.PosterPath)
 				}
-				if mt == "tv" && input.TotalEpisodes <= 0 {
+				if mt == "tv" && !input.ManualTotalEpisodes && input.TotalEpisodes <= 0 {
 					if detail, derr := s.recognizer.TMDB().GetSeasonDetail(ctx, tmdbKey, proxyURL, info.ID, input.Season); derr == nil && detail != nil {
 						input.TotalEpisodes = detail.TotalEpisodes
 						if detail.TotalEpisodes > 0 && !input.ManualTotalEpisodes {
@@ -351,7 +355,7 @@ func (s *Service) CreateSubscription(ctx context.Context, input MediaSubscriptio
 		input.DownloadedEnclosures = []string{}
 	}
 	if mt == "tv" && input.TotalEpisodes > 0 && len(input.LackEpisodes) == 0 {
-		for ep := 1; ep <= input.TotalEpisodes; ep++ {
+		for ep := maxInt(input.StartEpisode, 1); ep <= input.TotalEpisodes; ep++ {
 			input.LackEpisodes = append(input.LackEpisodes, ep)
 		}
 	}
@@ -373,16 +377,16 @@ func (s *Service) CreateSubscription(ctx context.Context, input MediaSubscriptio
 	res, err := s.db.SQL().ExecContext(ctx, `
 		INSERT INTO media_subscriptions (
 			media_type, name, year, tmdb_id, season, poster_url, overview, keyword, subgroup,
-			include_rule, exclude_rule, min_size_mb, max_size_mb, total_episodes,
+			include_rule, exclude_rule, min_size_mb, max_size_mb, start_episode, total_episodes,
 			manual_total_episodes, tmdb_ep_check_count, next_tmdb_ep_check_ts,
 			lack_episodes_json, downloaded_episodes_json, save_path, category, tags, downloader_id,
 			over_edition, interval_minutes, state, note, last_check_at, created_at, updated_at,
 			enabled, hidden, auto_complete, quick_includes_json, downloaded_enclosures_json
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?)`,
 		input.MediaType, input.Name, input.Year, input.TMDBID, input.Season, input.PosterURL, input.Overview,
 		strings.TrimSpace(input.Keyword), strings.TrimSpace(input.Subgroup),
 		strings.TrimSpace(input.IncludeRule), strings.TrimSpace(input.ExcludeRule),
-		input.MinSizeMB, input.MaxSizeMB, input.TotalEpisodes,
+		input.MinSizeMB, input.MaxSizeMB, maxInt(input.StartEpisode, 1), input.TotalEpisodes,
 		boolToInt(input.ManualTotalEpisodes), input.TMDBEpCheckCount, input.NextTMDBEpCheckTS,
 		string(lackJSON), string(dlJSON),
 		strings.TrimSpace(input.SavePath), strings.TrimSpace(input.Category), strings.TrimSpace(input.Tags), strings.TrimSpace(input.DownloaderID),
@@ -422,26 +426,37 @@ func (s *Service) UpdateSubscription(ctx context.Context, id int64, patch MediaS
 	if patch.Season > 0 && cur.MediaType == "tv" {
 		cur.Season = patch.Season
 	}
+	if cur.MediaType == "tv" && patch.StartEpisode > 0 {
+		cur.StartEpisode = patch.StartEpisode
+	}
+	restoredAutoTotal := false
 	if patch.ManualTotalOverride != nil && !*patch.ManualTotalOverride {
 		cur.ManualTotalEpisodes = false
 		cur.TMDBEpCheckCount = 0
 		cur.NextTMDBEpCheckTS = 0
+		cur.TotalEpisodes = 0
+		restoredAutoTotal = true
+	} else if patch.ManualTotalOverride != nil && *patch.ManualTotalOverride {
+		// Explicit manual lock (including 0 = infinite episodes that never auto-complete or get overwritten).
 		if patch.TotalEpisodes >= 0 {
 			cur.TotalEpisodes = patch.TotalEpisodes
 		}
-	} else if patch.TotalEpisodes >= 0 {
-		if patch.TotalEpisodes == 0 && cur.TotalEpisodes != 0 {
-			cur.TotalEpisodes = 0
-			cur.ManualTotalEpisodes = false
-			cur.TMDBEpCheckCount = 0
-			cur.NextTMDBEpCheckTS = 0
-		} else if patch.TotalEpisodes != cur.TotalEpisodes {
-			cur.TotalEpisodes = patch.TotalEpisodes
-			cur.ManualTotalEpisodes = true
-			cur.NextTMDBEpCheckTS = 0
-		} else if patch.ManualTotalOverride != nil && *patch.ManualTotalOverride {
-			cur.ManualTotalEpisodes = true
-			cur.NextTMDBEpCheckTS = 0
+		cur.ManualTotalEpisodes = true
+		cur.NextTMDBEpCheckTS = 0
+	} else if patch.TotalEpisodes >= 0 && patch.TotalEpisodes != cur.TotalEpisodes {
+		cur.TotalEpisodes = patch.TotalEpisodes
+		cur.ManualTotalEpisodes = true
+		cur.NextTMDBEpCheckTS = 0
+	}
+	if restoredAutoTotal && cur.MediaType == "tv" && cur.TMDBID > 0 && s.recognizer != nil {
+		tmdbKey, proxyURL := s.recognizer.LoadTMDBAndProxy(ctx)
+		if tmdbKey != "" {
+			s.recognizer.TMDB().ClearSeasonCache(cur.TMDBID)
+			if detail, derr := s.recognizer.TMDB().GetSeasonDetail(ctx, tmdbKey, proxyURL, cur.TMDBID, maxInt(cur.Season, 1)); derr == nil && detail != nil && detail.TotalEpisodes > 0 {
+				cur.TotalEpisodes = detail.TotalEpisodes
+				cur.TMDBEpCheckCount = 1
+				cur.NextTMDBEpCheckTS = time.Now().Add(tmdbEpCheckInterval).Unix()
+			}
 		}
 	}
 	cur.Keyword = strings.TrimSpace(patch.Keyword)
@@ -597,11 +612,16 @@ func (s *Service) CheckOneSubscription(ctx context.Context, id int64) (MediaSubs
 		dlSet[ep] = true
 	}
 
+	startEp := maxInt(sub.StartEpisode, 1)
 	var candidates []int
 	if len(airedEps) > 0 {
-		candidates = airedEps
-	} else {
-		for ep := 1; ep <= sub.TotalEpisodes; ep++ {
+		for _, ep := range airedEps {
+			if ep >= startEp {
+				candidates = append(candidates, ep)
+			}
+		}
+	} else if sub.TotalEpisodes > 0 {
+		for ep := startEp; ep <= sub.TotalEpisodes; ep++ {
 			candidates = append(candidates, ep)
 		}
 	}
@@ -613,11 +633,24 @@ func (s *Service) CheckOneSubscription(ctx context.Context, id int64) (MediaSubs
 		}
 	}
 	sub.LackEpisodes = lack
-	if sub.Enabled && sub.State == "active" && (len(sub.LackEpisodes) > 0 || sub.OverEdition) {
+	if sub.Enabled && sub.State == "active" && (len(sub.LackEpisodes) > 0 || sub.OverEdition || sub.TotalEpisodes == 0) {
 		s.searchBuiltinIndexersForSub(ctx, &sub)
 	}
 	guardSmallTotal := !sub.ManualTotalEpisodes && sub.TotalEpisodes < 3 && sub.TMDBEpCheckCount < maxTMDBEpChecks
-	if sub.MediaOnline && sub.TotalEpisodes > 0 && !guardSmallTotal && len(airedEps) >= sub.TotalEpisodes && len(libSet) >= sub.TotalEpisodes && !sub.OverEdition && sub.State != "completed" {
+	neededCount := sub.TotalEpisodes - startEp + 1
+	airedInRange := 0
+	for _, ep := range airedEps {
+		if ep >= startEp && (sub.TotalEpisodes <= 0 || ep <= sub.TotalEpisodes) {
+			airedInRange++
+		}
+	}
+	libInRange := 0
+	for ep := range libSet {
+		if ep >= startEp && (sub.TotalEpisodes <= 0 || ep <= sub.TotalEpisodes) {
+			libInRange++
+		}
+	}
+	if sub.MediaOnline && sub.TotalEpisodes > 0 && neededCount > 0 && !guardSmallTotal && airedInRange >= neededCount && libInRange >= neededCount && !sub.OverEdition && sub.State != "completed" {
 		sub.State = "completed"
 	}
 	sub.LastCheckAt = time.Now().Format(time.RFC3339)
@@ -706,6 +739,7 @@ func (s *Service) searchBuiltinIndexersForSub(ctx context.Context, sub *MediaSub
 				}
 			} else {
 				targetSeason := maxInt(sub.Season, 1)
+				startEp := maxInt(sub.StartEpisode, 1)
 				parsedSeason := parsed.SeasonNumber()
 				if parsedSeason == 0 {
 					parsedSeason = targetSeason
@@ -713,13 +747,13 @@ func (s *Service) searchBuiltinIndexersForSub(ctx context.Context, sub *MediaSub
 				if parsedSeason == targetSeason && matchesSubName(hit.Title, parsed.Title, sub) {
 					if len(parsed.Episodes) == 1 {
 						ep := parsed.Episodes[0]
-						if lackSet[ep] || sub.OverEdition {
+						if ep >= startEp && (lackSet[ep] || sub.OverEdition || (sub.TotalEpisodes == 0 && !containsInt(sub.DownloadedEpisodes, ep))) {
 							epNum = ep
 							matched = true
 						}
 					} else if len(parsed.Episodes) > 1 {
 						for _, ep := range parsed.Episodes {
-							if lackSet[ep] {
+							if ep >= startEp && (lackSet[ep] || (sub.TotalEpisodes == 0 && !containsInt(sub.DownloadedEpisodes, ep))) {
 								epNum = ep
 								matched = true
 								break
@@ -737,12 +771,30 @@ func (s *Service) searchBuiltinIndexersForSub(ctx context.Context, sub *MediaSub
 		}
 
 		defaults, _ := s.GetDefaultSettings(ctx)
+		proxyURL := ""
+		if s.recognizer != nil {
+			_, proxyURL = s.recognizer.LoadTMDBAndProxy(ctx)
+		}
+		var hint *downloader.DownloadHintInput
+		if sub.TMDBID > 0 {
+			hint = &downloader.DownloadHintInput{
+				Title:      hit.Title,
+				Enclosure:  hit.Enclosure,
+				SourceType: "subscribe",
+				SourceID:   strconv.FormatInt(sub.ID, 10),
+				MediaType:  sub.MediaType,
+				TMDBID:     sub.TMDBID,
+				Season:     sub.Season,
+				ProxyURL:   proxyURL,
+			}
+		}
 		dlErr := s.downloader.AddWithDefaults(ctx, downloader.AddTorrentRequest{
 			DownloaderID: firstNonEmpty(sub.DownloaderID, defaults.DefaultDownloaderID),
 			URLs:         hit.Enclosure,
 			SavePath:     firstNonEmpty(sub.SavePath, defaults.DefaultSavePath),
 			Category:     sub.Category,
 			Tags:         sub.Tags,
+			Hint:         hint,
 		})
 		if dlErr != nil {
 			var cdErr *downloader.CooldownError
@@ -871,15 +923,17 @@ func (s *Service) GetMissingReport(ctx context.Context, id int64, seasonOverride
 	}
 
 	today := time.Now().Format("2006-01-02")
+	startEp := maxInt(sub.StartEpisode, 1)
 	if len(tmdbEps) > 0 {
 		for _, tep := range tmdbEps {
 			aired := tep.AirDate == "" || tep.AirDate <= today
 			inLib := libSet[tep.EpisodeNumber]
 			dl := dlSet[tep.EpisodeNumber]
-			missing := aired && !inLib && !dl
+			belowStart := season == subSeason && tep.EpisodeNumber < startEp
+			missing := aired && !inLib && !dl && !belowStart
 			if aired {
 				report.AiredEpisodes++
-				if !inLib {
+				if !inLib && !belowStart {
 					report.LibraryMissingEpisodes = append(report.LibraryMissingEpisodes, tep.EpisodeNumber)
 				}
 			}
@@ -924,14 +978,15 @@ func (s *Service) GetMissingReport(ctx context.Context, id int64, seasonOverride
 	for ep := 1; ep <= maxSlot; ep++ {
 		inLib := libSet[ep]
 		dl := dlSet[ep]
-		missing := !inLib && !dl
+		belowStart := season == subSeason && ep < startEp
+		missing := !inLib && !dl && !belowStart
 		if dl {
 			report.DownloadedCount++
 		}
 		if inLib {
 			report.LibraryCount++
 		}
-		if !inLib {
+		if !inLib && !belowStart {
 			report.LibraryMissingEpisodes = append(report.LibraryMissingEpisodes, ep)
 		}
 		if missing {
@@ -1047,6 +1102,11 @@ func (s *Service) DeleteRSSTask(ctx context.Context, id int64) error {
 
 // PreviewRSSTask fetches a custom RSS task feed and previews rule/library matching without downloading.
 func (s *Service) PreviewRSSTask(ctx context.Context, task RSSTask) ([]RSSPreviewItem, error) {
+	return s.PreviewRSSTaskWithOptions(ctx, task, task.RecognizeEnabled)
+}
+
+// PreviewRSSTaskWithOptions fetches all items from a custom RSS task feed with optional TMDB recognition.
+func (s *Service) PreviewRSSTaskWithOptions(ctx context.Context, task RSSTask, runRecognize bool) ([]RSSPreviewItem, error) {
 	items, err := s.fetchTaskItems(ctx, task)
 	if err != nil {
 		return nil, err
@@ -1057,6 +1117,7 @@ func (s *Service) PreviewRSSTask(ctx context.Context, task RSSTask) ([]RSSPrevie
 			Title:     it.Title,
 			Enclosure: it.Enclosure,
 			Link:      it.Link,
+			PubDate:   it.PubDate,
 			SizeBytes: it.SizeBytes,
 			Processed: s.isEnclosureProcessed(ctx, it.Enclosure),
 		}
@@ -1064,7 +1125,7 @@ func (s *Service) PreviewRSSTask(ctx context.Context, task RSSTask) ([]RSSPrevie
 		prev.FilterMatch = ok
 		prev.FilterReason = reason
 
-		if task.RecognizeEnabled && s.recognizer != nil {
+		if runRecognize && s.recognizer != nil {
 			res := s.recognizer.Recognize(ctx, it.Title, 0, "")
 			if res.TMDB != nil {
 				prev.TMDBID = res.TMDB.ID
@@ -1086,6 +1147,39 @@ func (s *Service) PreviewRSSTask(ctx context.Context, task RSSTask) ([]RSSPrevie
 		out = append(out, prev)
 	}
 	return out, nil
+}
+
+// DownloadRSSTaskItem manually pushes a single item from a custom RSS task feed to the downloader
+// and records it in rss_history so it is marked as processed/downloaded.
+func (s *Service) DownloadRSSTaskItem(ctx context.Context, taskID int64, title, enclosure, link string, sizeBytes int64) error {
+	task, err := s.GetRSSTask(ctx, taskID)
+	if err != nil {
+		return err
+	}
+	enclosure = strings.TrimSpace(enclosure)
+	if enclosure == "" {
+		enclosure = strings.TrimSpace(link)
+	}
+	if enclosure == "" {
+		return errors.New("该条目缺少可用的种子或磁力链接")
+	}
+	if s.downloader == nil {
+		return errors.New("下载服务未初始化")
+	}
+	defaults, _ := s.GetDefaultSettings(ctx)
+	dlID := firstNonEmpty(task.DownloaderID, defaults.DefaultDownloaderID)
+	savePath := firstNonEmpty(task.SavePath, defaults.DefaultSavePath)
+	if err := s.downloader.AddWithDefaults(ctx, downloader.AddTorrentRequest{
+		DownloaderID: dlID,
+		URLs:         enclosure,
+		SavePath:     savePath,
+		Category:     task.Category,
+		Tags:         task.Tags,
+	}); err != nil {
+		return err
+	}
+	s.recordRSSHistory(ctx, task, strings.TrimSpace(title), enclosure, "", 0, 0, 0, sizeBytes)
+	return nil
 }
 
 // RunRSSTask executes one custom RSS task: recognizes items, avoids already-in-library media, and pushes to downloader.
@@ -1457,14 +1551,14 @@ func (s *Service) saveMediaSub(ctx context.Context, sub MediaSubscription) error
 	_, err := s.db.SQL().ExecContext(ctx, `
 		UPDATE media_subscriptions SET
 			name=?, year=?, tmdb_id=?, season=?, poster_url=?, overview=?, keyword=?, subgroup=?,
-			include_rule=?, exclude_rule=?, min_size_mb=?, max_size_mb=?, total_episodes=?,
+			include_rule=?, exclude_rule=?, min_size_mb=?, max_size_mb=?, start_episode=?, total_episodes=?,
 			manual_total_episodes=?, tmdb_ep_check_count=?, next_tmdb_ep_check_ts=?,
 			lack_episodes_json=?, downloaded_episodes_json=?, save_path=?, category=?, tags=?, downloader_id=?,
 			over_edition=?, interval_minutes=?, state=?, note=?, last_check_at=?, updated_at=?,
 			enabled=?, hidden=?, auto_complete=?, quick_includes_json=?, downloaded_enclosures_json=?
 		WHERE id = ?`,
 		sub.Name, sub.Year, sub.TMDBID, sub.Season, sub.PosterURL, sub.Overview, sub.Keyword, sub.Subgroup,
-		sub.IncludeRule, sub.ExcludeRule, sub.MinSizeMB, sub.MaxSizeMB, sub.TotalEpisodes,
+		sub.IncludeRule, sub.ExcludeRule, sub.MinSizeMB, sub.MaxSizeMB, maxInt(sub.StartEpisode, 1), sub.TotalEpisodes,
 		boolToInt(sub.ManualTotalEpisodes), sub.TMDBEpCheckCount, sub.NextTMDBEpCheckTS,
 		string(lackJSON), string(dlJSON), sub.SavePath, sub.Category, sub.Tags, strings.TrimSpace(sub.DownloaderID),
 		boolToInt(sub.OverEdition), sub.IntervalMinutes, sub.State, sub.Note, sub.LastCheckAt, sub.UpdatedAt,
@@ -1504,7 +1598,7 @@ func scanMediaSub(r rowScanner) (MediaSubscription, error) {
 	if err := r.Scan(
 		&sub.ID, &sub.MediaType, &sub.Name, &sub.Year, &sub.TMDBID, &sub.Season,
 		&sub.PosterURL, &sub.Overview, &sub.Keyword, &sub.Subgroup, &sub.IncludeRule, &sub.ExcludeRule,
-		&sub.MinSizeMB, &sub.MaxSizeMB, &sub.TotalEpisodes,
+		&sub.MinSizeMB, &sub.MaxSizeMB, &sub.StartEpisode, &sub.TotalEpisodes,
 		&manualTotal, &sub.TMDBEpCheckCount, &sub.NextTMDBEpCheckTS,
 		&lackJSON, &dlJSON,
 		&sub.SavePath, &sub.Category, &sub.Tags, &sub.DownloaderID, &over, &sub.IntervalMinutes, &sub.State, &sub.Note,
@@ -1515,6 +1609,9 @@ func scanMediaSub(r rowScanner) (MediaSubscription, error) {
 			return MediaSubscription{}, errors.New("未找到该订阅条目")
 		}
 		return MediaSubscription{}, err
+	}
+	if sub.StartEpisode < 1 {
+		sub.StartEpisode = 1
 	}
 	sub.ManualTotalEpisodes = manualTotal == 1
 	sub.OverEdition = over == 1

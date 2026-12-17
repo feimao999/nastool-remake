@@ -56,6 +56,7 @@ type MediaSubscription struct {
 	ExcludeRule          string   `json:"excludeRule"`
 	MinSizeMB            int64    `json:"minSizeMb"`
 	MaxSizeMB            int64    `json:"maxSizeMb"`
+	StartEpisode         int      `json:"startEpisode"`
 	TotalEpisodes        int      `json:"totalEpisodes"`
 	ManualTotalEpisodes  bool     `json:"manualTotalEpisodes"`
 	ManualTotalOverride  *bool    `json:"manualTotalOverride,omitempty"`
@@ -205,6 +206,7 @@ type RSSPreviewItem struct {
 	Title        string `json:"title"`
 	Enclosure    string `json:"enclosure"`
 	Link         string `json:"link"`
+	PubDate      string `json:"pubDate,omitempty"`
 	SizeBytes    int64  `json:"sizeBytes"`
 	MediaType    string `json:"mediaType,omitempty"`
 	TMDBID       int    `json:"tmdbId,omitempty"`

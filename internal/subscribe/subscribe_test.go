@@ -366,16 +366,31 @@ func TestSubgroupFilterAndTMDBEpisodeCheckCadence(t *testing.T) {
 		t.Fatalf("expected manual total=24 preserved, got %+v err=%v", afterLock, err)
 	}
 
-	// 5. Explicitly unlock manual total -> resumes auto checks on next check.
+	// 5. Explicitly unlock manual total -> immediately refetches TMDB and resets cadence to 1/3.
 	unlock := false
 	afterLock.ManualTotalOverride = &unlock
 	unlocked, err := svc.UpdateSubscription(ctx, sub.ID, afterLock)
-	if err != nil || unlocked.ManualTotalEpisodes || unlocked.TMDBEpCheckCount != 0 {
-		t.Fatalf("expected unlocked auto check state, got %+v err=%v", unlocked, err)
+	if err != nil || unlocked.ManualTotalEpisodes || unlocked.TotalEpisodes != 13 || unlocked.TMDBEpCheckCount != 1 {
+		t.Fatalf("expected immediate TMDB refresh on unlock (total=13 count=1), got %+v err=%v", unlocked, err)
 	}
-	refreshed, err := svc.CheckOneSubscription(ctx, sub.ID)
-	if err != nil || refreshed.TotalEpisodes != 13 || refreshed.TMDBEpCheckCount != 1 {
-		t.Fatalf("expected unlocked check to refresh total=13 count=1, got %+v err=%v", refreshed, err)
+
+	// 5b. Manual lock with TotalEpisodes=0 (infinite episodes) must stay locked at 0 and never be overwritten.
+	lockInf := true
+	unlocked.TotalEpisodes = 0
+	unlocked.ManualTotalOverride = &lockInf
+	unlocked.StartEpisode = 10
+	infLocked, err := svc.UpdateSubscription(ctx, sub.ID, unlocked)
+	if err != nil || !infLocked.ManualTotalEpisodes || infLocked.TotalEpisodes != 0 || infLocked.StartEpisode != 10 {
+		t.Fatalf("expected infinite lock total=0 start=10, got %+v err=%v", infLocked, err)
+	}
+	checkedInf, err := svc.CheckOneSubscription(ctx, sub.ID)
+	if err != nil || checkedInf.TotalEpisodes != 0 || checkedInf.State == "completed" {
+		t.Fatalf("expected infinite subscription to remain total=0 and active, got %+v err=%v", checkedInf, err)
+	}
+	for _, ep := range checkedInf.LackEpisodes {
+		if ep < 10 {
+			t.Fatalf("expected lack episodes >= startEpisode(10), got %v", checkedInf.LackEpisodes)
+		}
 	}
 
 	// 6. Recent subgroup history is automatically remembered without duplicating entries.

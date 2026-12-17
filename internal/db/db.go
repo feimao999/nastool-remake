@@ -399,6 +399,31 @@ ALTER TABLE media_subscriptions ADD COLUMN tmdb_ep_check_count INTEGER NOT NULL 
 ALTER TABLE media_subscriptions ADD COLUMN next_tmdb_ep_check_ts INTEGER NOT NULL DEFAULT 0;
 `,
 	},
+	{
+		version: 11,
+		name:    "start_episode_and_download_hints",
+		upSQL: `
+ALTER TABLE mikan_subscriptions ADD COLUMN start_episode INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE media_subscriptions ADD COLUMN start_episode INTEGER NOT NULL DEFAULT 1;
+
+CREATE TABLE IF NOT EXISTS download_hints (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	info_hash TEXT NOT NULL DEFAULT '',
+	title_norm TEXT NOT NULL DEFAULT '',
+	title_raw TEXT NOT NULL DEFAULT '',
+	enclosure TEXT NOT NULL DEFAULT '',
+	source_type TEXT NOT NULL DEFAULT '',
+	source_id TEXT NOT NULL DEFAULT '',
+	media_type TEXT NOT NULL DEFAULT '',
+	tmdb_id INTEGER NOT NULL DEFAULT 0,
+	season INTEGER NOT NULL DEFAULT 0,
+	created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_download_hints_hash ON download_hints(info_hash);
+CREATE INDEX IF NOT EXISTS idx_download_hints_title ON download_hints(title_norm);
+CREATE INDEX IF NOT EXISTS idx_download_hints_created ON download_hints(created_at DESC);
+`,
+	},
 }
 
 func openSQLite(dbPath string) (*sql.DB, error) {

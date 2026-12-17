@@ -511,6 +511,7 @@ export interface MikanSubscription {
   backdropUrl: string
   overview: string
   airWeekday: number
+  startEpisode?: number
   totalEpisodes: number
   manualTotalEpisodes: boolean
   manualTotalOverride?: boolean
@@ -706,6 +707,7 @@ export interface MediaSubscription {
   excludeRule: string
   minSizeMb: number
   maxSizeMb: number
+  startEpisode?: number
   totalEpisodes: number
   manualTotalEpisodes?: boolean
   manualTotalOverride?: boolean
@@ -849,6 +851,7 @@ export interface RSSPreviewItem {
   title: string
   enclosure: string
   link: string
+  pubDate?: string
   sizeBytes: number
   mediaType?: string
   tmdbId?: number

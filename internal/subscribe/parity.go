@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -409,6 +410,18 @@ func (s *Service) PreviewIndexerResources(
 		}
 		item.Downloaded = isDownloaded
 
+		startEp := maxInt(sub.StartEpisode, 1)
+		allBelowStart := false
+		if sub.MediaType == "tv" && startEp > 1 && len(item.Episodes) > 0 {
+			allBelowStart = true
+			for _, ep := range item.Episodes {
+				if ep >= startEp {
+					allBelowStart = false
+					break
+				}
+			}
+		}
+
 		switch {
 		case isDownloaded:
 			item.Status = "downloaded"
@@ -419,10 +432,13 @@ func (s *Service) PreviewIndexerResources(
 			if item.FilterReason == "" {
 				item.FilterReason = "片名或季号不匹配当前订阅"
 			}
+		case allBelowStart:
+			item.Status = "skipped"
+			item.FilterReason = fmt.Sprintf("低于起始集数（从第 %d 集起）", startEp)
 		case sub.MediaType == "tv" && len(item.Episodes) > 0 && !sub.OverEdition:
 			needsAny := false
 			for _, ep := range item.Episodes {
-				if lackSet[ep] || len(sub.LackEpisodes) == 0 {
+				if ep >= startEp && (lackSet[ep] || len(sub.LackEpisodes) == 0 || sub.TotalEpisodes == 0) {
 					needsAny = true
 					break
 				}
@@ -469,6 +485,23 @@ func (s *Service) DownloadIndexerItem(ctx context.Context, id int64, enclosure, 
 	defaults, _ := s.GetDefaultSettings(ctx)
 	dlID := firstNonEmpty(sub.DownloaderID, defaults.DefaultDownloaderID)
 	savePath := firstNonEmpty(sub.SavePath, defaults.DefaultSavePath)
+	proxyURL := ""
+	if s.recognizer != nil {
+		_, proxyURL = s.recognizer.LoadTMDBAndProxy(ctx)
+	}
+	var hint *downloader.DownloadHintInput
+	if sub.TMDBID > 0 {
+		hint = &downloader.DownloadHintInput{
+			Title:      title,
+			Enclosure:  enclosure,
+			SourceType: "subscribe",
+			SourceID:   strconv.FormatInt(sub.ID, 10),
+			MediaType:  sub.MediaType,
+			TMDBID:     sub.TMDBID,
+			Season:     sub.Season,
+			ProxyURL:   proxyURL,
+		}
+	}
 
 	if err := s.downloader.AddWithDefaults(ctx, downloader.AddTorrentRequest{
 		DownloaderID: dlID,
@@ -476,6 +509,7 @@ func (s *Service) DownloadIndexerItem(ctx context.Context, id int64, enclosure, 
 		SavePath:     savePath,
 		Category:     sub.Category,
 		Tags:         sub.Tags,
+		Hint:         hint,
 	}); err != nil {
 		return MediaSubscription{}, err
 	}

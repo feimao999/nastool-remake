@@ -158,10 +158,11 @@ func FormatRelativeDest(format string, parsed recognizer.ParsedMeta, info *recog
 	}
 
 	seasonStr := strconv.Itoa(seasonNum)
-	epStr := formatEpisodes(parsed.Episodes)
+	epPadded := formatEpisodesPadded(parsed.Episodes)
+	epPlain := formatEpisodesPlain(parsed.Episodes)
 	seasonEp := fmt.Sprintf("S%02d", seasonNum)
-	if epStr != "" {
-		seasonEp += "E" + strings.ReplaceAll(epStr, "-", "-E")
+	if epPadded != "" {
+		seasonEp += "E" + strings.ReplaceAll(epPadded, "-", "-E")
 	}
 
 	const sentinel = "\x00EMPTY"
@@ -195,7 +196,7 @@ func FormatRelativeDest(format string, parsed recognizer.ParsedMeta, info *recog
 		"{rating_short}":   val(ratingShort),
 		"{rating_long}":    val(ratingLong),
 		"{season}":         val(seasonStr),
-		"{episode}":        val(epStr),
+		"{episode}":        val(epPlain),
 		"{episode_title}":  val(epTitle),
 		"{season_episode}": val(seasonEp),
 		"{part}":           val(parsed.Part),
@@ -231,7 +232,7 @@ func FormatRelativeDest(format string, parsed recognizer.ParsedMeta, info *recog
 	return filepath.Join(cleanSegments...)
 }
 
-func formatEpisodes(eps []int) string {
+func formatEpisodesPadded(eps []int) string {
 	if len(eps) == 0 {
 		return ""
 	}
@@ -239,6 +240,16 @@ func formatEpisodes(eps []int) string {
 		return fmt.Sprintf("%02d", eps[0])
 	}
 	return fmt.Sprintf("%02d-%02d", eps[0], eps[len(eps)-1])
+}
+
+func formatEpisodesPlain(eps []int) string {
+	if len(eps) == 0 {
+		return ""
+	}
+	if len(eps) == 1 {
+		return strconv.Itoa(eps[0])
+	}
+	return fmt.Sprintf("%d-%d", eps[0], eps[len(eps)-1])
 }
 
 func sanitizeSegment(s string) string {

@@ -490,8 +490,8 @@ func (s *Service) TransferPath(ctx context.Context, req TransferRequest) (BatchT
 	})
 
 	var colPlan *recognizer.CollectionPlan
-	if renameEnabled && len(videoFiles) > 0 && req.TMDBID == 0 {
-		colPlan = s.rec.PlanComplexCollection(ctx, srcPath, videoFiles, func(p string) bool {
+	if renameEnabled && len(videoFiles) > 0 && req.MediaType != recognizer.MediaTypeMovie {
+		colPlan = s.rec.PlanComplexCollectionWithHint(ctx, srcPath, videoFiles, req.TMDBID, req.MediaType, func(p string) bool {
 			return IsOVAOrSpecialVideo(p, recognizer.ParsedMeta{})
 		})
 	}
@@ -1057,8 +1057,8 @@ func (s *Service) transferSingleFile(ctx context.Context, settings Settings, fil
 		return TransferItemResult{SourcePath: filePath, DestPath: dst, Status: "success", Message: "同步完成", SizeBytes: sizeBytes, Mode: mode}
 	}
 
-	// Recognize file
-	recInput := filePath
+	// Recognize file using path relative to download/sync root (never leaking "/downloads/downloads/" to AI/Tavily).
+	recInput := buildRecognitionInput(filePath, req.RecognitionRoot)
 	if req.TMDBID == 0 && strings.TrimSpace(req.MovieTitleHint) != "" {
 		recInput = strings.TrimSpace(req.MovieTitleHint)
 	}
@@ -1066,6 +1066,12 @@ func (s *Service) transferSingleFile(ctx context.Context, settings Settings, fil
 	rec := s.rec.RecognizeWithOptions(ctx, recInput, req.TMDBID, req.MediaType, req.BatchStats, recOpts)
 	if req.SeasonOverride != nil {
 		sea := *req.SeasonOverride
+		rec.Parsed.Season = &sea
+		if rec.TMDB != nil {
+			rec.TMDB.SeasonNumber = sea
+		}
+	} else if req.HintSeason > 0 && rec.Parsed.Season == nil && !rec.Parsed.IsSpecial {
+		sea := req.HintSeason
 		rec.Parsed.Season = &sea
 		if rec.TMDB != nil {
 			rec.TMDB.SeasonNumber = sea
@@ -1676,6 +1682,23 @@ func (s *Service) RunSyncDir(ctx context.Context, id int64) (BatchTransferReport
 		return merged, sql.ErrNoRows
 	}
 	return merged, nil
+}
+
+func buildRecognitionInput(filePath, rootDir string) string {
+	fp := strings.TrimSpace(filePath)
+	root := strings.TrimSpace(rootDir)
+	if fp == "" {
+		return ""
+	}
+	if root != "" {
+		if rel, err := filepath.Rel(root, fp); err == nil {
+			slash := filepath.ToSlash(rel)
+			if slash != "" && slash != "." && !strings.HasPrefix(slash, "../") && slash != ".." {
+				return recognizer.SanitizeAIInput(slash)
+			}
+		}
+	}
+	return recognizer.SanitizeAIInput(fp)
 }
 
 func firstNonEmpty(vals ...string) string {

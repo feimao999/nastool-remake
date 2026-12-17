@@ -287,6 +287,7 @@ func NewRouter(deps Dependencies) http.Handler {
 	mux.HandleFunc("DELETE /api/rss/tasks/{id}", s.requireAuth(s.handleDeleteRSSTask))
 	mux.HandleFunc("POST /api/rss/tasks/{id}/run", s.requireAuth(s.handleRunRSSTask))
 	mux.HandleFunc("POST /api/rss/tasks/{id}/preview", s.requireAuth(s.handlePreviewRSSTask))
+	mux.HandleFunc("POST /api/rss/tasks/{id}/download", s.requireAuth(s.handleDownloadRSSTaskItem))
 	mux.HandleFunc("POST /api/rss/preview", s.requireAuth(s.handlePreviewRSSRaw))
 	mux.HandleFunc("GET /api/rss/history", s.requireAuth(s.handleListRSSHistory))
 	mux.HandleFunc("DELETE /api/rss/history/{id}", s.requireAuth(s.handleDeleteRSSHistory))

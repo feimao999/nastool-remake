@@ -662,6 +662,9 @@ export function MikanPage() {
           (recordedVer === 0 || recordedVer >= rev),
       )
 
+      const startEp = Math.max(1, editSub.startEpisode || 1)
+      const belowStart = Boolean(startEp > 1 && it.episode > 0 && it.episode < startEp)
+
       let state: PreviewStatusKey
       let label: string
       if (isEncDownloaded) {
@@ -673,6 +676,9 @@ export function MikanPage() {
       } else if (isEpDownloaded) {
         state = 'downloaded'
         label = '已下载'
+      } else if (belowStart) {
+        state = 'skipped'
+        label = `已跳过 (低于第${startEp}集)`
       } else if (!filterOk) {
         state = 'filtered'
         label = filterReason
@@ -979,8 +985,10 @@ export function MikanPage() {
             {visibleSubs.map((sub) => {
               const checked = selectedIds.includes(sub.id)
               const dlCount = sub.downloadedEpisodes?.length ?? 0
+              const startEp = Math.max(1, sub.startEpisode || 1)
+              const targetCount = sub.totalEpisodes > 0 ? Math.max(1, sub.totalEpisodes - startEp + 1) : 0
               const pct =
-                sub.totalEpisodes > 0 ? Math.min(100, Math.round((dlCount / sub.totalEpisodes) * 100)) : 0
+                targetCount > 0 ? Math.min(100, Math.round((dlCount / targetCount) * 100)) : 0
               return (
                 <article
                   key={sub.id}
@@ -1052,6 +1060,12 @@ export function MikanPage() {
                               <Badge variant="danger">仅订阅</Badge>
                             )}
                             {sub.hidden ? <Badge variant="warning">已隐藏</Badge> : null}
+                            {(sub.startEpisode || 1) > 1 ? (
+                              <Badge variant="outline">第{sub.startEpisode}集起</Badge>
+                            ) : null}
+                            {sub.totalEpisodes === 0 && sub.manualTotalEpisodes ? (
+                              <Badge variant="outline">无限集</Badge>
+                            ) : null}
                             {sub.disableOffset ? <Badge variant="outline">禁用偏移</Badge> : null}
                             {sub.tmdbId > 0 ? <Badge variant="outline">TMDB {sub.tmdbId}</Badge> : null}
                           </div>
@@ -1061,21 +1075,25 @@ export function MikanPage() {
                       <div className="mt-2.5 space-y-1">
                         <div className="flex items-center justify-between text-xs text-[var(--color-muted)]">
                           <span>
-                            已下 {dlCount} / {sub.totalEpisodes > 0 ? `${sub.totalEpisodes} 集` : '未知总集数'}
+                            {sub.totalEpisodes > 0
+                              ? `已下 ${dlCount} / ${sub.totalEpisodes} 集`
+                              : `已下 ${dlCount} 集`}
                           </span>
                           <span>
                             {sub.lastCheckAt ? `上次检查 ${formatRelativeTime(sub.lastCheckAt)}` : '尚未检查'}
                           </span>
                         </div>
-                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--color-elevated)]">
-                          <div
-                            className={cn(
-                              'h-full rounded-full transition-all',
-                              sub.enabled ? 'bg-[var(--color-accent)]' : 'bg-rose-400/75',
-                            )}
-                            style={{ width: `${pct}%` }}
-                          />
-                        </div>
+                        {sub.totalEpisodes > 0 ? (
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--color-elevated)]">
+                            <div
+                              className={cn(
+                                'h-full rounded-full transition-all',
+                                sub.enabled ? 'bg-[var(--color-accent)]' : 'bg-rose-400/75',
+                              )}
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        ) : null}
                         {sub.lastError ? (
                           <p className="truncate text-xs text-rose-500" title={sub.lastError}>
                             异常：{sub.lastError}
@@ -1841,43 +1859,76 @@ export function MikanPage() {
                         onChange={(e) => setEditSub({ ...editSub, subgroupName: e.target.value })}
                       />
                     </div>
-                    <div>
-                      <div className="mb-1 flex items-center justify-between gap-1 text-xs text-[var(--color-muted)]">
-                        <span>本季总集数</span>
-                        {editSub.manualTotalEpisodes ? (
-                          <button
-                            type="button"
-                            onClick={() =>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="mb-1 block text-xs text-[var(--color-muted)]">起始集数</label>
+                        <Input
+                          type="number"
+                          min={1}
+                          value={editSub.startEpisode || 1}
+                          onChange={(e) =>
+                            setEditSub({
+                              ...editSub,
+                              startEpisode: Math.max(1, Number(e.target.value) || 1),
+                            })
+                          }
+                        />
+                      </div>
+                      <div>
+                        <div className="mb-1 flex items-center justify-between gap-1 text-xs text-[var(--color-muted)]">
+                          <span title="填 0 为无限集（不自动完结）">总集数</span>
+                          {editSub.manualTotalEpisodes ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditSub({
+                                  ...editSub,
+                                  totalEpisodes: 0,
+                                  manualTotalEpisodes: false,
+                                  manualTotalOverride: false,
+                                })
+                              }
+                              className="cursor-pointer truncate text-[11px] text-[var(--color-accent)] hover:underline"
+                              title="取消手动固定，保存后将立即从 TMDB 自动拉取"
+                            >
+                              {editSub.totalEpisodes === 0 ? '无限 · 恢复自动' : '恢复自动'}
+                            </button>
+                          ) : (
+                            <span className="truncate text-[11px]" title="未手动固定时每 6 天自动校对一次，最多 3 次">
+                              校对 {Math.min(editSub.tmdbEpCheckCount || 0, 3)}/3
+                            </span>
+                          )}
+                        </div>
+                        <Input
+                          type="number"
+                          min={0}
+                          placeholder="自动"
+                          value={
+                            !editSub.manualTotalEpisodes && editSub.totalEpisodes === 0
+                              ? ''
+                              : editSub.totalEpisodes
+                          }
+                          onChange={(e) => {
+                            const raw = e.target.value.trim()
+                            if (raw === '') {
                               setEditSub({
                                 ...editSub,
+                                totalEpisodes: 0,
                                 manualTotalEpisodes: false,
                                 manualTotalOverride: false,
                               })
+                              return
                             }
-                            className="cursor-pointer text-[11px] text-[var(--color-accent)] hover:underline"
-                          >
-                            已手动固定 · 恢复自动
-                          </button>
-                        ) : (
-                          <span className="text-[11px]">
-                            每6天校对 ({Math.min(editSub.tmdbEpCheckCount || 0, 3)}/3)
-                          </span>
-                        )}
+                            const val = Math.max(0, Number(raw) || 0)
+                            setEditSub({
+                              ...editSub,
+                              totalEpisodes: val,
+                              manualTotalEpisodes: true,
+                              manualTotalOverride: true,
+                            })
+                          }}
+                        />
                       </div>
-                      <Input
-                        type="number"
-                        min={0}
-                        value={editSub.totalEpisodes}
-                        onChange={(e) => {
-                          const val = Number(e.target.value) || 0
-                          setEditSub({
-                            ...editSub,
-                            totalEpisodes: val,
-                            manualTotalEpisodes: val > 0,
-                            manualTotalOverride: val > 0,
-                          })
-                        }}
-                      />
                     </div>
                   </div>
 

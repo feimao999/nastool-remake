@@ -748,12 +748,37 @@ func (s *Server) handlePreviewRSSTask(w http.ResponseWriter, r *http.Request, _ 
 		writeError(w, http.StatusBadRequest, "rss_not_found", err.Error())
 		return
 	}
-	items, err := s.subscribe.PreviewRSSTask(r.Context(), task)
+	skipRec := r.URL.Query().Get("skipRecognize") == "1" || r.URL.Query().Get("fast") == "1"
+	runRec := task.RecognizeEnabled && !skipRec
+	items, err := s.subscribe.PreviewRSSTaskWithOptions(r.Context(), task, runRec)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "rss_preview_failed", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "task": task})
+}
+
+func (s *Server) handleDownloadRSSTaskItem(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_id", "任务 ID 无效")
+		return
+	}
+	var body struct {
+		Title     string `json:"title"`
+		Enclosure string `json:"enclosure"`
+		Link      string `json:"link"`
+		SizeBytes int64  `json:"sizeBytes"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	if err := s.subscribe.DownloadRSSTaskItem(r.Context(), id, body.Title, body.Enclosure, body.Link, body.SizeBytes); err != nil {
+		writeError(w, http.StatusBadRequest, "rss_download_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "已推送到下载器"})
 }
 
 func (s *Server) handlePreviewRSSRaw(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
