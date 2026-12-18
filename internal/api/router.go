@@ -65,9 +65,13 @@ type Server struct {
 	notify       *notify.Service
 	backup       *backup.Service
 	logBus       *logbus.Bus
-	tmdbImgCache    *media.ImageCache
-	startedAt       time.Time
-	syncScanRunning atomic.Bool
+	tmdbImgCache     *media.ImageCache
+	startedAt        time.Time
+	syncScanRunning  atomic.Bool
+	sseActive        atomic.Int32
+	loginLimiter     *ipRateLimiter
+	webhookLimiter   *ipRateLimiter
+	mikanPushLimiter *ipRateLimiter
 }
 
 type authedHandler func(http.ResponseWriter, *http.Request, *auth.SessionInfo)
@@ -131,9 +135,12 @@ func NewRouter(deps Dependencies) http.Handler {
 		indexer:      idxSvc,
 		notify:       notifySvc,
 		backup:       backupSvc,
-		logBus:       bus,
-		tmdbImgCache: media.NewImageCache(12<<20, 6*time.Hour),
-		startedAt:    deps.StartedAt,
+		logBus:           bus,
+		tmdbImgCache:     media.NewImageCache(12<<20, 6*time.Hour),
+		startedAt:        deps.StartedAt,
+		loginLimiter:     newIPRateLimiter(10, time.Minute),
+		webhookLimiter:   newIPRateLimiter(60, time.Minute),
+		mikanPushLimiter: newIPRateLimiter(60, time.Minute),
 	}
 
 	mux := http.NewServeMux()
@@ -141,8 +148,8 @@ func NewRouter(deps Dependencies) http.Handler {
 	// Public status & authentication routes
 	mux.HandleFunc("GET /api/health", s.handleHealth)
 	mux.HandleFunc("GET /api/auth/status", s.handleAuthStatus)
-	mux.HandleFunc("POST /api/auth/setup", s.handleAuthSetup)
-	mux.HandleFunc("POST /api/auth/login", s.handleAuthLogin)
+	mux.HandleFunc("POST /api/auth/setup", s.withRateLimit(s.loginLimiter, false, s.handleAuthSetup))
+	mux.HandleFunc("POST /api/auth/login", s.withRateLimit(s.loginLimiter, false, s.handleAuthLogin))
 	mux.HandleFunc("POST /api/auth/logout", s.handleAuthLogout)
 	mux.HandleFunc("GET /api/auth/authentik/login", s.handleAuthentikLogin)
 	mux.HandleFunc("GET /api/auth/authentik/callback", s.handleAuthentikCallback)
@@ -164,13 +171,14 @@ func NewRouter(deps Dependencies) http.Handler {
 	mux.HandleFunc("POST /api/settings/authentik/unbind", s.requireAuth(s.handleUnbindAuthentik))
 
 	// Media server & image cache proxy
-	mux.HandleFunc("POST /api/media/webhook", s.handleMediaWebhook)
+	mux.HandleFunc("POST /api/media/webhook", s.withRateLimit(s.webhookLimiter, false, s.handleMediaWebhook))
 	mux.HandleFunc("GET /api/media/dashboard", s.requireAuth(s.handleMediaDashboard))
 	mux.HandleFunc("GET /api/media/image/{itemId}", s.requireAuth(s.handleMediaImage))
 	mux.HandleFunc("POST /api/media/refresh", s.requireAuth(s.handleMediaRefresh))
 	mux.HandleFunc("GET /api/settings/media", s.requireAuth(s.handleGetMediaSettings))
 	mux.HandleFunc("PUT /api/settings/media", s.requireAuth(s.handleUpdateMediaSettings))
 	mux.HandleFunc("POST /api/settings/media/test", s.requireAuth(s.handleTestMediaSettings))
+	mux.HandleFunc("POST /api/settings/media/webhook-key/regenerate", s.requireAuth(s.handleRegenerateMediaWebhookKey))
 
 	// Downloader & storage
 	mux.HandleFunc("GET /api/downloader/stats", s.requireAuth(s.handleDownloaderStats))
@@ -237,7 +245,7 @@ func NewRouter(deps Dependencies) http.Handler {
 
 	// Mikan chasing & Tampermonkey webhook
 	mux.HandleFunc("GET /mikan.user.js", s.handleMikanUserscriptDirect)
-	mux.HandleFunc("POST /api/mikan/push", s.handleMikanPush)
+	mux.HandleFunc("POST /api/mikan/push", s.withRateLimit(s.mikanPushLimiter, true, s.handleMikanPush))
 	mux.HandleFunc("OPTIONS /api/mikan/push", s.handleMikanPush)
 	mux.HandleFunc("GET /api/mikan/presets", s.requireAuth(s.handleMikanPresets))
 	mux.HandleFunc("GET /api/mikan/settings", s.requireAuth(s.handleGetMikanSettings))
@@ -324,7 +332,7 @@ func NewRouter(deps Dependencies) http.Handler {
 		mux.Handle("/", deps.WebHandler)
 	}
 
-	return mux
+	return securityHeadersMiddleware(mux)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {

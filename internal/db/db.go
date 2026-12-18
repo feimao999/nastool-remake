@@ -479,7 +479,16 @@ func Open(dataDir string) (*DB, error) {
 		_ = sqlDB.Close()
 		return nil, err
 	}
+	tightenDBPermissions(dbPath)
 	return d, nil
+}
+
+func tightenDBPermissions(dbPath string) {
+	for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
+		if _, err := os.Stat(p); err == nil {
+			_ = os.Chmod(p, 0o600)
+		}
+	}
 }
 
 // SQL exposes the underlying *sql.DB handle for package queries.

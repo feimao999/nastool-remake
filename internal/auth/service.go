@@ -17,6 +17,8 @@ const (
 	SessionCookieName  = "nastool_session"
 	OIDCFlowCookieName = "nastool_oidc_flow"
 	sessionTTL         = 30 * 24 * time.Hour
+	maxActiveSessions  = 20
+	minPasswordLength  = 8
 	oidcStateTTL       = 10 * time.Minute
 	discoveryTTL       = 5 * time.Minute
 )
@@ -116,8 +118,8 @@ func (s *Service) createAdmin(ctx context.Context, username, password string) er
 	if len(cleanUser) < 2 || len(cleanUser) > 64 {
 		return errors.New("用户名长度需在 2 到 64 个字符之间")
 	}
-	if len(password) < 6 {
-		return errors.New("密码长度至少需要 6 位")
+	if len(password) < minPasswordLength {
+		return errors.New("密码长度至少需要 8 位")
 	}
 	hash, err := HashPassword(password)
 	if err != nil {
@@ -185,8 +187,13 @@ func (s *Service) createSession(ctx context.Context, username, authMethod, userA
 		return nil, fmt.Errorf("store session: %w", err)
 	}
 
-	// Best-effort cleanup of expired sessions.
+	// Best-effort cleanup of expired sessions and enforce max active session cap.
 	_, _ = s.db.SQL().ExecContext(ctx, `DELETE FROM sessions WHERE expires_at <= ?`, now.Format(time.RFC3339))
+	_, _ = s.db.SQL().ExecContext(
+		ctx,
+		`DELETE FROM sessions WHERE id NOT IN (SELECT id FROM sessions ORDER BY rowid DESC LIMIT ?)`,
+		maxActiveSessions,
+	)
 
 	return &SessionResult{
 		Token: rawToken,
@@ -281,8 +288,8 @@ func (s *Service) UpdateCredentials(ctx context.Context, currentPassword, newUse
 
 	targetHash := storedHash
 	if newPassword != "" {
-		if len(newPassword) < 6 {
-			return errors.New("新密码长度至少需要 6 位")
+		if len(newPassword) < minPasswordLength {
+			return errors.New("新密码长度至少需要 8 位")
 		}
 		targetHash, err = HashPassword(newPassword)
 		if err != nil {

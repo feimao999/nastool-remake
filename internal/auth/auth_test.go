@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/feimao999/nastool-remake/internal/db"
 )
@@ -195,5 +196,114 @@ func TestAuthentikOIDCBindAndStrictSubLogin(t *testing.T) {
 
 	if _, err := svc.CompleteAuthentikFlow(ctx, "code-3", p3.Query().Get("state"), flowToken3, "UA", "127.0.0.1", false); err == nil {
 		t.Fatalf("expected intruder sub to be rejected")
+	}
+}
+
+func TestPasswordMinLengthAndSessionCap(t *testing.T) {
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	svc := NewService(database, false)
+	ctx := context.Background()
+
+	// 7-char password rejected on SetupAdmin
+	if _, err := svc.SetupAdmin(ctx, "owner", "1234567", "", ""); err == nil {
+		t.Fatalf("expected 7-char password to be rejected")
+	}
+	first, err := svc.SetupAdmin(ctx, "owner", "12345678", "UA0", "127.0.0.1")
+	if err != nil {
+		t.Fatalf("SetupAdmin with 8-char password failed: %v", err)
+	}
+
+	// 7-char password rejected on UpdateCredentials
+	if err := svc.UpdateCredentials(ctx, "12345678", "owner", "short77"); err == nil {
+		t.Fatalf("expected 7-char new password to be rejected")
+	}
+
+	// Create 24 more sessions (total 25); only the newest 20 should remain valid.
+	tokens := []string{first.Token}
+	for i := 0; i < 24; i++ {
+		res, err := svc.LoginLocal(ctx, "owner", "12345678", "UA", "127.0.0.1")
+		if err != nil {
+			t.Fatalf("LoginLocal #%d failed: %v", i, err)
+		}
+		tokens = append(tokens, res.Token)
+	}
+
+	for i := 0; i < 5; i++ {
+		if _, ok := svc.Authenticate(ctx, tokens[i]); ok {
+			t.Fatalf("expected evicted oldest session #%d to be invalid", i)
+		}
+	}
+	for i := 5; i < len(tokens); i++ {
+		if _, ok := svc.Authenticate(ctx, tokens[i]); !ok {
+			t.Fatalf("expected recent session #%d to stay valid", i)
+		}
+	}
+}
+
+func TestValidateIDTokenClaims(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	issuer := "https://auth.example.com/application/o/nastool/"
+	clientID := "nastool-client"
+	nonce := "nonce-abc"
+
+	// Valid string aud + matching issuer (without trailing slash) + future exp
+	if err := validateIDTokenClaims(map[string]any{
+		"iss":   "https://auth.example.com/application/o/nastool",
+		"aud":   clientID,
+		"nonce": nonce,
+		"exp":   float64(now.Unix() + 300),
+		"nbf":   float64(now.Unix() - 10),
+	}, issuer, clientID, nonce, now); err != nil {
+		t.Fatalf("expected valid ID token claims to pass, got %v", err)
+	}
+
+	// Valid array aud
+	if err := validateIDTokenClaims(map[string]any{
+		"iss": issuer,
+		"aud": []any{"other-app", clientID},
+		"exp": float64(now.Unix() + 60),
+	}, issuer, clientID, nonce, now); err != nil {
+		t.Fatalf("expected array aud to pass, got %v", err)
+	}
+
+	// Mismatched issuer
+	if err := validateIDTokenClaims(map[string]any{
+		"iss": "https://evil.example.com",
+		"aud": clientID,
+		"exp": float64(now.Unix() + 60),
+	}, issuer, clientID, nonce, now); err == nil {
+		t.Fatalf("expected mismatched iss to fail")
+	}
+
+	// Mismatched aud
+	if err := validateIDTokenClaims(map[string]any{
+		"iss": issuer,
+		"aud": "wrong-client",
+		"exp": float64(now.Unix() + 60),
+	}, issuer, clientID, nonce, now); err == nil {
+		t.Fatalf("expected mismatched aud to fail")
+	}
+
+	// Expired exp (beyond 60s skew)
+	if err := validateIDTokenClaims(map[string]any{
+		"iss": issuer,
+		"aud": clientID,
+		"exp": float64(now.Unix() - 120),
+	}, issuer, clientID, nonce, now); err == nil {
+		t.Fatalf("expected expired exp to fail")
+	}
+
+	// Not yet valid nbf (beyond 60s skew)
+	if err := validateIDTokenClaims(map[string]any{
+		"iss": issuer,
+		"aud": clientID,
+		"nbf": float64(now.Unix() + 120),
+	}, issuer, clientID, nonce, now); err == nil {
+		t.Fatalf("expected future nbf to fail")
 	}
 }

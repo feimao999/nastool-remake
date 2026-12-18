@@ -2,6 +2,9 @@ package media
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"strings"
 	"sync"
@@ -11,9 +14,14 @@ import (
 )
 
 const (
-	ConfigKeyMediaServer  = "media.server"
-	SecretUnchangedMarker = "__UNCHANGED__"
+	ConfigKeyMediaServer     = "media.server"
+	ConfigKeyMediaWebhookKey = "media.webhook_key"
+	SecretUnchangedMarker    = "__UNCHANGED__"
 )
+
+type webhookKeyConfig struct {
+	Key string `json:"key"`
+}
 
 // Service manages configured media server connections and cached poster proxying.
 type Service struct {
@@ -328,4 +336,53 @@ func (s *Service) CheckSeriesSeason(ctx context.Context, tmdbID int, title, year
 		return LibraryMediaCheck{Online: false}
 	}
 	return res
+}
+
+func generateWebhookKey() (string, error) {
+	buf := make([]byte, 24)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return "wh_" + hex.EncodeToString(buf), nil
+}
+
+// GetOrCreateWebhookKey returns the dedicated media webhook key, generating one on first access.
+func (s *Service) GetOrCreateWebhookKey(ctx context.Context) (string, error) {
+	var rec webhookKeyConfig
+	if _, err := s.db.GetConfig(ctx, ConfigKeyMediaWebhookKey, &rec); err != nil {
+		return "", err
+	}
+	if key := strings.TrimSpace(rec.Key); key != "" {
+		return key, nil
+	}
+	return s.RegenerateWebhookKey(ctx)
+}
+
+// RegenerateWebhookKey creates and persists a fresh dedicated media webhook key.
+func (s *Service) RegenerateWebhookKey(ctx context.Context) (string, error) {
+	key, err := generateWebhookKey()
+	if err != nil {
+		return "", err
+	}
+	if err := s.db.SetConfig(ctx, ConfigKeyMediaWebhookKey, webhookKeyConfig{Key: key}); err != nil {
+		return "", err
+	}
+	return key, nil
+}
+
+// VerifyWebhookKey performs a constant-time check against the dedicated media webhook key.
+func (s *Service) VerifyWebhookKey(ctx context.Context, key string) bool {
+	got := strings.TrimSpace(key)
+	if got == "" {
+		return false
+	}
+	var rec webhookKeyConfig
+	if _, err := s.db.GetConfig(ctx, ConfigKeyMediaWebhookKey, &rec); err != nil {
+		return false
+	}
+	stored := strings.TrimSpace(rec.Key)
+	if stored == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(got), []byte(stored)) == 1
 }

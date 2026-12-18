@@ -511,10 +511,10 @@ func (s *Service) exchangeAndFetchClaims(
 	}
 
 	idClaims := parseJWTPayload(tokenData.IDToken)
-	if rawNonce, hasNonce := idClaims["nonce"]; hasNonce {
-		nonceStr := fmt.Sprint(rawNonce)
-		if expectedNonce == "" || !ConstantTimeEqual(expectedNonce, nonceStr) {
-			return AuthentikClaims{}, errors.New("安全校验（nonce）失败，请重试")
+	if len(idClaims) > 0 {
+		expectedIssuer := firstNonEmpty(doc.Issuer, cfg.Issuer)
+		if err := validateIDTokenClaims(idClaims, expectedIssuer, cfg.ClientID, expectedNonce, time.Now().UTC()); err != nil {
+			return AuthentikClaims{}, err
 		}
 	}
 
@@ -645,6 +645,82 @@ func parseJWTPayload(token string) map[string]any {
 		return nil
 	}
 	return claims
+}
+
+func validateIDTokenClaims(claims map[string]any, expectedIssuer, expectedClientID, expectedNonce string, now time.Time) error {
+	if rawNonce, hasNonce := claims["nonce"]; hasNonce {
+		nonceStr := strings.TrimSpace(fmt.Sprint(rawNonce))
+		if expectedNonce == "" || !ConstantTimeEqual(expectedNonce, nonceStr) {
+			return errors.New("安全校验（nonce）失败，请重试")
+		}
+	}
+	if iss := stringClaim(claims, "iss"); iss != "" && strings.TrimSpace(expectedIssuer) != "" {
+		gotIss := strings.TrimRight(iss, "/")
+		wantIss := strings.TrimRight(strings.TrimSpace(expectedIssuer), "/")
+		if !strings.EqualFold(gotIss, wantIss) {
+			return errors.New("Authentik ID Token 签发者（iss）不匹配，请检查配置")
+		}
+	}
+	if rawAud, hasAud := claims["aud"]; hasAud && strings.TrimSpace(expectedClientID) != "" {
+		if !audContains(rawAud, strings.TrimSpace(expectedClientID)) {
+			return errors.New("Authentik ID Token 受众（aud）与应用 Client ID 不匹配")
+		}
+	}
+	const skewSeconds int64 = 60
+	if exp, ok := numericClaim(claims, "exp"); ok {
+		if now.Unix() > exp+skewSeconds {
+			return errors.New("Authentik ID Token 已过期，请重新登录")
+		}
+	}
+	if nbf, ok := numericClaim(claims, "nbf"); ok {
+		if now.Unix()+skewSeconds < nbf {
+			return errors.New("Authentik ID Token 尚未生效，请检查服务器系统时间")
+		}
+	}
+	return nil
+}
+
+func audContains(raw any, target string) bool {
+	switch v := raw.(type) {
+	case string:
+		return ConstantTimeEqual(strings.TrimSpace(v), target)
+	case []any:
+		for _, item := range v {
+			if s, ok := item.(string); ok && ConstantTimeEqual(strings.TrimSpace(s), target) {
+				return true
+			}
+		}
+	case []string:
+		for _, s := range v {
+			if ConstantTimeEqual(strings.TrimSpace(s), target) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func numericClaim(m map[string]any, key string) (int64, bool) {
+	if m == nil {
+		return 0, false
+	}
+	v, ok := m[key]
+	if !ok || v == nil {
+		return 0, false
+	}
+	switch n := v.(type) {
+	case float64:
+		return int64(n), true
+	case int64:
+		return n, true
+	case int:
+		return int64(n), true
+	case json.Number:
+		i, err := n.Int64()
+		return i, err == nil
+	default:
+		return 0, false
+	}
 }
 
 func stringClaim(m map[string]any, key string) string {

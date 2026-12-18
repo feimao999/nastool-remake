@@ -4,6 +4,7 @@ export const GITHUB_REPO_URL = 'https://github.com/feimao999/nastool-remake'
 export type SecretRevealTarget =
   | 'tmdb'
   | 'media'
+  | 'media_webhook'
   | 'downloader'
   | 'ai'
   | 'tavily'
@@ -96,6 +97,7 @@ export interface MediaConfigView {
 export interface MediaSettingsResponse {
   config: MediaConfigView
   webhookUrl: string
+  hasWebhookKey?: boolean
 }
 
 export interface MediaServerStatus {

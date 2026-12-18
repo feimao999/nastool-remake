@@ -183,6 +183,13 @@ func (s *Server) handleRevealSecret(w http.ResponseWriter, r *http.Request, _ *a
 			return
 		}
 		val = cfg.APIKey
+	case "media_webhook":
+		key, err := s.media.GetOrCreateWebhookKey(ctx)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "reveal_failed", err.Error())
+			return
+		}
+		val = key
 	case "downloader":
 		mcfg, err := s.downloader.GetMultiConfig(ctx)
 		if err != nil {

@@ -9,12 +9,7 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
-    <script>
-      try {
-        var saved = localStorage.getItem('color-scheme');
-        document.querySelector('meta[name="color-scheme"]').content = saved || 'light dark';
-      } catch (e) {}
-    </script>
+    <script src="/theme-init.js"></script>
     <title>Nastool Remake</title>
   </head>
   <body>

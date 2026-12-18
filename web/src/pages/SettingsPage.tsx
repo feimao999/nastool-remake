@@ -527,7 +527,7 @@ function SecuritySettingsPanel() {
                 autoComplete="new-password"
                 value={newPassword}
                 onChange={setNewPassword}
-                placeholder="至少 6 位"
+                placeholder="至少 8 位"
                 showCopy={false}
               />
             </div>
@@ -557,9 +557,9 @@ function SecuritySettingsPanel() {
 
       <Card>
         <CardHeader>
-          <CardTitle>API Key（油猴脚本与 Webhook 鉴权）</CardTitle>
+          <CardTitle>系统全局 API Key</CardTitle>
           <CardDescription>
-            后续 Mikan 油猴脚本推送和第三方 Webhook 将使用此密钥校验身份
+            供外部自动化脚本调用系统接口使用（Mikan 推送与媒体服务器 Webhook 已各自使用独立密钥）
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
@@ -576,7 +576,7 @@ function SecuritySettingsPanel() {
           </div>
           <div className="flex items-center justify-between gap-3">
             <p className="text-xs text-[var(--color-muted)]">
-              重新生成后，已配置的油猴脚本需同步替换新密钥。
+              重新生成后，依赖全局 API Key 的外部集成需同步更新。
             </p>
             <Button
               variant="outline"
@@ -1021,6 +1021,7 @@ function MediaSettingsPanel() {
   const [apiKey, setApiKey] = useState('')
   const [username, setUsername] = useState('')
   const [insecureSkipVerify, setInsecureSkipVerify] = useState(false)
+  const [webhookKey, setWebhookKey] = useState('')
   const [copiedWebhook, setCopiedWebhook] = useState(false)
   const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null)
 
@@ -1034,6 +1035,7 @@ function MediaSettingsPanel() {
       setApiKey(c.hasApiKey ? SECRET_UNCHANGED : '')
       setUsername(c.username)
       setInsecureSkipVerify(c.insecureSkipVerify)
+      setWebhookKey(mediaQuery.data.hasWebhookKey ? SECRET_UNCHANGED : '')
     }
   }, [mediaQuery.data])
 
@@ -1074,6 +1076,22 @@ function MediaSettingsPanel() {
     },
     onError: (err) => {
       setFeedback({ ok: false, msg: err instanceof ApiError ? err.message : '连接测试失败' })
+    },
+  })
+
+  const regenWebhookKeyMutation = useMutation({
+    mutationFn: () =>
+      apiRequest<{ ok: boolean; webhookKey: string; message: string }>(
+        '/api/settings/media/webhook-key/regenerate',
+        { method: 'POST' },
+      ),
+    onSuccess: async (res) => {
+      setWebhookKey(res.webhookKey)
+      setFeedback({ ok: true, msg: res.message || '已重新生成独立 Webhook 密钥' })
+      await queryClient.invalidateQueries({ queryKey: ['settings-media'] })
+    },
+    onError: (err) => {
+      setFeedback({ ok: false, msg: err instanceof ApiError ? err.message : '重新生成失败' })
     },
   })
 
@@ -1191,13 +1209,46 @@ function MediaSettingsPanel() {
             />
           </div>
 
-          <div className="flex flex-col gap-1.5">
-            <span className="text-sm font-medium">Webhook 接收地址（将 &lt;你的API_Key&gt; 替换为安全页密钥）</span>
-            <div className="flex items-center gap-2">
-              <Input readOnly value={mediaQuery.data?.webhookUrl || ''} className="font-mono text-xs" />
-              <Button type="button" variant="outline" size="icon" onClick={copyWebhook}>
-                {copiedWebhook ? <Check className="h-4 w-4 text-emerald-500" /> : <Copy className="h-4 w-4" />}
-              </Button>
+          <div className="flex flex-col gap-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/40 p-3.5">
+            <div className="flex flex-col gap-1.5">
+              <span className="text-sm font-medium">Webhook 接收地址</span>
+              <div className="flex items-center gap-2">
+                <Input readOnly value={mediaQuery.data?.webhookUrl || ''} className="font-mono text-xs" />
+                <Button type="button" variant="outline" size="icon" onClick={copyWebhook} title="复制接收地址">
+                  {copiedWebhook ? <Check className="h-4 w-4 text-emerald-500" /> : <Copy className="h-4 w-4" />}
+                </Button>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="media-webhook-key" className="text-sm font-medium">
+                  专用 Webhook 密钥（与全局 API Key 隔离）
+                </label>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => regenWebhookKeyMutation.mutate()}
+                  disabled={regenWebhookKeyMutation.isPending}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  {regenWebhookKeyMutation.isPending ? '重置中...' : '重置密钥'}
+                </Button>
+              </div>
+              <SecretInput
+                id="media-webhook-key"
+                value={webhookKey}
+                onChange={setWebhookKey}
+                hasSaved={Boolean(mediaQuery.data?.hasWebhookKey)}
+                revealTarget="media_webhook"
+                placeholder="加载中..."
+                readOnly
+              />
+              <p className="text-xs text-[var(--color-muted)]">
+                推荐通过请求头 <code className="font-mono">X-API-Key</code> 传入此密钥；若 Emby / Jellyfin 插件仅支持 URL 参数，可拼接{' '}
+                <code className="font-mono">?apikey=&lt;密钥&gt;</code>。
+              </p>
             </div>
           </div>
 

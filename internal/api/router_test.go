@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -140,23 +141,84 @@ func TestMediaWebhookAndStorageEndpoints(t *testing.T) {
 		StartedAt: time.Now(),
 	})
 
-	// Unauthorized webhook fails
+	// Fetch media settings to initialize dedicated webhook key & reveal it
+	getMediaReq := httptest.NewRequest(http.MethodGet, "/api/settings/media", nil)
+	getMediaReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: res.Token})
 	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, getMediaReq)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"hasWebhookKey":true`) {
+		t.Fatalf("expected hasWebhookKey=true in media settings, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "?apikey=") {
+		t.Fatalf("expected clean webhookUrl without query apikey, got %s", rec.Body.String())
+	}
+
+	revealReq := httptest.NewRequest(http.MethodPost, "/api/settings/secret/reveal", bytes.NewBufferString(`{"target":"media_webhook"}`))
+	revealReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: res.Token})
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, revealReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 revealing media_webhook key, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	var revealResp struct {
+		Value string `json:"value"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &revealResp)
+	if revealResp.Value == "" || revealResp.Value == summary.APIKey {
+		t.Fatalf("expected dedicated non-empty webhook key distinct from master API key, got %q", revealResp.Value)
+	}
+
+	// Unauthorized webhook fails (both wrong key and master admin API key must be rejected)
+	rec = httptest.NewRecorder()
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/media/webhook?apikey=wrong", nil))
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 for wrong webhook apikey, got %d", rec.Code)
 	}
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/media/webhook?apikey="+summary.APIKey, nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected master API key to be rejected on dedicated media webhook, got %d", rec.Code)
+	}
 
-	// Valid webhook succeeds
+	// Valid webhook succeeds via X-API-Key header
 	whReq := httptest.NewRequest(
 		http.MethodPost,
-		"/api/media/webhook?apikey="+summary.APIKey,
+		"/api/media/webhook",
 		bytes.NewBufferString(`{"Event":"library.new"}`),
 	)
+	whReq.Header.Set("X-API-Key", revealResp.Value)
 	rec = httptest.NewRecorder()
 	router.ServeHTTP(rec, whReq)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 for valid webhook, got %d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 200 for valid header webhook, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Valid webhook also succeeds via query param for legacy Emby/Jellyfin plugins
+	whQueryReq := httptest.NewRequest(
+		http.MethodPost,
+		"/api/media/webhook?apikey="+revealResp.Value,
+		bytes.NewBufferString(`{"Event":"library.new"}`),
+	)
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, whQueryReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for valid query webhook, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Regenerating webhook key invalidates the old key
+	regenReq := httptest.NewRequest(http.MethodPost, "/api/settings/media/webhook-key/regenerate", nil)
+	regenReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: res.Token})
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, regenReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 regenerating webhook key, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	oldReq := httptest.NewRequest(http.MethodPost, "/api/media/webhook", bytes.NewBufferString(`{"Event":"library.new"}`))
+	oldReq.Header.Set("X-API-Key", revealResp.Value)
+	router.ServeHTTP(rec, oldReq)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected old webhook key to fail after regeneration, got %d", rec.Code)
 	}
 
 	// Storage endpoint works when authenticated
@@ -357,4 +419,125 @@ func TestPhase4MikanAndSubscribeAPI(t *testing.T) {
 func mustJSONString(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
+}
+
+func TestSecurityHeadersRateLimitAndSSECap(t *testing.T) {
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	authSvc := auth.NewService(database, false)
+	res, err := authSvc.SetupAdmin(t.Context(), "owner", "password123", "", "")
+	if err != nil {
+		t.Fatalf("SetupAdmin: %v", err)
+	}
+
+	router := NewRouter(Dependencies{
+		Config:    config.Config{Version: "test", DataDir: t.TempDir(), Port: "3000"},
+		DB:        database,
+		Auth:      authSvc,
+		StartedAt: time.Now(),
+	})
+
+	// 1. Security headers on plain HTTP (no HSTS) vs HTTPS proxy (with HSTS)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/health", nil))
+	if rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("missing X-Content-Type-Options header")
+	}
+	if rec.Header().Get("X-Frame-Options") != "DENY" {
+		t.Fatalf("missing X-Frame-Options header")
+	}
+	if !strings.Contains(rec.Header().Get("Content-Security-Policy"), "script-src 'self'") {
+		t.Fatalf("unexpected CSP header: %q", rec.Header().Get("Content-Security-Policy"))
+	}
+	if rec.Header().Get("Strict-Transport-Security") != "" {
+		t.Fatalf("expected no HSTS on plain HTTP request")
+	}
+
+	httpsReq := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	httpsReq.Header.Set("X-Forwarded-Proto", "https")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httpsReq)
+	if !strings.Contains(rec.Header().Get("Strict-Transport-Security"), "max-age=") {
+		t.Fatalf("expected HSTS on HTTPS request, got %q", rec.Header().Get("Strict-Transport-Security"))
+	}
+
+	// 2. Per-IP rate limiting on /api/auth/login (10/min per IP)
+	for i := 0; i < 10; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewBufferString(`{"username":"owner","password":"wrongpassword"}`))
+		req.RemoteAddr = "203.0.113.10:12345"
+		r := httptest.NewRecorder()
+		router.ServeHTTP(r, req)
+		if r.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt #%d expected 401, got %d", i+1, r.Code)
+		}
+	}
+	blockedReq := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewBufferString(`{"username":"owner","password":"password123"}`))
+	blockedReq.RemoteAddr = "203.0.113.10:12345"
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, blockedReq)
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("expected 429 with Retry-After on 11th login attempt, got %d retry=%q", rec.Code, rec.Header().Get("Retry-After"))
+	}
+	// Different IP is unaffected
+	otherIPReq := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewBufferString(`{"username":"owner","password":"password123"}`))
+	otherIPReq.RemoteAddr = "203.0.113.11:12345"
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, otherIPReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected different IP to succeed, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 3. SSE max concurrency cap (20 concurrent streams, 21st gets 503)
+	cancels := make([]context.CancelFunc, 0, maxSSEConnections)
+	doneCh := make(chan struct{}, maxSSEConnections)
+	started := make(chan struct{}, maxSSEConnections)
+	for i := 0; i < maxSSEConnections; i++ {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancels = append(cancels, cancel)
+		go func() {
+			defer func() { doneCh <- struct{}{} }()
+			req := httptest.NewRequest(http.MethodGet, "/api/logs/stream", nil).WithContext(ctx)
+			req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: res.Token})
+			fw := &notifyFlushRecorder{ResponseRecorder: httptest.NewRecorder(), flushed: started}
+			router.ServeHTTP(fw, req)
+		}()
+	}
+	for i := 0; i < maxSSEConnections; i++ {
+		<-started
+	}
+
+	// 21st SSE connection must be rejected with 503
+	overReq := httptest.NewRequest(http.MethodGet, "/api/logs/stream", nil)
+	overReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: res.Token})
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, overReq)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when exceeding max SSE connections, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Release all streams cleanly
+	for _, cancel := range cancels {
+		cancel()
+	}
+	for i := 0; i < maxSSEConnections; i++ {
+		<-doneCh
+	}
+}
+
+type notifyFlushRecorder struct {
+	*httptest.ResponseRecorder
+	flushed chan struct{}
+	once    bool
+}
+
+func (n *notifyFlushRecorder) Flush() {
+	n.ResponseRecorder.Flush()
+	if !n.once {
+		n.once = true
+		n.flushed <- struct{}{}
+	}
 }

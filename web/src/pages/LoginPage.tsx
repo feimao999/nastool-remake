@@ -141,7 +141,7 @@ export function LoginPage({ authStatus }: LoginPageProps) {
 
               <div className="flex flex-col gap-1.5">
                 <label htmlFor="auth-password" className="text-sm font-medium">
-                  {isSetup ? '设置密码（至少 6 位）' : '密码'}
+                  {isSetup ? '设置密码（至少 8 位）' : '密码'}
                 </label>
                 <div className="relative">
                   <Input
@@ -154,7 +154,7 @@ export function LoginPage({ authStatus }: LoginPageProps) {
                     minLength={isSetup ? 6 : 1}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder={isSetup ? '请输入至少 6 位密码' : '请输入密码'}
+                    placeholder={isSetup ? '请输入至少 8 位密码' : '请输入密码'}
                     className="pr-10"
                   />
                   <button

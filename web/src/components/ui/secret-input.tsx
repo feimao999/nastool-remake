@@ -43,6 +43,7 @@ export interface SecretInputProps {
   showCopy?: boolean
   className?: string
   disabled?: boolean
+  readOnly?: boolean
 }
 
 export function SecretInput({
@@ -57,6 +58,7 @@ export function SecretInput({
   showCopy = true,
   className,
   disabled = false,
+  readOnly = false,
 }: SecretInputProps) {
   const [visible, setVisible] = useState(false)
   const [loading, setLoading] = useState(false)
@@ -139,10 +141,12 @@ export function SecretInput({
         type={visible ? 'text' : 'password'}
         value={displayValue}
         disabled={disabled}
+        readOnly={readOnly}
         autoComplete={autoComplete}
         spellCheck={false}
         placeholder={placeholder}
         onChange={(e) => {
+          if (readOnly) return
           const next = e.target.value
           if (isMaskedSentinel) {
             if (next.startsWith(MASK_SENTINEL)) {

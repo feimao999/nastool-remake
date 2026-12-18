@@ -57,17 +57,17 @@ func (s *Server) handleMediaRefresh(w http.ResponseWriter, r *http.Request, _ *a
 }
 
 func (s *Server) handleMediaWebhook(w http.ResponseWriter, r *http.Request) {
-	apiKey := strings.TrimSpace(r.URL.Query().Get("apikey"))
-	if apiKey == "" {
-		apiKey = strings.TrimSpace(r.Header.Get("X-API-Key"))
-	}
+	apiKey := strings.TrimSpace(r.Header.Get("X-API-Key"))
 	if apiKey == "" {
 		if authz := r.Header.Get("Authorization"); strings.HasPrefix(strings.ToLower(authz), "bearer ") {
 			apiKey = strings.TrimSpace(authz[7:])
 		}
 	}
-	if !s.auth.ValidateAPIKey(r.Context(), apiKey) {
-		writeError(w, http.StatusUnauthorized, "invalid_api_key", "API Key 无效")
+	if apiKey == "" {
+		apiKey = strings.TrimSpace(r.URL.Query().Get("apikey"))
+	}
+	if !s.media.VerifyWebhookKey(r.Context(), apiKey) {
+		writeError(w, http.StatusUnauthorized, "invalid_api_key", "Webhook 密钥无效")
 		return
 	}
 
@@ -93,9 +93,29 @@ func (s *Server) handleGetMediaSettings(w http.ResponseWriter, r *http.Request, 
 		writeError(w, http.StatusInternalServerError, "db_error", err.Error())
 		return
 	}
+	webhookKey, err := s.media.GetOrCreateWebhookKey(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "db_error", err.Error())
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"config":     view,
-		"webhookUrl": externalOrigin(r) + "/api/media/webhook?apikey=<你的API_Key>",
+		"config":        view,
+		"webhookUrl":    externalOrigin(r) + "/api/media/webhook",
+		"hasWebhookKey": webhookKey != "",
+	})
+}
+
+func (s *Server) handleRegenerateMediaWebhookKey(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	key, err := s.media.RegenerateWebhookKey(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "webhook_key_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":            true,
+		"webhookKey":    key,
+		"hasWebhookKey": key != "",
+		"message":       "已重新生成媒体服务器专用 Webhook 密钥",
 	})
 }
 

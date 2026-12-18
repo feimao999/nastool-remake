@@ -256,12 +256,29 @@ func defaultIfEmpty(v, fallback string) string {
 	return v
 }
 
+func (s *Server) tryAcquireSSE() bool {
+	for {
+		cur := s.sseActive.Load()
+		if cur >= maxSSEConnections {
+			return false
+		}
+		if s.sseActive.CompareAndSwap(cur, cur+1) {
+			return true
+		}
+	}
+}
+
 func (s *Server) handleStreamLogs(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeError(w, http.StatusInternalServerError, "streaming_unsupported", "当前连接不支持实时流推送")
 		return
 	}
+	if !s.tryAcquireSSE() {
+		writeError(w, http.StatusServiceUnavailable, "sse_limit_reached", "实时日志连接数已达上限，请关闭多余页面后重试")
+		return
+	}
+	defer s.sseActive.Add(-1)
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
