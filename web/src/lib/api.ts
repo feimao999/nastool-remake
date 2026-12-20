@@ -181,6 +181,7 @@ export interface MultiDownloadersResponse {
   monitorIntervalSeconds: number
   speedPollSeconds: number
   torrentPollSeconds: number
+  offlineNotify: boolean
   clients: DownloaderConfigView[]
 }
 

@@ -123,6 +123,7 @@ export function DownloaderSettingsPanel() {
   const [monitorSec, setMonitorSec] = useState(300)
   const [speedSec, setSpeedSec] = useState(10)
   const [torrentSec, setTorrentSec] = useState(120)
+  const [offlineNotify, setOfflineNotify] = useState(true)
   const [globalFeedback, setGlobalFeedback] = useState<{ ok: boolean; msg: string } | null>(null)
 
   const [draft, setDraft] = useState<ClientDraft>(emptyDraft(0))
@@ -133,6 +134,7 @@ export function DownloaderSettingsPanel() {
       setMonitorSec(multiQuery.data.monitorIntervalSeconds ?? 300)
       setSpeedSec(multiQuery.data.speedPollSeconds ?? 10)
       setTorrentSec(multiQuery.data.torrentPollSeconds ?? 120)
+      setOfflineNotify(multiQuery.data.offlineNotify ?? true)
     }
   }, [multiQuery.data])
 
@@ -153,6 +155,7 @@ export function DownloaderSettingsPanel() {
           monitorIntervalSeconds: Math.max(10, Number(monitorSec) || 300),
           speedPollSeconds: Math.max(0, Number(speedSec) || 0),
           torrentPollSeconds: Math.max(0, Number(torrentSec) || 0),
+          offlineNotify,
         }),
       }),
     onSuccess: async (res) => {
@@ -327,6 +330,20 @@ export function DownloaderSettingsPanel() {
               </div>
             </div>
 
+            <div className="flex items-center justify-between gap-4 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/40 px-4 py-3">
+              <div className="space-y-0.5">
+                <p className="text-sm font-medium">下载器离线告警通知</p>
+                <p className="text-xs text-[var(--color-muted)]">
+                  连接失败进入 15 分钟重连冷却时，通过已配置的消息渠道推送离线告警；关闭后仅在界面和日志中提示。
+                </p>
+              </div>
+              <Switch
+                checked={offlineNotify}
+                onCheckedChange={setOfflineNotify}
+                label="下载器离线告警通知"
+              />
+            </div>
+
             {globalFeedback ? (
               <p
                 className={cn(
@@ -342,7 +359,7 @@ export function DownloaderSettingsPanel() {
 
             <Button type="submit" size="sm" disabled={saveGlobalMutation.isPending}>
               <Save className="h-4 w-4" />
-              {saveGlobalMutation.isPending ? '保存中...' : '保存刷新设置'}
+              {saveGlobalMutation.isPending ? '保存中...' : '保存全局设置'}
             </Button>
           </form>
         </CardContent>

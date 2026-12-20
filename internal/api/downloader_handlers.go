@@ -199,19 +199,20 @@ func (s *Server) handleUpdateMultiDownloaders(w http.ResponseWriter, r *http.Req
 		MonitorIntervalSeconds int    `json:"monitorIntervalSeconds"`
 		SpeedPollSeconds       int    `json:"speedPollSeconds"`
 		TorrentPollSeconds     int    `json:"torrentPollSeconds"`
+		OfflineNotify          *bool  `json:"offlineNotify"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json", "请求格式无效")
 		return
 	}
-	view, err := s.downloader.SaveMultiSettings(r.Context(), body.DefaultID, body.MonitorIntervalSeconds, body.SpeedPollSeconds, body.TorrentPollSeconds)
+	view, err := s.downloader.SaveMultiSettings(r.Context(), body.DefaultID, body.MonitorIntervalSeconds, body.SpeedPollSeconds, body.TorrentPollSeconds, body.OfflineNotify)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "save_failed", err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,
-		"message":  "下载器全局与轮询设置已保存",
+		"message":  "下载器全局设置已保存",
 		"settings": view,
 	})
 }

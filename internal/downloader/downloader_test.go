@@ -433,3 +433,60 @@ func TestLightSpeedStatsAndIsolationAndMonitor(t *testing.T) {
 		t.Fatalf("expected deleteFiles=true for move mode, got %q", deletedHashes)
 	}
 }
+
+func TestForceStartSettleCheckAndOfflineNotifyToggle(t *testing.T) {
+	// 1. force_start must NOT settle while state text is still stalledUP even if forceStart bool flipped early.
+	if torrentsSettledForAction("force_start", []string{"h1"}, []TorrentItem{
+		{Hash: "h1", ForceStart: true, State: "stalledUP"},
+	}) {
+		t.Fatalf("expected force_start to keep waiting while state is still stalledUP")
+	}
+	if !torrentsSettledForAction("force_start", []string{"h1"}, []TorrentItem{
+		{Hash: "h1", ForceStart: true, State: "forcedUP"},
+	}) {
+		t.Fatalf("expected force_start to settle once state reaches forcedUP")
+	}
+	if torrentsSettledForAction("unforce_start", []string{"h1"}, []TorrentItem{
+		{Hash: "h1", ForceStart: false, State: "forcedUP"},
+	}) {
+		t.Fatalf("expected unforce_start to keep waiting while state is still forcedUP")
+	}
+	if !torrentsSettledForAction("unforce_start", []string{"h1"}, []TorrentItem{
+		{Hash: "h1", ForceStart: false, State: "stalledUP"},
+	}) {
+		t.Fatalf("expected unforce_start to settle once state is stalledUP")
+	}
+
+	// 2. OfflineNotify defaults to true, and setting false suppresses offline hook.
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	ctx := context.Background()
+	svc := NewService(database)
+	var hits atomic.Int32
+	svc.SetOfflineHooks(func(_ string) {
+		hits.Add(1)
+	}, nil)
+
+	view, err := svc.GetMultiConfigView(ctx)
+	if err != nil || !view.OfflineNotify {
+		t.Fatalf("expected OfflineNotify default true, got %+v err=%v", view, err)
+	}
+	svc.enterClientCooldown("default", context.DeadlineExceeded)
+	if hits.Load() != 1 {
+		t.Fatalf("expected offline hook called once when enabled, got %d", hits.Load())
+	}
+
+	off := false
+	view, err = svc.SaveMultiSettings(ctx, "", 300, 10, 120, &off)
+	if err != nil || view.OfflineNotify {
+		t.Fatalf("expected OfflineNotify=false after save, got %+v err=%v", view, err)
+	}
+	svc.enterClientCooldown("default", context.DeadlineExceeded)
+	if hits.Load() != 1 {
+		t.Fatalf("expected offline hook suppressed when disabled, got %d", hits.Load())
+	}
+}

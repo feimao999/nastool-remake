@@ -69,7 +69,16 @@ type MultiConfig struct {
 	MonitorIntervalSeconds int      `json:"monitorIntervalSeconds"` // default 300 (5 min)
 	SpeedPollSeconds       int      `json:"speedPollSeconds"`       // default 10 (0 = disabled)
 	TorrentPollSeconds     int      `json:"torrentPollSeconds"`     // default 120 (0 = disabled)
+	OfflineNotify          *bool    `json:"offlineNotify,omitempty"` // default true
 	Clients                []Config `json:"clients"`
+}
+
+// EffectiveOfflineNotify returns whether downloader offline alert notifications are enabled (default true).
+func EffectiveOfflineNotify(mc MultiConfig) bool {
+	if mc.OfflineNotify == nil {
+		return true
+	}
+	return *mc.OfflineNotify
 }
 
 // MultiConfigView redacts passwords for UI rendering.
@@ -78,6 +87,7 @@ type MultiConfigView struct {
 	MonitorIntervalSeconds int          `json:"monitorIntervalSeconds"`
 	SpeedPollSeconds       int          `json:"speedPollSeconds"`
 	TorrentPollSeconds     int          `json:"torrentPollSeconds"`
+	OfflineNotify          bool         `json:"offlineNotify"`
 	Clients                []ConfigView `json:"clients"`
 }
 

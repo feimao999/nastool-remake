@@ -452,7 +452,7 @@ func (a *AIClient) ExtractMediaName(ctx context.Context, cfg AIConfig, proxyURL,
 		"4. Put clean English title in 'en_title' if present/known, else ''.\n" +
 		"5. Put 2 to 4 TMDB search queries in 'search_keywords' ordered from specific to broad.\n" +
 		"6. Set 'type' to 'movie' for films & theatrical anime movies, or 'tv' for episodic TV/anime series.\n" +
-		"7. For multi-season anime with arc subtitles, put the parent TV series title in 'title' and set 'season' to its TMDB season number.\n" +
+		"7. For multi-season anime with arc subtitles or season markers ('第二季', 'Season 2', 'Part 2'), put the parent TV series title in 'title' (without the season suffix) and set 'season' to its TMDB season number. For TV/anime series, set 'year' ONLY to the Season 1 premiere year of the parent series on TMDB; if unsure or if the input is Season 2+, set 'year' to '' (do NOT put the sequel season's broadcast year).\n" +
 		"8. For series specials ('OVA', 'OAD', 'SP', 'Special', '特典'), set 'type' to 'tv' and 'season' to 0.\n" +
 		"9. Return ONLY a valid JSON object without explanation:\n" +
 		`{"title":string,"original_title":string,"en_title":string,"search_keywords":[string],"type":"movie"|"tv"|null,"version":string,"part":string,"year":string,"resolution":string,"season":number|null,"episode":number|null}`
@@ -542,7 +542,7 @@ func (a *AIClient) SelectTMDBCandidate(ctx context.Context, cfg AIConfig, proxyU
 		"Compare the filename and parsed hints against each candidate's title, original_title, year, type, and overview.\n" +
 		"Rules:\n" +
 		"1. Recognize cross-language equivalents across Chinese/English/Japanese/Korean.\n" +
-		"2. Distinguish sequels/installments carefully: do NOT pick a different movie number or TV series if subtitle/year does not match.\n" +
+		"2. Distinguish movies and distinct TV franchises carefully: do NOT pick a different movie number or unrelated series. NOTE: For multi-season TV/anime series, TMDB always stores the Season 1 premiere year as the series 'year' — if the input is Season 2+ or Part 2+ (e.g. '第二季', 'Season 2', 'Part 2'), a newer broadcast year in the input or hints is EXPECTED and MUST still match the parent TV series.\n" +
 		"3. If NONE of the candidates matches this media file, return {\"tmdb_id\": null, \"type\": null}.\n" +
 		"4. Return ONLY a valid JSON object:\n" +
 		`{"tmdb_id":number|null,"type":"movie"|"tv"|null}`

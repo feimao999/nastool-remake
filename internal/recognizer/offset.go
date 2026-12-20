@@ -121,18 +121,18 @@ func BuildBatchSeasonStats(items []ParsedMeta) *BatchSeasonStats {
 	return stats
 }
 
-// InferOffsetFromAirDateGaps locates the starting offset of split cours inside TMDB Season 1
-// by detecting air-date gaps >= 75 days between consecutive episodes.
-func InferOffsetFromAirDateGaps(s1Episodes []SeasonEpisodeInfo, subSeason int) int {
-	if len(s1Episodes) == 0 || subSeason < 2 {
-		return 0
+// FindAirDateGapStarts returns episode numbers (>1) where a >=75-day split-cour broadcast gap begins.
+func FindAirDateGapStarts(episodes []SeasonEpisodeInfo) []int {
+	if len(episodes) == 0 {
+		return nil
 	}
-	sorted := append([]SeasonEpisodeInfo(nil), s1Episodes...)
+	sorted := append([]SeasonEpisodeInfo(nil), episodes...)
 	sort.Slice(sorted, func(i, j int) bool {
 		return sorted[i].EpisodeNumber < sorted[j].EpisodeNumber
 	})
 
-	courStarts := []int{1}
+	var gapStarts []int
+	lastStart := 1
 	var prevDate time.Time
 	prevEpNum := 0
 	hasPrev := false
@@ -150,16 +150,40 @@ func InferOffsetFromAirDateGaps(s1Episodes []SeasonEpisodeInfo, subSeason int) i
 		}
 		gapDays := curDate.Sub(prevDate).Hours() / 24
 		// Treat as a cour break only when consecutive (or average spacing far exceeds weekly) >= 75 days.
-		if hasPrev && gapDays >= courAirGapDays && (epDelta == 1 || gapDays/float64(epDelta) >= 35) && ep.EpisodeNumber > courStarts[len(courStarts)-1] {
-			courStarts = append(courStarts, ep.EpisodeNumber)
+		if hasPrev && gapDays >= courAirGapDays && (epDelta == 1 || gapDays/float64(epDelta) >= 35) && ep.EpisodeNumber > lastStart {
+			gapStarts = append(gapStarts, ep.EpisodeNumber)
+			lastStart = ep.EpisodeNumber
 		}
 		prevDate = curDate
 		prevEpNum = ep.EpisodeNumber
 		hasPrev = true
 	}
-	targetIdx := subSeason - 1
-	if targetIdx < len(courStarts) {
-		startEp := courStarts[targetIdx]
+	return gapStarts
+}
+
+// HasAirDateGapAtEpisode reports whether targetEp marks the beginning of a split-cour after a >=75-day hiatus.
+func HasAirDateGapAtEpisode(episodes []SeasonEpisodeInfo, targetEp int) bool {
+	if targetEp <= 1 {
+		return false
+	}
+	for _, ep := range FindAirDateGapStarts(episodes) {
+		if ep == targetEp {
+			return true
+		}
+	}
+	return false
+}
+
+// InferOffsetFromAirDateGaps locates the starting offset of split cours inside a TMDB season
+// by detecting air-date gaps >= 75 days between consecutive episodes.
+func InferOffsetFromAirDateGaps(s1Episodes []SeasonEpisodeInfo, subSeason int) int {
+	if len(s1Episodes) == 0 || subSeason < 2 {
+		return 0
+	}
+	gapStarts := FindAirDateGapStarts(s1Episodes)
+	targetIdx := subSeason - 2
+	if targetIdx >= 0 && targetIdx < len(gapStarts) {
+		startEp := gapStarts[targetIdx]
 		if startEp > 1 {
 			return startEp - 1
 		}

@@ -415,7 +415,9 @@ func (s *Service) RecognizeWithOptions(ctx context.Context, input string, hintTM
 		if extracted.Episode != nil && len(parsed.Episodes) == 0 {
 			parsed.Episodes = []int{*extracted.Episode}
 		}
-		if extracted.Year != "" && parsed.Year == "" {
+		// Never let AI's sequel/part-2 broadcast year (e.g. 2026 for Season 2 / Part 2) overwrite parsed.Year
+		// when TMDB indexes TV series by their Season 1 premiere year (e.g. 2024).
+		if extracted.Year != "" && parsed.Year == "" && !isSequelTV(parsed) && ExtractCourPartNumber(input) < 2 {
 			parsed.Year = extracted.Year
 		}
 		if extracted.Type == "movie" {
@@ -430,12 +432,22 @@ func (s *Service) RecognizeWithOptions(ctx context.Context, input string, hintTM
 		res.Parsed = parsed
 
 		aiQueries := collectAIQueries(extracted)
+		searchYear := parsed.Year
+		if isSequelTV(parsed) {
+			searchYear = ""
+		}
 		for _, aq := range aiQueries {
 			var cands []TMDBCandidate
 			if parsed.Type == MediaTypeMovie {
-				cands, _ = s.tmdb.SearchMovies(ctx, tmdbKey, proxy, aq, parsed.Year)
+				cands, _ = s.tmdb.SearchMovies(ctx, tmdbKey, proxy, aq, searchYear)
+				if len(cands) == 0 && searchYear != "" {
+					cands, _ = s.tmdb.SearchMovies(ctx, tmdbKey, proxy, aq, "")
+				}
 			} else {
-				cands, _ = s.tmdb.SearchTV(ctx, tmdbKey, proxy, aq, parsed.Year)
+				cands, _ = s.tmdb.SearchTV(ctx, tmdbKey, proxy, aq, searchYear)
+				if len(cands) == 0 && searchYear != "" {
+					cands, _ = s.tmdb.SearchTV(ctx, tmdbKey, proxy, aq, "")
+				}
 			}
 			if len(cands) == 0 {
 				cands, _ = s.tmdb.SearchMulti(ctx, tmdbKey, proxy, aq)
@@ -502,17 +514,21 @@ func (s *Service) RecognizeWithOptions(ctx context.Context, input string, hintTM
 	}
 
 	// Stage 1: Rule-based TMDB matching across parsed queries.
+	ruleSearchYear := parsed.Year
+	if isSequelTV(parsed) {
+		ruleSearchYear = ""
+	}
 	for _, q := range parsed.SearchQueries {
 		var cands []TMDBCandidate
 		var err error
 		if parsed.Type == MediaTypeMovie {
-			cands, err = s.tmdb.SearchMovies(ctx, tmdbKey, proxy, q, parsed.Year)
-			if err == nil && len(cands) == 0 && parsed.Year != "" {
+			cands, err = s.tmdb.SearchMovies(ctx, tmdbKey, proxy, q, ruleSearchYear)
+			if err == nil && len(cands) == 0 && ruleSearchYear != "" {
 				cands, err = s.tmdb.SearchMovies(ctx, tmdbKey, proxy, q, "")
 			}
 		} else {
-			cands, err = s.tmdb.SearchTV(ctx, tmdbKey, proxy, q, parsed.Year)
-			if err == nil && len(cands) == 0 && parsed.Year != "" {
+			cands, err = s.tmdb.SearchTV(ctx, tmdbKey, proxy, q, ruleSearchYear)
+			if err == nil && len(cands) == 0 && ruleSearchYear != "" {
 				cands, err = s.tmdb.SearchTV(ctx, tmdbKey, proxy, q, "")
 			}
 		}
@@ -560,7 +576,7 @@ func (s *Service) RecognizeWithOptions(ctx context.Context, input string, hintTM
 	// Stage 3: Top candidate fallback if query similarity & year are strong and only one unambiguous hit exists.
 	if len(collectedCandidates) == 1 && len(parsed.SearchQueries) > 0 {
 		c := collectedCandidates[0]
-		if parsed.Year == "" || c.Year == "" || parsed.Year == c.Year {
+		if candidateYearCompatible(parsed, c.Year) {
 			if info, err := s.tmdb.GetDetail(ctx, tmdbKey, proxy, c.Type, c.ID); err == nil {
 				s.SaveTMDBCache(ctx, cacheParsed, info, "tmdb")
 				return s.buildMatchedResult(aiCtx, tmdbKey, proxy, aiCfg, cats, info, parsed, batch, input, "tmdb", 0.72)
@@ -628,6 +644,21 @@ func (s *Service) enrichTVDetails(ctx context.Context, tmdbKey, proxy string, in
 	s.tmdb.EnrichSeasonEpisode(ctx, tmdbKey, proxy, info, parsed.SeasonNumber(), ep)
 }
 
+func isSequelTV(parsed ParsedMeta) bool {
+	return parsed.Type != MediaTypeMovie && parsed.HasSeason() && parsed.SeasonNumber() >= 2
+}
+
+func candidateYearCompatible(parsed ParsedMeta, candYear string) bool {
+	if parsed.Year == "" || candYear == "" || parsed.Year == candYear {
+		return true
+	}
+	// For Season 2+ TV series, TMDB stores Season 1's premiere year, which is earlier than or equal to the sequel's year.
+	if isSequelTV(parsed) && candYear <= parsed.Year {
+		return true
+	}
+	return false
+}
+
 func pickExactCandidate(ctx context.Context, client *TMDBClient, tmdbKey, proxy string, parsed ParsedMeta, query string, cands []TMDBCandidate) (*TMDBCandidate, float64) {
 	normQuery := normalizeCompareName(query)
 	if normQuery == "" {
@@ -635,7 +666,7 @@ func pickExactCandidate(ctx context.Context, client *TMDBClient, tmdbKey, proxy 
 	}
 	for i := range cands {
 		c := &cands[i]
-		if parsed.Year != "" && c.Year != "" && parsed.Year != c.Year {
+		if !candidateYearCompatible(parsed, c.Year) {
 			continue
 		}
 		if normalizeCompareName(c.Title) == normQuery || normalizeCompareName(c.OriginalTitle) == normQuery {
@@ -649,7 +680,7 @@ func pickExactCandidate(ctx context.Context, client *TMDBClient, tmdbKey, proxy 
 	}
 	for i := 0; i < limit; i++ {
 		c := &cands[i]
-		if parsed.Year != "" && c.Year != "" && parsed.Year != c.Year {
+		if !candidateYearCompatible(parsed, c.Year) {
 			continue
 		}
 		for _, alt := range client.GetAlternativeTitles(ctx, tmdbKey, proxy, c.Type, c.ID) {
@@ -677,10 +708,16 @@ func collectAIQueries(res *AIExtractResult) []string {
 		out = append(out, s)
 	}
 	add(res.Title)
+	if cleaned := strings.TrimSpace(ParseFilename(res.Title, nil).Title); cleaned != "" {
+		add(cleaned)
+	}
 	add(res.OriginalTitle)
 	add(res.EnTitle)
 	for _, kw := range res.SearchKeywords {
 		add(kw)
+		if cleaned := strings.TrimSpace(ParseFilename(kw, nil).Title); cleaned != "" {
+			add(cleaned)
+		}
 	}
 	return out
 }

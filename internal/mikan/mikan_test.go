@@ -259,3 +259,63 @@ func TestMikanPushPollRevisionAndMissingReport(t *testing.T) {
 		t.Fatalf("expected manual mark to lock version=99, got %d", marked.EpisodeVersions["S01E04"])
 	}
 }
+
+func TestSplitCourAutoStartEpisodeAndSeasonFallback(t *testing.T) {
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	svc := NewService(database, nil, nil, nil)
+	ctx := context.Background()
+
+	// 1. Part 2 subscription starting at S02E13 of 24 must auto-infer start_episode=13 and auto-complete at 12 episodes.
+	part2Sub := Subscription{
+		ID:            "mk_part2",
+		Name:          "夜樱家的大作战",
+		RawName:       "夜樱家的大作战 第二季 第2部分",
+		TMDBID:        216467,
+		Season:        2,
+		StartEpisode:  1,
+		TotalEpisodes: 24,
+		AutoComplete:  true,
+		Enabled:       true,
+	}
+	svc.maybeInferSplitCourStartEpisode(ctx, &part2Sub, []int{13, 14, 15, 24}, []string{"[LoliHouse] 夜樱家的大作战 第二季 第2部分 - 40"}, false)
+	if part2Sub.StartEpisode != 13 {
+		t.Fatalf("expected split-cour start_episode=13, got %d", part2Sub.StartEpisode)
+	}
+	for ep := 13; ep <= 24; ep++ {
+		part2Sub.DownloadedEpisodes = append(part2Sub.DownloadedEpisodes, FormatEpisodeKey(2, ep))
+	}
+	if !svc.shouldAutoComplete(part2Sub, DefaultSettings{AutoComplete: true}) {
+		t.Fatalf("expected split-cour Part 2 subscription to auto-complete after E13..E24")
+	}
+
+	// 2. Long-running anime (e.g. Conan starting at E1110 in RSS without Part 2 marker or air-date gap) must NOT auto-bump start_episode.
+	conanSub := Subscription{
+		ID:            "mk_conan",
+		Name:          "名侦探柯南",
+		RawName:       "名侦探柯南",
+		TMDBID:        30983,
+		Season:        1,
+		StartEpisode:  1,
+		TotalEpisodes: 0,
+	}
+	svc.maybeInferSplitCourStartEpisode(ctx, &conanSub, []int{1110, 1111, 1112}, []string{"[银色子弹字幕组] 名侦探柯南 - 1110"}, false)
+	if conanSub.StartEpisode != 1 {
+		t.Fatalf("expected long-running anime without split-cour signal to keep start_episode=1, got %d", conanSub.StartEpisode)
+	}
+
+	// 3. Even when recognizer/TMDB is unavailable, enrichInitialMetadata preserves locally parsed Season=2.
+	s2Sub := Subscription{
+		Name:    "佐佐木与文鸟小哔 第二季",
+		RawName: "佐佐木与文鸟小哔 第二季",
+		Season:  1,
+	}
+	svc.enrichInitialMetadata(ctx, &s2Sub, DefaultSettings{})
+	if s2Sub.Season != 2 {
+		t.Fatalf("expected local fallback season=2 for '佐佐木与文鸟小哔 第二季', got %d", s2Sub.Season)
+	}
+}

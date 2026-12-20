@@ -477,6 +477,7 @@ func (s *Service) RescrapeTMDB(ctx context.Context, id string, tmdbID, season in
 	}
 
 	var info *recognizer.TMDBInfo
+	var detectedSeason int
 	if tmdbID > 0 {
 		info, err = s.recognizer.TMDB().GetDetail(ctx, tmdbKey, proxyURL, recognizer.MediaTypeTV, tmdbID)
 		if err != nil {
@@ -484,11 +485,18 @@ func (s *Service) RescrapeTMDB(ctx context.Context, id string, tmdbID, season in
 		}
 	} else {
 		query := firstNonEmpty(sub.Name, sub.RawName)
-		res := s.recognizer.Recognize(ctx, query, 0, recognizer.MediaTypeTV)
+		res, fallbackSeason := s.recognizeMikanQueries(ctx, query, sub.RawName, "")
 		if res.TMDB == nil {
 			return Subscription{}, fmt.Errorf("未在 TMDB 找到匹配番剧：%s", query)
 		}
 		info = res.TMDB
+		detectedSeason = fallbackSeason
+		if res.Parsed.HasSeason() && res.Parsed.SeasonNumber() > 0 {
+			detectedSeason = res.Parsed.SeasonNumber()
+		}
+		if detectedSeason > 1 && (sub.TMDBID == 0 && season <= 1) {
+			season = detectedSeason
+		}
 	}
 
 	sub.TMDBID = info.ID
@@ -520,6 +528,13 @@ func (s *Service) RescrapeTMDB(ctx context.Context, id string, tmdbID, season in
 			sub.AirWeekday = wd
 		} else if wd := parseWeekday(info.ReleaseDate); wd >= 0 {
 			sub.AirWeekday = wd
+		}
+		if sub.StartEpisode <= 1 && !sub.DisableOffset {
+			if courPart := detectSplitCourPart(sub.RawName, sub.Name); courPart >= 2 {
+				if gapOffset := recognizer.InferOffsetFromAirDateGaps(detail.Episodes, courPart); gapOffset > 0 {
+					sub.StartEpisode = gapOffset + 1
+				}
+			}
 		}
 	} else if wd := parseWeekday(info.ReleaseDate); wd >= 0 {
 		sub.AirWeekday = wd
@@ -613,12 +628,21 @@ func (s *Service) FetchRSSPreview(ctx context.Context, subID string, override *S
 	dlEps := toSet(sub.DownloadedEpisodes)
 
 	out := make([]RSSPreviewItem, 0, len(feed.Items))
+	var mappedSameSeasonEps []int
+	var sampleFeedTitles []string
+	targetSeason := maxInt(sub.Season, 1)
 	for _, it := range feed.Items {
 		recap := IsRecapEpisode(it.Title)
 		sea, ep := ExtractEpisode(it.Title, sub.Season)
 		rawKey := FormatEpisodeKey(sea, ep)
 		adjSea, adjEp := s.applyEpisodeOffset(ctx, &sub, sea, ep)
 		epKey := FormatEpisodeKey(adjSea, adjEp)
+		if !recap && adjSea == targetSeason && adjEp > 0 {
+			mappedSameSeasonEps = append(mappedSameSeasonEps, adjEp)
+			if len(sampleFeedTitles) < 3 {
+				sampleFeedTitles = append(sampleFeedTitles, it.Title)
+			}
+		}
 
 		matchOK, reason := MatchFilter(it.Title, sub.QuickIncludes, sub.CustomInclude, sub.CustomExclude)
 		if recap && matchOK {
@@ -657,6 +681,9 @@ func (s *Service) FetchRSSPreview(ctx context.Context, subID string, override *S
 			FailedCount:     sub.FailedEnclosures[it.Enclosure],
 		})
 	}
+	if override == nil && sub.ID != "" {
+		s.maybeInferSplitCourStartEpisode(ctx, &sub, mappedSameSeasonEps, sampleFeedTitles, true)
+	}
 	return out, nil
 }
 
@@ -681,34 +708,56 @@ func (s *Service) CheckOne(ctx context.Context, id string) (int, error) {
 		return 0, err
 	}
 
-	// Best revision pass per episode key so an older v1 isn't picked when v2 is already present.
-	bestRevByEp := make(map[string]int)
-	type candidate struct {
+	// First pass: map all non-recap episodes so split-cour Part 2 subscriptions can auto-infer start_episode
+	// before episode filtering and completion checks run.
+	type parsedFeedItem struct {
 		item   rss.Item
-		epKey  string
-		rev    int
+		adjSea int
+		adjEp  int
 	}
-	var candidates []candidate
+	var matchedFeed []parsedFeedItem
+	var mappedSameSeasonEps []int
+	var sampleFeedTitles []string
+	targetSeason := maxInt(sub.Season, 1)
 	for _, it := range feed.Items {
 		if IsRecapEpisode(it.Title) || strings.TrimSpace(it.Enclosure) == "" {
 			continue
+		}
+		sea, ep := ExtractEpisode(it.Title, sub.Season)
+		adjSea, adjEp := s.applyEpisodeOffset(ctx, &sub, sea, ep)
+		if adjSea == targetSeason && adjEp > 0 {
+			mappedSameSeasonEps = append(mappedSameSeasonEps, adjEp)
+			if len(sampleFeedTitles) < 3 {
+				sampleFeedTitles = append(sampleFeedTitles, it.Title)
+			}
 		}
 		ok, _ := MatchFilter(it.Title, sub.QuickIncludes, sub.CustomInclude, sub.CustomExclude)
 		if !ok {
 			continue
 		}
-		sea, ep := ExtractEpisode(it.Title, sub.Season)
-		adjSea, adjEp := s.applyEpisodeOffset(ctx, &sub, sea, ep)
-		startEp := maxInt(sub.StartEpisode, 1)
-		if adjEp > 0 && adjEp < startEp {
+		matchedFeed = append(matchedFeed, parsedFeedItem{item: it, adjSea: adjSea, adjEp: adjEp})
+	}
+	s.maybeInferSplitCourStartEpisode(ctx, &sub, mappedSameSeasonEps, sampleFeedTitles, false)
+
+	// Best revision pass per episode key so an older v1 isn't picked when v2 is already present.
+	bestRevByEp := make(map[string]int)
+	type candidate struct {
+		item  rss.Item
+		epKey string
+		rev   int
+	}
+	var candidates []candidate
+	startEp := maxInt(sub.StartEpisode, 1)
+	for _, pf := range matchedFeed {
+		if pf.adjEp > 0 && pf.adjEp < startEp {
 			continue
 		}
-		epKey := FormatEpisodeKey(adjSea, adjEp)
-		rev := ExtractRevisionVersion(it.Title)
+		epKey := FormatEpisodeKey(pf.adjSea, pf.adjEp)
+		rev := ExtractRevisionVersion(pf.item.Title)
 		if epKey != "" && rev > bestRevByEp[epKey] {
 			bestRevByEp[epKey] = rev
 		}
-		candidates = append(candidates, candidate{item: it, epKey: epKey, rev: rev})
+		candidates = append(candidates, candidate{item: pf.item, epKey: epKey, rev: rev})
 	}
 
 	dlEnc := toSet(sub.DownloadedEnclosures)
@@ -1384,12 +1433,110 @@ func (s *Service) StartScheduler(ctx context.Context) {
 	}()
 }
 
+func detectSplitCourPart(samples ...string) int {
+	for _, s := range samples {
+		if p := recognizer.ExtractCourPartNumber(s); p >= 2 {
+			return p
+		}
+	}
+	return 0
+}
+
+func (s *Service) recognizeMikanQueries(ctx context.Context, primaryName, rawName, sampleTitle string) (recognizer.RecognizeResult, int) {
+	localParsed := recognizer.ParseFilename(firstNonEmpty(primaryName, rawName), nil)
+	detectedSeason := 0
+	if localParsed.HasSeason() && localParsed.SeasonNumber() > 0 {
+		detectedSeason = localParsed.SeasonNumber()
+	}
+
+	var queries []string
+	addQuery := func(q string) {
+		q = strings.TrimSpace(q)
+		if q == "" {
+			return
+		}
+		for _, ex := range queries {
+			if strings.EqualFold(ex, q) {
+				return
+			}
+		}
+		queries = append(queries, q)
+	}
+	addQuery(primaryName)
+	addQuery(rawName)
+	if localParsed.Title != "" {
+		addQuery(localParsed.Title)
+	}
+	addQuery(sampleTitle)
+
+	var lastRes recognizer.RecognizeResult
+	for _, q := range queries {
+		res := s.recognizer.Recognize(ctx, q, 0, recognizer.MediaTypeTV)
+		lastRes = res
+		if res.TMDB != nil {
+			return res, detectedSeason
+		}
+	}
+	return lastRes, detectedSeason
+}
+
+func (s *Service) maybeInferSplitCourStartEpisode(ctx context.Context, sub *Subscription, mappedSameSeasonEps []int, sampleTitles []string, persist bool) {
+	if sub == nil || sub.StartEpisode > 1 || sub.TMDBID <= 0 || sub.DisableOffset || len(mappedSameSeasonEps) == 0 {
+		return
+	}
+	minEp := 0
+	for _, ep := range mappedSameSeasonEps {
+		if ep > 0 && (minEp == 0 || ep < minEp) {
+			minEp = ep
+		}
+	}
+	if minEp <= 1 {
+		return
+	}
+	if sub.TotalEpisodes > 0 && minEp > sub.TotalEpisodes {
+		return
+	}
+	// Never bump start_episode if user already has downloaded episodes below minEp.
+	for _, key := range sub.DownloadedEpisodes {
+		if _, ep := parseCanonicalEpKey(key); ep > 0 && ep < minEp {
+			return
+		}
+	}
+
+	confirmed := detectSplitCourPart(append([]string{sub.RawName, sub.Name}, sampleTitles...)...) >= 2
+	if !confirmed && s.recognizer != nil {
+		tmdbKey, tmdbProxy := s.recognizer.LoadTMDBAndProxy(ctx)
+		if tmdbKey != "" {
+			if detail, err := s.recognizer.TMDB().GetSeasonDetail(ctx, tmdbKey, tmdbProxy, sub.TMDBID, maxInt(sub.Season, 1)); err == nil && detail != nil {
+				if recognizer.HasAirDateGapAtEpisode(detail.Episodes, minEp) {
+					confirmed = true
+				}
+			}
+		}
+	}
+	if !confirmed {
+		return
+	}
+	sub.StartEpisode = minEp
+	slog.Info("mikan split-cour start_episode auto-inferred", "sub", sub.Name, "season", sub.Season, "start_episode", minEp)
+	if persist && sub.ID != "" && s.db != nil {
+		now := time.Now().Format(time.RFC3339)
+		_, _ = s.db.SQL().ExecContext(ctx, `UPDATE mikan_subscriptions SET start_episode = ?, updated_at = ? WHERE id = ?`, minEp, now, sub.ID)
+	}
+}
+
 func (s *Service) enrichInitialMetadata(ctx context.Context, sub *Subscription, defaults DefaultSettings) {
 	proxyURL := s.effectiveProxy(ctx, defaults)
 	targetURL := ResolveRSSURL(sub.RSSURL, defaults.MikanDomain)
-	if feed, err := rss.FetchXML(ctx, targetURL, proxyURL); err == nil {
-		if sub.SubgroupName == "" && len(feed.Items) > 0 {
-			sub.SubgroupName = ExtractSubgroupHint(feed.Items[0].Title)
+	var feed *rss.Feed
+	sampleTitle := ""
+	if fetched, err := rss.FetchXML(ctx, targetURL, proxyURL); err == nil {
+		feed = &fetched
+		if len(feed.Items) > 0 {
+			sampleTitle = strings.TrimSpace(feed.Items[0].Title)
+			if sub.SubgroupName == "" {
+				sub.SubgroupName = ExtractSubgroupHint(sampleTitle)
+			}
 		}
 		if (sub.Name == "" || sub.Name == "未命名番剧") && feed.Title != "" {
 			cleaned := strings.TrimSpace(strings.TrimPrefix(feed.Title, "Mikan Project -"))
@@ -1399,6 +1546,13 @@ func (s *Service) enrichInitialMetadata(ctx context.Context, sub *Subscription, 
 			}
 		}
 	}
+
+	// Preserve locally detected season (e.g. "第二季" -> S02) even when TMDB lookup is unavailable or fails.
+	localParsed := recognizer.ParseFilename(firstNonEmpty(sub.Name, sub.RawName), nil)
+	if localParsed.HasSeason() && localParsed.SeasonNumber() > 0 {
+		sub.Season = localParsed.SeasonNumber()
+	}
+
 	if s.recognizer == nil {
 		return
 	}
@@ -1406,8 +1560,7 @@ func (s *Service) enrichInitialMetadata(ctx context.Context, sub *Subscription, 
 	if tmdbKey == "" {
 		return
 	}
-	query := firstNonEmpty(sub.Name, sub.RawName)
-	res := s.recognizer.Recognize(ctx, query, 0, recognizer.MediaTypeTV)
+	res, fallbackSeason := s.recognizeMikanQueries(ctx, sub.Name, sub.RawName, sampleTitle)
 	if res.TMDB == nil {
 		return
 	}
@@ -1421,6 +1574,8 @@ func (s *Service) enrichInitialMetadata(ctx context.Context, sub *Subscription, 
 	}
 	if res.Parsed.HasSeason() && res.Parsed.SeasonNumber() > 0 {
 		sub.Season = res.Parsed.SeasonNumber()
+	} else if fallbackSeason > 0 {
+		sub.Season = fallbackSeason
 	}
 	if info.Overview != "" {
 		sub.Overview = info.Overview
@@ -1431,7 +1586,9 @@ func (s *Service) enrichInitialMetadata(ctx context.Context, sub *Subscription, 
 	if info.BackdropPath != "" {
 		sub.BackdropURL = tmdbPosterProxyURL(info.BackdropPath)
 	}
+	var seasonDetail *recognizer.SeasonDetail
 	if detail, derr := s.recognizer.TMDB().GetSeasonDetail(ctx, tmdbKey, tmdbProxy, info.ID, sub.Season); derr == nil && detail != nil {
+		seasonDetail = detail
 		if detail.TotalEpisodes > 0 {
 			sub.TotalEpisodes = detail.TotalEpisodes
 		}
@@ -1450,6 +1607,35 @@ func (s *Service) enrichInitialMetadata(ctx context.Context, sub *Subscription, 
 	if !sub.ManualTotalEpisodes {
 		sub.TMDBEpCheckCount = 1
 		sub.NextTMDBEpCheckTS = time.Now().Add(tmdbEpCheckInterval).Unix()
+	}
+
+	// Auto-infer StartEpisode for split-cour / Part 2 subscriptions (e.g. Season 2 Part 2 starting at E13 of 24).
+	if sub.StartEpisode <= 1 && !sub.DisableOffset {
+		courPart := detectSplitCourPart(sub.RawName, sub.Name, sampleTitle)
+		if courPart >= 2 && seasonDetail != nil {
+			if gapOffset := recognizer.InferOffsetFromAirDateGaps(seasonDetail.Episodes, courPart); gapOffset > 0 {
+				sub.StartEpisode = gapOffset + 1
+			}
+		}
+		if sub.StartEpisode <= 1 && feed != nil && len(feed.Items) > 0 {
+			targetSeason := maxInt(sub.Season, 1)
+			var mappedEps []int
+			var titles []string
+			for _, it := range feed.Items {
+				if IsRecapEpisode(it.Title) {
+					continue
+				}
+				sea, ep := ExtractEpisode(it.Title, sub.Season)
+				adjSea, adjEp := s.applyEpisodeOffset(ctx, sub, sea, ep)
+				if adjSea == targetSeason && adjEp > 0 {
+					mappedEps = append(mappedEps, adjEp)
+					if len(titles) < 3 {
+						titles = append(titles, it.Title)
+					}
+				}
+			}
+			s.maybeInferSplitCourStartEpisode(ctx, sub, mappedEps, titles, false)
+		}
 	}
 }
 

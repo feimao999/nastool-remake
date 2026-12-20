@@ -226,3 +226,83 @@ func TestRecognizeTMDBAndTwoStageAIFallback(t *testing.T) {
 		t.Fatalf("expected openai/claude/gemini calls, saw %v", seenProviders)
 	}
 }
+
+func TestSequelTVRecognitionIgnoresAISequelBroadcastYear(t *testing.T) {
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	ctx := context.Background()
+	if err := database.SetConfig(ctx, configKeySystemBasic, map[string]string{
+		"tmdbKey": "test-tmdb-key",
+	}); err != nil {
+		t.Fatalf("set system config: %v", err)
+	}
+
+	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/3/search/tv":
+			if r.URL.Query().Get("first_air_date_year") == "2026" {
+				// Parent series aired in 2024, so year=2026 returns empty
+				_ = json.NewEncoder(w).Encode(map[string]any{"results": []any{}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"results": []map[string]any{
+					{
+						"id":             206679,
+						"name":           "佐佐木与文鸟小哔",
+						"original_name":  "佐々木とピーちゃん",
+						"first_air_date": "2024-01-05",
+					},
+				},
+			})
+		case "/3/tv/206679":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":             206679,
+				"name":           "佐佐木与文鸟小哔",
+				"original_name":  "佐々木とピーちゃん",
+				"first_air_date": "2024-01-05",
+				"origin_country": []string{"JP"},
+				"genres":         []map[string]any{{"id": 16, "name": "动画"}},
+			})
+		case "/3/tv/206679/season/2":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"season_number": 2,
+				"episodes":      []map[string]any{{"episode_number": 1, "name": "Ep1"}},
+			})
+		case "/v1/chat/completions":
+			// Simulate AI Stage 1 mistakenly returning Season 2's broadcast year (2026)
+			content := `{"title":"佐佐木与文鸟小哔","original_title":"佐々木とピーちゃん","en_title":"Sasaki and Peeps","search_keywords":["佐佐木与文鸟小哔"],"type":"tv","year":"2026","season":2,"episode":null}`
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{"message": map[string]any{"content": content}}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockServer.Close()
+
+	svc := NewService(database)
+	svc.tmdb.baseURL = mockServer.URL + "/3"
+	if _, err := svc.SaveAIConfig(ctx, AIConfig{
+		Enabled:  true,
+		Priority: true,
+		Provider: "openai",
+		BaseURL:  mockServer.URL + "/v1",
+		APIKey:   "sk-test",
+		Model:    "gpt-4o-mini",
+	}); err != nil {
+		t.Fatalf("SaveAIConfig: %v", err)
+	}
+
+	res := svc.Recognize(ctx, "佐佐木与文鸟小哔 第二季", 0, MediaTypeTV)
+	if !res.Matched || res.TMDB == nil || res.TMDB.ID != 206679 {
+		t.Fatalf("expected sequel TV to match parent TMDB #206679 despite 2026 sequel year, got: %+v", res)
+	}
+	if res.Parsed.SeasonNumber() != 2 {
+		t.Fatalf("expected season=2, got %d", res.Parsed.SeasonNumber())
+	}
+}

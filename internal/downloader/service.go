@@ -196,6 +196,10 @@ func normalizeMultiConfig(mc MultiConfig) MultiConfig {
 	if mc.TorrentPollSeconds < 0 {
 		mc.TorrentPollSeconds = DefaultTorrentPollSecs
 	}
+	if mc.OfflineNotify == nil {
+		v := true
+		mc.OfflineNotify = &v
+	}
 	seen := make(map[string]struct{}, len(mc.Clients))
 	out := make([]Config, 0, len(mc.Clients))
 	for _, c := range mc.Clients {
@@ -277,12 +281,13 @@ func (s *Service) GetMultiConfigView(ctx context.Context) (MultiConfigView, erro
 		MonitorIntervalSeconds: mc.MonitorIntervalSeconds,
 		SpeedPollSeconds:       mc.SpeedPollSeconds,
 		TorrentPollSeconds:     mc.TorrentPollSeconds,
+		OfflineNotify:          EffectiveOfflineNotify(mc),
 		Clients:                views,
 	}, nil
 }
 
-// SaveMultiSettings updates global downloader intervals and default downloader selection.
-func (s *Service) SaveMultiSettings(ctx context.Context, defaultID string, monitorIntervalSeconds, speedPollSeconds, torrentPollSeconds int) (MultiConfigView, error) {
+// SaveMultiSettings updates global downloader intervals, offline alert toggle, and default downloader selection.
+func (s *Service) SaveMultiSettings(ctx context.Context, defaultID string, monitorIntervalSeconds, speedPollSeconds, torrentPollSeconds int, offlineNotify *bool) (MultiConfigView, error) {
 	mc, err := s.GetMultiConfig(ctx)
 	if err != nil {
 		return MultiConfigView{}, err
@@ -301,6 +306,10 @@ func (s *Service) SaveMultiSettings(ctx context.Context, defaultID string, monit
 	}
 	if torrentPollSeconds >= 0 {
 		mc.TorrentPollSeconds = torrentPollSeconds
+	}
+	if offlineNotify != nil {
+		v := *offlineNotify
+		mc.OfflineNotify = &v
 	}
 	mc = normalizeMultiConfig(mc)
 	if err := s.db.SetConfig(ctx, ConfigKeyDownloaders, mc); err != nil {
@@ -710,7 +719,10 @@ func (s *Service) enterClientCooldown(id string, err error) {
 	onOff := s.onOffline
 	s.mu.Unlock()
 	if onOff != nil {
-		onOff(msg)
+		mc, _ := s.GetMultiConfig(context.Background())
+		if EffectiveOfflineNotify(mc) {
+			onOff(msg)
+		}
 	}
 }
 
@@ -990,8 +1002,27 @@ func isPausedTorrentState(state string) bool {
 	return strings.Contains(s, "paused") || strings.Contains(s, "stopped")
 }
 
-func isForcedTorrent(t TorrentItem) bool {
-	return t.ForceStart || strings.HasPrefix(strings.ToLower(strings.TrimSpace(t.State)), "forced")
+func isForcedState(state string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(state)), "forced")
+}
+
+func isTransientOrErrorTorrentState(state string) bool {
+	s := strings.ToLower(strings.TrimSpace(state))
+	return strings.Contains(s, "checking") || strings.Contains(s, "error") || strings.Contains(s, "missing") || strings.Contains(s, "moving")
+}
+
+func isForceStartSettled(t TorrentItem) bool {
+	if !t.ForceStart {
+		return false
+	}
+	if isTransientOrErrorTorrentState(t.State) {
+		return true
+	}
+	return isForcedState(t.State)
+}
+
+func isUnforceStartSettled(t TorrentItem) bool {
+	return !t.ForceStart && !isForcedState(t.State)
 }
 
 func torrentsSettledForAction(action string, hashes []string, items []TorrentItem) bool {
@@ -1019,11 +1050,11 @@ func torrentsSettledForAction(action string, hashes []string, items []TorrentIte
 				return false
 			}
 		case "force_start":
-			if exists && !isForcedTorrent(it) {
+			if exists && !isForceStartSettled(it) {
 				return false
 			}
 		case "unforce_start":
-			if exists && isForcedTorrent(it) {
+			if exists && !isUnforceStartSettled(it) {
 				return false
 			}
 		}
