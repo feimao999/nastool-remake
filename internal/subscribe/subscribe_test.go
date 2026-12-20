@@ -521,3 +521,121 @@ func TestRSSTaskNotifyOnlyModeAndDigestFrequency(t *testing.T) {
 	}
 	mu.Unlock()
 }
+
+func TestDMHYRSSNotifyTrackerRotationPubDateAndZeroKB(t *testing.T) {
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	now := time.Now().UTC()
+	oldPub := now.Add(-15 * 24 * time.Hour).Format(time.RFC1123Z)
+	freshPub := now.Add(-10 * time.Minute).Format(time.RFC1123Z)
+
+	stage := 1
+	rssSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		if stage == 1 {
+			// Baseline: 1 existing DMHY item with dummy length="10" and tracker A
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>DMHY VCB</title>
+				<item>
+					<title>[VCB-Studio] 星灵感应 [Fin]</title>
+					<link>https://share.dmhy.org/topics/view/1001</link>
+					<guid>https://share.dmhy.org/topics/view/1001</guid>
+					<pubDate>` + oldPub + `</pubDate>
+					<enclosure url="magnet:?xt=urn:btih:ABCDEFGHIJKLMNOPQRSTUVWXYZ234567&amp;tr=http://tracker-a.example/announce" length="10"/>
+				</item>
+			</channel></rss>`))
+			return
+		}
+		// Day 2:
+		// 1) Existing item with ROTATED tracker B -> must NOT re-notify
+		// 2) Old unseen historical item (15 days ago) drifting back into feed -> must NOT notify due to pubDate
+		// 3) Genuinely new item published 10 min ago with dummy length="10" -> MUST notify WITHOUT "(0 KB)"
+		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>DMHY VCB</title>
+			<item>
+				<title>[VCB-Studio] Girls Band Cry [Fin]</title>
+				<link>https://share.dmhy.org/topics/view/2001</link>
+				<guid>https://share.dmhy.org/topics/view/2001</guid>
+				<pubDate>` + freshPub + `</pubDate>
+				<enclosure url="magnet:?xt=urn:btih:BBBBBBBBBBBBBBBBBBBBBBBBBB234567&amp;tr=http://tracker-b.example/announce" length="10"/>
+			</item>
+			<item>
+				<title>[VCB-Studio] 魔王2099 [Fin]</title>
+				<link>https://share.dmhy.org/topics/view/999</link>
+				<guid>https://share.dmhy.org/topics/view/999</guid>
+				<pubDate>` + oldPub + `</pubDate>
+				<enclosure url="magnet:?xt=urn:btih:CCCCCCCCCCCCCCCCCCCCCCCCCC234567&amp;tr=http://tracker-b.example/announce" length="10"/>
+			</item>
+			<item>
+				<title>[VCB-Studio] 星灵感应 [Fin]</title>
+				<link>https://share.dmhy.org/topics/view/1001</link>
+				<guid>https://share.dmhy.org/topics/view/1001</guid>
+				<pubDate>` + oldPub + `</pubDate>
+				<enclosure url="magnet:?xt=urn:btih:ABCDEFGHIJKLMNOPQRSTUVWXYZ234567&amp;tr=http://tracker-b.example/announce" length="10"/>
+			</item>
+		</channel></rss>`))
+	}))
+	defer rssSrv.Close()
+
+	svc := NewService(database, nil, nil, nil)
+	var mu sync.Mutex
+	var notices []notify.Message
+	svc.SetNotifier(func(_ context.Context, msg notify.Message) {
+		mu.Lock()
+		notices = append(notices, msg)
+		mu.Unlock()
+	})
+
+	ctx := context.Background()
+	task, err := svc.SaveRSSTask(ctx, RSSTask{
+		Name:               "vcb",
+		RSSURL:             rssSrv.URL,
+		Format:             "xml",
+		Mode:               "N",
+		Enabled:            true,
+		NotifyEnabled:      true,
+		NotifyIntervalDays: 0, // immediate
+	})
+	if err != nil {
+		t.Fatalf("SaveRSSTask: %v", err)
+	}
+
+	// Stage 1: baseline
+	if _, err := svc.RunRSSTask(ctx, task.ID); err != nil {
+		t.Fatalf("stage 1: %v", err)
+	}
+
+	// Stage 2: only Girls Band Cry should notify, without "(0 KB)"
+	stage = 2
+	if _, err := svc.RunRSSTask(ctx, task.ID); err != nil {
+		t.Fatalf("stage 2: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(notices)
+		mu.Unlock()
+		if n >= 1 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(notices) != 1 {
+		t.Fatalf("expected 1 notification, got %d", len(notices))
+	}
+	msg := notices[0]
+	if !strings.Contains(msg.Title, "新增 1 条") || !strings.Contains(msg.Text, "Girls Band Cry") {
+		t.Fatalf("expected only Girls Band Cry (1 item), got title=%q text=%q", msg.Title, msg.Text)
+	}
+	if strings.Contains(msg.Text, "魔王2099") || strings.Contains(msg.Text, "星灵感应") {
+		t.Fatalf("old/tracker-rotated items should not be notified: %q", msg.Text)
+	}
+	if strings.Contains(msg.Text, "(0 KB)") {
+		t.Fatalf("dummy <1KB length should not render (0 KB): %q", msg.Text)
+	}
+}

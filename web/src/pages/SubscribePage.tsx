@@ -1303,52 +1303,57 @@ export function SubscribePage() {
                       </div>
 
                       <div className="mt-2.5 space-y-1 text-xs text-[var(--color-muted)]">
-                        {item.mediaType === 'tv' ? (
-                          <>
-                            <div className="flex items-center justify-between gap-2">
-                              <span>
-                                {item.totalEpisodes > 0
-                                  ? `已推 ${item.downloadedEpisodes?.length ?? 0} / ${item.totalEpisodes} 集`
-                                  : `已推 ${item.downloadedEpisodes?.length ?? 0} 集`}
-                              </span>
-                              <span>
-                                缺集{' '}
-                                <span
-                                  className={cn(
-                                    'font-semibold',
-                                    (item.lackEpisodes?.length ?? 0) > 0
-                                      ? 'text-rose-500'
-                                      : 'text-emerald-500',
-                                  )}
-                                >
-                                  {item.lackEpisodes?.length ?? 0}
+                        {item.mediaType === 'tv' ? (() => {
+                          const startEp = Math.max(1, item.startEpisode || 1)
+                          const rawDl = item.downloadedEpisodes ?? []
+                          const dlCount =
+                            startEp > 1
+                              ? rawDl.filter(
+                                  (ep) => ep >= startEp && (item.totalEpisodes <= 0 || ep <= item.totalEpisodes),
+                                ).length
+                              : rawDl.length
+                          const targetCount =
+                            item.totalEpisodes > 0 ? Math.max(1, item.totalEpisodes - startEp + 1) : 0
+                          const pct =
+                            targetCount > 0 ? Math.min(100, Math.round((dlCount / targetCount) * 100)) : 0
+                          return (
+                            <>
+                              <div className="flex items-center justify-between gap-2">
+                                <span>
+                                  {targetCount > 0
+                                    ? `已下载 ${dlCount} / ${targetCount} 集`
+                                    : `已下载 ${dlCount} 集`}
                                 </span>
-                              </span>
-                            </div>
-                            {item.totalEpisodes > 0 ? (
-                              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--color-elevated)]">
-                                <div
-                                  className={cn(
-                                    'h-full rounded-full transition-all',
-                                    item.enabled || item.state === 'completed'
-                                      ? 'bg-[var(--color-accent)]'
-                                      : 'bg-rose-400/75',
-                                  )}
-                                  style={{
-                                    width: `${Math.min(
-                                      100,
-                                      Math.round(
-                                        ((item.downloadedEpisodes?.length ?? 0) /
-                                          Math.max(1, item.totalEpisodes - Math.max(1, item.startEpisode || 1) + 1)) *
-                                          100,
-                                      ),
-                                    )}%`,
-                                  }}
-                                />
+                                <span>
+                                  缺集{' '}
+                                  <span
+                                    className={cn(
+                                      'font-semibold',
+                                      (item.lackEpisodes?.length ?? 0) > 0
+                                        ? 'text-rose-500'
+                                        : 'text-emerald-500',
+                                    )}
+                                  >
+                                    {item.lackEpisodes?.length ?? 0}
+                                  </span>
+                                </span>
                               </div>
-                            ) : null}
-                          </>
-                        ) : (
+                              {targetCount > 0 ? (
+                                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--color-elevated)]">
+                                  <div
+                                    className={cn(
+                                      'h-full rounded-full transition-all',
+                                      item.enabled || item.state === 'completed'
+                                        ? 'bg-[var(--color-accent)]'
+                                        : 'bg-rose-400/75',
+                                    )}
+                                    style={{ width: `${pct}%` }}
+                                  />
+                                </div>
+                              ) : null}
+                            </>
+                          )
+                        })() : (
                           <p>
                             状态：{item.state === 'completed' ? '已在媒体库或完成' : item.enabled ? '自动检索并等待入库' : '仅记录订阅（未自动下载）'}
                           </p>

@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useMemo, useState } from 'react'
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -54,6 +54,33 @@ export function DownloadsPage() {
   const [deleteFiles, setDeleteFiles] = useState(false)
   const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null)
   const [lastFreeDisk, setLastFreeDisk] = useState(0)
+  const refreshTimersRef = useRef<number[]>([])
+
+  useEffect(() => {
+    return () => {
+      for (const t of refreshTimersRef.current) {
+        window.clearTimeout(t)
+      }
+      refreshTimersRef.current = []
+    }
+  }, [])
+
+  const scheduleTorrentRefresh = () => {
+    const trigger = () => {
+      void queryClient.invalidateQueries({ queryKey: ['downloader-overview'], refetchType: 'active' })
+      void queryClient.invalidateQueries({ queryKey: ['downloader-stats'], refetchType: 'active' })
+    }
+    // qBittorrent / libtorrent transitions torrent state asynchronously (~200-800ms),
+    // so run an immediate invalidation plus two short follow-up syncs.
+    trigger()
+    for (const delay of [650, 1800]) {
+      const id = window.setTimeout(() => {
+        refreshTimersRef.current = refreshTimersRef.current.filter((x) => x !== id)
+        trigger()
+      }, delay)
+      refreshTimersRef.current.push(id)
+    }
+  }
 
   const dlSettingsQuery = useQuery({
     queryKey: ['settings-downloaders'],
@@ -125,9 +152,41 @@ export function DownloadsPage() {
         method: 'POST',
         body: JSON.stringify(payload),
       }),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ['downloader-overview'] })
-      await queryClient.invalidateQueries({ queryKey: ['downloader-stats'] })
+    onSuccess: (_, vars) => {
+      const hashSet = new Set(vars.hashes)
+      // Optimistically update visible torrent rows right away, then sync real qBittorrent state.
+      queryClient.setQueriesData<DownloaderDashboardData>(
+        { queryKey: ['downloader-overview'] },
+        (old) => {
+          if (!old?.torrents) return old
+          if (vars.action === 'delete') {
+            return {
+              ...old,
+              torrents: old.torrents.filter((t) => !hashSet.has(t.hash)),
+            }
+          }
+          return {
+            ...old,
+            torrents: old.torrents.map((t) => {
+              if (!hashSet.has(t.hash)) return t
+              const done = t.progress >= 100
+              switch (vars.action) {
+                case 'pause':
+                  return { ...t, forceStart: false, state: done ? 'stoppedUP' : 'stoppedDL', dlSpeed: 0, upSpeed: 0 }
+                case 'resume':
+                  return { ...t, forceStart: false, state: done ? 'stalledUP' : 'downloading' }
+                case 'force_start':
+                  return { ...t, forceStart: true, state: done ? 'forcedUP' : 'forcedDL' }
+                case 'unforce_start':
+                  return { ...t, forceStart: false, state: done ? 'stalledUP' : 'downloading' }
+                default:
+                  return t
+              }
+            }),
+          }
+        },
+      )
+      scheduleTorrentRefresh()
     },
     onError: (err) => {
       setFeedback({ ok: false, msg: err instanceof ApiError ? err.message : '操作失败' })
@@ -146,12 +205,11 @@ export function DownloadsPage() {
           paused: addPaused,
         }),
       }),
-    onSuccess: async (res) => {
+    onSuccess: (res) => {
       setAddUrl('')
       setShowAddForm(false)
       setFeedback({ ok: true, msg: res.message || '已添加下载任务' })
-      await queryClient.invalidateQueries({ queryKey: ['downloader-overview'] })
-      await queryClient.invalidateQueries({ queryKey: ['downloader-stats'] })
+      scheduleTorrentRefresh()
     },
     onError: (err) => {
       setFeedback({ ok: false, msg: err instanceof ApiError ? err.message : '推送失败' })
@@ -502,14 +560,18 @@ function TorrentRow({
                 {torrent.tags}
               </Badge>
             ) : null}
-            <Badge variant={isPaused ? 'warning' : pct >= 100 ? 'success' : 'default'}>
-              {torrent.state}
-            </Badge>
-            {isForced ? (
-              <span className="inline-flex items-center rounded-full border border-indigo-500/35 bg-indigo-500/15 px-2 py-0.5 text-[11px] font-medium text-indigo-600 dark:text-indigo-400">
-                强制继续中
-              </span>
-            ) : null}
+            {isPaused ? (
+              <Badge variant="warning">{torrent.state}</Badge>
+            ) : isForced ? (
+              <Badge
+                variant="outline"
+                className="border-indigo-500/40 bg-indigo-500/15 text-indigo-600 dark:border-indigo-400/40 dark:bg-indigo-500/20 dark:text-indigo-300"
+              >
+                {torrent.state}
+              </Badge>
+            ) : (
+              <Badge variant={pct >= 100 ? 'success' : 'default'}>{torrent.state}</Badge>
+            )}
           </div>
           <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[var(--color-border)]">
             <div

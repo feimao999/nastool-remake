@@ -1011,8 +1011,17 @@ export function MikanPage() {
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             {visibleSubs.map((sub) => {
               const checked = selectedIds.includes(sub.id)
-              const dlCount = sub.downloadedEpisodes?.length ?? 0
               const startEp = Math.max(1, sub.startEpisode || 1)
+              const rawDl = sub.downloadedEpisodes ?? []
+              const dlCount =
+                startEp > 1
+                  ? rawDl.filter((k) => {
+                      const m = /E(\d+)/i.exec(k) || /(\d+)/.exec(k)
+                      if (!m) return true
+                      const ep = Number(m[1])
+                      return ep >= startEp && (sub.totalEpisodes <= 0 || ep <= sub.totalEpisodes)
+                    }).length
+                  : rawDl.length
               const targetCount = sub.totalEpisodes > 0 ? Math.max(1, sub.totalEpisodes - startEp + 1) : 0
               const pct =
                 targetCount > 0 ? Math.min(100, Math.round((dlCount / targetCount) * 100)) : 0
@@ -1099,9 +1108,9 @@ export function MikanPage() {
                       <div className="mt-2.5 space-y-1">
                         <div className="flex items-center justify-between text-xs text-[var(--color-muted)]">
                           <span>
-                            {sub.totalEpisodes > 0
-                              ? `已下 ${dlCount} / ${sub.totalEpisodes} 集`
-                              : `已下 ${dlCount} 集`}
+                            {targetCount > 0
+                              ? `已下载 ${dlCount} / ${targetCount} 集`
+                              : `已下载 ${dlCount} 集`}
                           </span>
                           <span>
                             {sub.lastCheckAt ? `上次检查 ${formatRelativeTime(sub.lastCheckAt)}` : '尚未检查'}

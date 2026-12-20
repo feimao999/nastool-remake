@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -1694,17 +1695,91 @@ func scanRSSTask(r rowScanner) (RSSTask, error) {
 	return t, nil
 }
 
-func rssItemIdentityKey(it rss.Item) string {
-	for _, v := range []string{it.Enclosure, it.GUID, it.Link, it.Title} {
-		if s := strings.TrimSpace(v); s != "" {
-			return s
-		}
+var reMagnetBTIH = regexp.MustCompile(`(?i)xt=urn:btih:([a-z0-9]{32,40})`)
+
+func extractMagnetBTIH(raw string) string {
+	m := reMagnetBTIH.FindStringSubmatch(strings.TrimSpace(raw))
+	if len(m) == 2 {
+		return strings.ToLower(m[1])
 	}
 	return ""
 }
 
+func normalizeRSSTitleKey(title string) string {
+	s := strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(title)), " "))
+	if s == "" {
+		return ""
+	}
+	return "title:" + s
+}
+
+func rssItemIdentityKey(it rss.Item) string {
+	if h := extractMagnetBTIH(it.Enclosure); h != "" {
+		return "btih:" + h
+	}
+	if h := extractMagnetBTIH(it.Link); h != "" {
+		return "btih:" + h
+	}
+	if g := strings.TrimSpace(it.GUID); g != "" {
+		return "guid:" + g
+	}
+	if l := strings.TrimSpace(it.Link); l != "" {
+		return "link:" + l
+	}
+	if e := strings.TrimSpace(it.Enclosure); e != "" {
+		return "enc:" + e
+	}
+	return normalizeRSSTitleKey(it.Title)
+}
+
+func rssItemMatchSeen(it rss.Item, seenSet map[string]struct{}) bool {
+	for _, candidate := range []string{
+		rssItemIdentityKey(it),
+		normalizeRSSTitleKey(it.Title),
+		strings.TrimSpace(it.Enclosure),
+		strings.TrimSpace(it.GUID),
+		strings.TrimSpace(it.Link),
+	} {
+		if candidate != "" {
+			if _, ok := seenSet[candidate]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func parseRSSPubDate(raw string) (time.Time, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, false
+	}
+	layouts := []string{
+		time.RFC1123Z,
+		time.RFC1123,
+		"Mon, 2 Jan 2006 15:04:05 -0700",
+		"Mon, 2 Jan 2006 15:04:05 MST",
+		time.RFC822Z,
+		time.RFC822,
+		time.RFC3339,
+		time.RFC3339Nano,
+		"2006-01-02 15:04:05 -0700",
+		"2006-01-02T15:04:05-07:00",
+		"2006-01-02 15:04:05",
+		"2006-01-02T15:04:05",
+		"2006-01-02",
+	}
+	for _, layout := range layouts {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
 func formatRSSBytes(n int64) string {
-	if n <= 0 {
+	// Treat < 1 KB (e.g. DMHY dummy length="1" / "10") as unknown size instead of rendering "(0 KB)".
+	if n < 1024 {
 		return ""
 	}
 	const (
@@ -1724,8 +1799,8 @@ func formatRSSBytes(n int64) string {
 }
 
 func (s *Service) saveRSSTaskNotifyState(ctx context.Context, taskID int64, seen []string, pending []RSSPendingNotifyItem, lastNotifyAt string) {
-	if len(seen) > 500 {
-		seen = seen[len(seen)-500:]
+	if len(seen) > 1200 {
+		seen = seen[len(seen)-1200:]
 	}
 	if len(pending) > 100 {
 		pending = pending[:100]
@@ -1744,18 +1819,21 @@ func (s *Service) processRSSUpdateNotification(ctx context.Context, task *RSSTas
 
 	// First run baseline: record existing feed items silently without flooding notifications.
 	if len(task.seenKeys) == 0 && strings.TrimSpace(task.LastNotifyAt) == "" {
-		baseline := make([]string, 0, len(items))
-		seen := make(map[string]struct{}, len(items))
-		for _, it := range items {
-			k := rssItemIdentityKey(it)
+		baseline := make([]string, 0, len(items)*2)
+		seen := make(map[string]struct{}, len(items)*2)
+		addBaselineKey := func(k string) {
 			if k == "" {
-				continue
+				return
 			}
 			if _, ok := seen[k]; ok {
-				continue
+				return
 			}
 			seen[k] = struct{}{}
 			baseline = append(baseline, k)
+		}
+		for _, it := range items {
+			addBaselineKey(rssItemIdentityKey(it))
+			addBaselineKey(normalizeRSSTitleKey(it.Title))
 		}
 		if len(baseline) > 0 {
 			task.seenKeys = baseline
@@ -1770,22 +1848,56 @@ func (s *Service) processRSSUpdateNotification(ctx context.Context, task *RSSTas
 	for _, k := range task.seenKeys {
 		seenSet[k] = struct{}{}
 	}
-	pendingSet := make(map[string]struct{}, len(task.pendingNotify))
+	pendingSet := make(map[string]struct{}, len(task.pendingNotify)*2)
 	for _, p := range task.pendingNotify {
-		pendingSet[p.Key] = struct{}{}
+		if p.Key != "" {
+			pendingSet[p.Key] = struct{}{}
+		}
+		if tk := normalizeRSSTitleKey(p.Title); tk != "" {
+			pendingSet[tk] = struct{}{}
+		}
+	}
+
+	// Publication time guard: ignore stale historical posts whose pubDate precedes the last notification/baseline
+	// (with a 6-hour tolerance for RSS cache lag or minor timezone/clock differences).
+	var pubCutoff time.Time
+	if lastT, err := time.Parse(time.RFC3339, strings.TrimSpace(task.LastNotifyAt)); err == nil {
+		pubCutoff = lastT.Add(-6 * time.Hour)
+	}
+
+	addSeen := func(k string) {
+		if k == "" {
+			return
+		}
+		if _, ok := seenSet[k]; ok {
+			return
+		}
+		seenSet[k] = struct{}{}
+		task.seenKeys = append(task.seenKeys, k)
 	}
 
 	newFound := make([]RSSPendingNotifyItem, 0)
 	for _, it := range items {
 		k := rssItemIdentityKey(it)
-		if k == "" {
+		tk := normalizeRSSTitleKey(it.Title)
+		if k == "" && tk == "" {
 			continue
 		}
-		if _, exists := seenSet[k]; exists {
+		if rssItemMatchSeen(it, seenSet) {
+			// Ensure canonical keys (e.g. btih + title) are recorded for legacy entries too.
+			addSeen(k)
+			addSeen(tk)
 			continue
 		}
-		seenSet[k] = struct{}{}
-		task.seenKeys = append(task.seenKeys, k)
+		addSeen(k)
+		addSeen(tk)
+
+		// Skip old posts that drifted back into the feed or changed tracker/link params.
+		if !pubCutoff.IsZero() {
+			if pubTime, ok := parseRSSPubDate(it.PubDate); ok && pubTime.Before(pubCutoff) {
+				continue
+			}
+		}
 
 		ok, _ := rss.MatchRule(it.Title, it.SizeBytes, task.IncludeRule, task.ExcludeRule, task.MinSizeMB, task.MaxSizeMB)
 		if !ok {
@@ -1794,7 +1906,17 @@ func (s *Service) processRSSUpdateNotification(ctx context.Context, task *RSSTas
 		if _, dup := pendingSet[k]; dup {
 			continue
 		}
-		pendingSet[k] = struct{}{}
+		if tk != "" {
+			if _, dup := pendingSet[tk]; dup {
+				continue
+			}
+		}
+		if k != "" {
+			pendingSet[k] = struct{}{}
+		}
+		if tk != "" {
+			pendingSet[tk] = struct{}{}
+		}
 		newFound = append(newFound, RSSPendingNotifyItem{
 			Key:       k,
 			Title:     strings.TrimSpace(it.Title),
