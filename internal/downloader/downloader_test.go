@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,7 +21,15 @@ func TestQBittorrentOperationsAndV5Fallback(t *testing.T) {
 	defer func() { _ = database.Close() }()
 
 	var stopHits atomic.Int32
+	var infoPolls atomic.Int32
 	var forceStartLastValue string
+	curState := "forcedUP"
+	curForced := true
+	pendingState := ""
+	pendingForced := false
+	transitionAfterPolls := 0
+
+	var mu sync.Mutex
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v2/auth/login":
@@ -42,37 +51,71 @@ func TestQBittorrentOperationsAndV5Fallback(t *testing.T) {
 				},
 			})
 		case "/api/v2/torrents/info":
+			mu.Lock()
+			if transitionAfterPolls > 0 {
+				infoPolls.Add(1)
+				transitionAfterPolls--
+				if transitionAfterPolls == 0 && pendingState != "" {
+					curState = pendingState
+					curForced = pendingForced
+					pendingState = ""
+				}
+			}
+			st, fc := curState, curForced
+			mu.Unlock()
 			_ = json.NewEncoder(w).Encode([]map[string]any{
 				{
-					"hash":     "abc123",
-					"name":     "[Lilith-Raws] Frieren - 01",
-					"size":     750000000,
-					"progress": 0.45,
-					"dlspeed":  1024000,
-					"upspeed":  50000,
-					"eta":      120,
-					"state":       "forcedUP",
-					"force_start": true,
+					"hash":        "abc123",
+					"name":        "[Lilith-Raws] Frieren - 01",
+					"size":        750000000,
+					"progress":    0.45,
+					"dlspeed":     1024000,
+					"upspeed":     50000,
+					"eta":         120,
+					"state":       st,
+					"force_start": fc,
 					"category":    "anime",
-					"tags":     "nastool",
-					"save_path": "/downloads/anime",
-					"added_on": 1700000000,
+					"tags":        "nastool",
+					"save_path":   "/downloads/anime",
+					"added_on":    1700000000,
 				},
 			})
 		case "/api/v2/torrents/categories":
 			_ = json.NewEncoder(w).Encode(map[string]any{"anime": map[string]any{"savePath": "/downloads/anime"}})
 		case "/api/v2/torrents/stop":
 			stopHits.Add(1)
+			mu.Lock()
+			pendingState = "stoppedUP"
+			pendingForced = false
+			transitionAfterPolls = 2
+			mu.Unlock()
 			w.WriteHeader(http.StatusOK)
 		case "/api/v2/torrents/setForceStart":
 			_ = r.ParseForm()
+			mu.Lock()
 			forceStartLastValue = r.FormValue("hashes") + ":" + r.FormValue("value")
+			if r.FormValue("value") == "true" {
+				curState = "forcedUP"
+				curForced = true
+			} else {
+				curState = "stalledUP"
+				curForced = false
+			}
+			mu.Unlock()
 			w.WriteHeader(http.StatusOK)
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	defer srv.Close()
+
+	oldInit, oldPoll := actionSettleInitialDelay, actionSettlePollInterval
+	actionSettleInitialDelay = 5 * time.Millisecond
+	actionSettlePollInterval = 10 * time.Millisecond
+	defer func() {
+		actionSettleInitialDelay = oldInit
+		actionSettlePollInterval = oldPoll
+	}()
 
 	svc := NewService(database)
 	ctx := context.Background()
@@ -101,6 +144,15 @@ func TestQBittorrentOperationsAndV5Fallback(t *testing.T) {
 	}
 	if stopHits.Load() != 1 {
 		t.Fatalf("expected v5 /torrents/stop hit once, got %d", stopHits.Load())
+	}
+	if infoPolls.Load() < 2 {
+		t.Fatalf("expected ControlTorrents(pause) to wait until stoppedUP settled, got polls=%d", infoPolls.Load())
+	}
+	mu.Lock()
+	settledState := curState
+	mu.Unlock()
+	if settledState != "stoppedUP" {
+		t.Fatalf("expected settled state stoppedUP, got %q", settledState)
 	}
 	if err := svc.ControlTorrents(ctx, "force_start", []string{"abc123"}, false); err != nil {
 		t.Fatalf("ControlTorrents(force_start): %v", err)

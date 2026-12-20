@@ -219,6 +219,7 @@ type Client interface {
 	TransferSpeedOnly(ctx context.Context) (TransferStats, error)
 	TransferStats(ctx context.Context) (TransferStats, error)
 	ListTorrents(ctx context.Context, filter, tag string) ([]TorrentItem, error)
+	GetTorrentsByHashes(ctx context.Context, hashes []string) ([]TorrentItem, error)
 	PauseTorrents(ctx context.Context, hashes []string) error
 	ResumeTorrents(ctx context.Context, hashes []string) error
 	SetForceStart(ctx context.Context, hashes []string, value bool) error

@@ -1306,23 +1306,27 @@ export function SubscribePage() {
                         {item.mediaType === 'tv' ? (() => {
                           const startEp = Math.max(1, item.startEpisode || 1)
                           const rawDl = item.downloadedEpisodes ?? []
-                          const dlCount =
+                          const dlAfterStart =
                             startEp > 1
                               ? rawDl.filter(
                                   (ep) => ep >= startEp && (item.totalEpisodes <= 0 || ep <= item.totalEpisodes),
                                 ).length
                               : rawDl.length
-                          const targetCount =
-                            item.totalEpisodes > 0 ? Math.max(1, item.totalEpisodes - startEp + 1) : 0
+                          const effectiveDone =
+                            item.totalEpisodes > 0
+                              ? Math.min(item.totalEpisodes, Math.min(item.totalEpisodes, startEp - 1) + dlAfterStart)
+                              : rawDl.length
                           const pct =
-                            targetCount > 0 ? Math.min(100, Math.round((dlCount / targetCount) * 100)) : 0
+                            item.totalEpisodes > 0
+                              ? Math.min(100, Math.round((effectiveDone / item.totalEpisodes) * 100))
+                              : 0
                           return (
                             <>
                               <div className="flex items-center justify-between gap-2">
                                 <span>
-                                  {targetCount > 0
-                                    ? `已下载 ${dlCount} / ${targetCount} 集`
-                                    : `已下载 ${dlCount} 集`}
+                                  {item.totalEpisodes > 0
+                                    ? `已下载 ${effectiveDone} / ${item.totalEpisodes} 集`
+                                    : `已下载 ${effectiveDone} 集`}
                                 </span>
                                 <span>
                                   缺集{' '}
@@ -1338,7 +1342,7 @@ export function SubscribePage() {
                                   </span>
                                 </span>
                               </div>
-                              {targetCount > 0 ? (
+                              {item.totalEpisodes > 0 ? (
                                 <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--color-elevated)]">
                                   <div
                                     className={cn(

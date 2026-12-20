@@ -171,7 +171,28 @@ func (c *qBittorrentClient) ListTorrents(ctx context.Context, filter, tag string
 	if err != nil {
 		return nil, err
 	}
+	return parseTorrentsInfo(data, trimmedTag)
+}
 
+func (c *qBittorrentClient) GetTorrentsByHashes(ctx context.Context, hashes []string) ([]TorrentItem, error) {
+	cleaned := make([]string, 0, len(hashes))
+	for _, h := range hashes {
+		if s := strings.TrimSpace(h); s != "" {
+			cleaned = append(cleaned, s)
+		}
+	}
+	if len(cleaned) == 0 {
+		return []TorrentItem{}, nil
+	}
+	path := "/api/v2/torrents/info?hashes=" + url.QueryEscape(strings.Join(cleaned, "|"))
+	data, err := c.doWithReauth(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, err
+	}
+	return parseTorrentsInfo(data, "")
+}
+
+func parseTorrentsInfo(data []byte, trimmedTag string) ([]TorrentItem, error) {
 	var raw []struct {
 		Hash        string  `json:"hash"`
 		Name        string  `json:"name"`

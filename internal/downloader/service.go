@@ -941,8 +941,94 @@ func (s *Service) ControlTorrentsForClient(ctx context.Context, downloaderID, ac
 	}
 	if err != nil {
 		s.enterClientCooldown(cfg.ID, err)
+		return err
 	}
-	return err
+	waitTorrentActionSettled(ctx, cli, action, hashes)
+	return nil
+}
+
+var (
+	actionSettleInitialDelay = 80 * time.Millisecond
+	actionSettlePollInterval = 120 * time.Millisecond
+	actionSettleMaxWait      = 1500 * time.Millisecond
+)
+
+// waitTorrentActionSettled briefly polls only the affected torrent hashes until qBittorrent/libtorrent
+// finishes transitioning state, so the UI's subsequent single refresh never flashes stale state.
+func waitTorrentActionSettled(ctx context.Context, cli Client, action string, hashes []string) {
+	if cli == nil || len(hashes) == 0 {
+		return
+	}
+	deadline := time.Now().Add(actionSettleMaxWait)
+	sleep := actionSettleInitialDelay
+	for {
+		if sleep > 0 {
+			timer := time.NewTimer(sleep)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		}
+		items, err := cli.GetTorrentsByHashes(ctx, hashes)
+		if err != nil {
+			return
+		}
+		if torrentsSettledForAction(action, hashes, items) {
+			return
+		}
+		if !time.Now().Before(deadline) {
+			return
+		}
+		sleep = actionSettlePollInterval
+	}
+}
+
+func isPausedTorrentState(state string) bool {
+	s := strings.ToLower(strings.TrimSpace(state))
+	return strings.Contains(s, "paused") || strings.Contains(s, "stopped")
+}
+
+func isForcedTorrent(t TorrentItem) bool {
+	return t.ForceStart || strings.HasPrefix(strings.ToLower(strings.TrimSpace(t.State)), "forced")
+}
+
+func torrentsSettledForAction(action string, hashes []string, items []TorrentItem) bool {
+	byHash := make(map[string]TorrentItem, len(items))
+	for _, it := range items {
+		byHash[strings.ToLower(strings.TrimSpace(it.Hash))] = it
+	}
+	for _, h := range hashes {
+		key := strings.ToLower(strings.TrimSpace(h))
+		if key == "" {
+			continue
+		}
+		it, exists := byHash[key]
+		switch action {
+		case "delete":
+			if exists {
+				return false
+			}
+		case "pause":
+			if exists && !isPausedTorrentState(it.State) {
+				return false
+			}
+		case "resume":
+			if exists && isPausedTorrentState(it.State) {
+				return false
+			}
+		case "force_start":
+			if exists && !isForcedTorrent(it) {
+				return false
+			}
+		case "unforce_start":
+			if exists && isForcedTorrent(it) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // AddWithDefaults adds a torrent URL using default template options from the selected (or default) downloader.

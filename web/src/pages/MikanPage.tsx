@@ -1013,7 +1013,7 @@ export function MikanPage() {
               const checked = selectedIds.includes(sub.id)
               const startEp = Math.max(1, sub.startEpisode || 1)
               const rawDl = sub.downloadedEpisodes ?? []
-              const dlCount =
+              const dlAfterStart =
                 startEp > 1
                   ? rawDl.filter((k) => {
                       const m = /E(\d+)/i.exec(k) || /(\d+)/.exec(k)
@@ -1022,9 +1022,12 @@ export function MikanPage() {
                       return ep >= startEp && (sub.totalEpisodes <= 0 || ep <= sub.totalEpisodes)
                     }).length
                   : rawDl.length
-              const targetCount = sub.totalEpisodes > 0 ? Math.max(1, sub.totalEpisodes - startEp + 1) : 0
+              const effectiveDone =
+                sub.totalEpisodes > 0
+                  ? Math.min(sub.totalEpisodes, Math.min(sub.totalEpisodes, startEp - 1) + dlAfterStart)
+                  : rawDl.length
               const pct =
-                targetCount > 0 ? Math.min(100, Math.round((dlCount / targetCount) * 100)) : 0
+                sub.totalEpisodes > 0 ? Math.min(100, Math.round((effectiveDone / sub.totalEpisodes) * 100)) : 0
               return (
                 <article
                   key={sub.id}
@@ -1108,9 +1111,9 @@ export function MikanPage() {
                       <div className="mt-2.5 space-y-1">
                         <div className="flex items-center justify-between text-xs text-[var(--color-muted)]">
                           <span>
-                            {targetCount > 0
-                              ? `已下载 ${dlCount} / ${targetCount} 集`
-                              : `已下载 ${dlCount} 集`}
+                            {sub.totalEpisodes > 0
+                              ? `已下载 ${effectiveDone} / ${sub.totalEpisodes} 集`
+                              : `已下载 ${effectiveDone} 集`}
                           </span>
                           <span>
                             {sub.lastCheckAt ? `上次检查 ${formatRelativeTime(sub.lastCheckAt)}` : '尚未检查'}
