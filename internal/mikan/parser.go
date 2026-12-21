@@ -11,10 +11,12 @@ import (
 )
 
 var (
-	reRecapTitle = regexp.MustCompile(`(?i)(?:\b\d{1,3}\.5\b|总集篇|総集編|\brecap\b)`)
+	reRecapTitle = regexp.MustCompile(`(?i)(?:[\[【]\s*\d{1,3}\.5(?:\s*(?:v\d+|END|FIN))?\s*[\]】]|\s-\s*\d{1,3}\.5(?:\s|[\[【(._v]|$)|\b(?:S\d{1,2}E|EP)\d{1,3}\.5\b|第\s*\d{1,3}\.5\s*[话話集]|\b\d{1,3}\.5\b|总集篇|總集篇|総集編|回顾篇|回顧篇|\brecap\b)`)
+	reBatchWord  = regexp.MustCompile(`(?i)(?:合集|全集|全\s*\d{1,4}\s*[话話集]|年度\s*TV\s*合集|季度合集|全季|\bbatch\b|\bcomplete\b)`)
+	reBatchRange = regexp.MustCompile(`(?i)(?:[\[【(]\s*0*(\d{1,4})\s*[-~～]\s*0*(\d{1,4})(?:\s*(?:END|FIN|完|全))?\s*[\]】)]|第\s*0*(\d{1,4})\s*[-~～]\s*0*(\d{1,4})\s*[话話集]|\bE(?:P)?0*(\d{1,4})\s*[-~～]\s*E?(?:P)?0*(\d{1,4})\b)`)
 	reRevision   = regexp.MustCompile(`(?i)(?:[\[【]\s*\d{1,4}\s*v([2-9])(?:\s*(?:END|FIN))?\s*[\]】]|\s-\s*\d{1,4}\s*v([2-9])(?:\s|[\[【(._]|$)|\bS\d{1,2}E\d{1,4}v([2-9])\b|\bEP?\d{1,4}v([2-9])\b|第\s*\d{1,4}\s*(?:v([2-9])\s*[话話集]|[话話集]\s*v([2-9]))|[\[【(]\s*v([2-9])\s*[\]】)])`)
-	reSeasonEp   = regexp.MustCompile(`(?i)\bS(\d{1,2})E(\d{1,3})(?:v\d+)?\b`)
-	reBracketEp  = regexp.MustCompile(`(?i)(?:[\[【]\s*(\d{1,3})(?:v\d+|[\s_]*(?:END|FIN))?\s*[\]】]|\s-\s*(\d{1,3})(?:v\d+|[\s_]*(?:END|FIN))?(?:\s|[\[【(.]|$)|第\s*(\d{1,3})(?:v\d+)?\s*[话話集]|\bEP?(\d{1,3})(?:v\d+)?\b)`)
+	reSeasonEp   = regexp.MustCompile(`(?i)\bS(\d{1,2})E(\d{1,4})(?:v\d+)?\b`)
+	reBracketEp  = regexp.MustCompile(`(?i)(?:[\[【]\s*(\d{1,3})(?:v\d+|[\s_]*(?:END|FIN))?\s*[\]】]|\s-\s*(\d{1,3})(?:v\d+|[\s_]*(?:END|FIN))?(?:\s|[\[【(.]|$)|第\s*(\d{1,4})(?:v\d+)?\s*[话話集]|\bEP?(\d{1,4})(?:v\d+)?\b)`)
 	reLeadGroup  = regexp.MustCompile(`^[\[【]([^\]】]{1,35})[\]】]`)
 )
 
@@ -74,9 +76,47 @@ func ResolveRSSURL(rssURL, customDomain string) string {
 	return rssURL
 }
 
-// IsRecapEpisode detects recap / .5 episodes that should be skipped automatically.
+// IsRecapEpisode detects recap / .5 episodes that should be skipped automatically (aligned with legacy NASTool).
 func IsRecapEpisode(title string) bool {
 	return reRecapTitle.MatchString(title)
+}
+
+// IsBatchOrCollection detects multi-episode batch / season collection packs (e.g. "[1-42]", "合集", "全集", "Batch").
+func IsBatchOrCollection(title string) bool {
+	s := strings.TrimSpace(title)
+	if s == "" || IsRecapEpisode(s) {
+		return false
+	}
+	if reBatchWord.MatchString(s) {
+		return true
+	}
+	for _, m := range reBatchRange.FindAllStringSubmatch(s, -1) {
+		var aStr, bStr string
+		for i := 1; i+1 < len(m); i += 2 {
+			if m[i] != "" && m[i+1] != "" {
+				aStr, bStr = m[i], m[i+1]
+				break
+			}
+		}
+		if aStr == "" || bStr == "" {
+			continue
+		}
+		a, errA := strconv.Atoi(aStr)
+		b, errB := strconv.Atoi(bStr)
+		if errA != nil || errB != nil || b <= a {
+			continue
+		}
+		// Ignore year ranges like 2024-2025 or video dimensions like 1920-1080.
+		if a >= 1900 && b >= 1900 {
+			continue
+		}
+		return true
+	}
+	parsed := recognizer.ParseFilename(s, nil)
+	if len(parsed.Episodes) > 1 {
+		return true
+	}
+	return false
 }
 
 // ExtractRevisionVersion extracts v2/v3/... revision numbers from release titles (default 1).
@@ -108,7 +148,7 @@ func ExtractEpisode(title string, defaultSeason int) (season int, episode int) {
 	if defaultSeason <= 0 {
 		defaultSeason = 1
 	}
-	if strings.TrimSpace(title) == "" || IsRecapEpisode(title) {
+	if strings.TrimSpace(title) == "" || IsRecapEpisode(title) || IsBatchOrCollection(title) {
 		return defaultSeason, 0
 	}
 	if m := reSeasonEp.FindStringSubmatch(title); len(m) == 3 {

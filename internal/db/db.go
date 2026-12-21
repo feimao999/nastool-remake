@@ -435,6 +435,13 @@ ALTER TABLE rss_tasks ADD COLUMN pending_notify_json TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE rss_tasks ADD COLUMN last_notify_at TEXT NOT NULL DEFAULT '';
 `,
 	},
+	{
+		version: 13,
+		name:    "mikan_skip_no_episode",
+		upSQL: `
+ALTER TABLE mikan_subscriptions ADD COLUMN skip_no_episode INTEGER NOT NULL DEFAULT 1;
+`,
+	},
 }
 
 func openSQLite(dbPath string) (*sql.DB, error) {

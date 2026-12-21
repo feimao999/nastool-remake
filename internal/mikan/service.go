@@ -72,12 +72,14 @@ func NewService(database *db.DB, rec *recognizer.Service, dl *downloader.Service
 
 // GetDefaultSettings loads persisted Mikan defaults, initializing APIKey if empty.
 func (s *Service) GetDefaultSettings(ctx context.Context) (DefaultSettings, error) {
+	defaultSkipNoEp := true
 	cfg := DefaultSettings{
 		MikanDomain:           "",
 		DefaultEnableDownload: false,
 		GlobalIntervalEnable:  true,
 		IntervalMinutes:       defaultIntervalMins,
 		AutoComplete:          true,
+		SkipNoEpisode:         &defaultSkipNoEp,
 		DefaultQuickIncludes:  []string{},
 	}
 	found, err := s.db.GetConfig(ctx, configKeyDefaults, &cfg)
@@ -86,6 +88,10 @@ func (s *Service) GetDefaultSettings(ctx context.Context) (DefaultSettings, erro
 	}
 	if cfg.IntervalMinutes <= 0 {
 		cfg.IntervalMinutes = defaultIntervalMins
+	}
+	if cfg.SkipNoEpisode == nil {
+		v := true
+		cfg.SkipNoEpisode = &v
 	}
 	cfg.MikanDomain = strings.TrimSpace(cfg.MikanDomain)
 	if cfg.DefaultQuickIncludes == nil {
@@ -116,6 +122,10 @@ func (s *Service) SaveDefaultSettings(ctx context.Context, input DefaultSettings
 	}
 	if next.DefaultQuickIncludes == nil {
 		next.DefaultQuickIncludes = []string{}
+	}
+	if next.SkipNoEpisode == nil {
+		v := EffectiveSkipNoEpisode(cur)
+		next.SkipNoEpisode = &v
 	}
 	if err := s.db.SetConfig(ctx, configKeyDefaults, next); err != nil {
 		return DefaultSettings{}, err
@@ -155,7 +165,7 @@ func (s *Service) ListSubscriptions(ctx context.Context) ([]Subscription, error)
 		SELECT id, bangumi_id, subgroup_id, name, raw_name, subgroup_name, rss_url, bangumi_url,
 		       tmdb_id, year, season, poster_url, backdrop_url, overview, air_weekday,
 		       start_episode, total_episodes, manual_total_episodes, tmdb_ep_check_count, next_tmdb_ep_check_ts,
-		       auto_complete, disable_offset, offset_value, hidden, cached_ep_offset_json, enabled, interval_minutes,
+		       auto_complete, disable_offset, skip_no_episode, offset_value, hidden, cached_ep_offset_json, enabled, interval_minutes,
 		       quick_includes_json, custom_include, custom_exclude, save_path, category, tags, downloader_id,
 		       downloaded_enclosures_json, downloaded_episodes_json, episode_versions_json, failed_enclosures_json,
 		       download_count, last_check_at, last_error, created_at, updated_at
@@ -183,7 +193,7 @@ func (s *Service) GetSubscription(ctx context.Context, id string) (Subscription,
 		SELECT id, bangumi_id, subgroup_id, name, raw_name, subgroup_name, rss_url, bangumi_url,
 		       tmdb_id, year, season, poster_url, backdrop_url, overview, air_weekday,
 		       start_episode, total_episodes, manual_total_episodes, tmdb_ep_check_count, next_tmdb_ep_check_ts,
-		       auto_complete, disable_offset, offset_value, hidden, cached_ep_offset_json, enabled, interval_minutes,
+		       auto_complete, disable_offset, skip_no_episode, offset_value, hidden, cached_ep_offset_json, enabled, interval_minutes,
 		       quick_includes_json, custom_include, custom_exclude, save_path, category, tags, downloader_id,
 		       downloaded_enclosures_json, downloaded_episodes_json, episode_versions_json, failed_enclosures_json,
 		       download_count, last_check_at, last_error, created_at, updated_at
@@ -274,6 +284,11 @@ func (s *Service) CreateOrPush(ctx context.Context, input Subscription) (sub Sub
 		sub.Enabled = *input.EnabledOverride
 	} else {
 		sub.Enabled = defaults.DefaultEnableDownload
+	}
+	if input.SkipNoEpisodeOverride != nil {
+		sub.SkipNoEpisode = *input.SkipNoEpisodeOverride
+	} else if !input.SkipNoEpisode && input.ID == "" {
+		sub.SkipNoEpisode = EffectiveSkipNoEpisode(defaults)
 	}
 	sub.OffsetValue = 0
 	sub.CreatedAt = now
@@ -370,6 +385,7 @@ func (s *Service) UpdateSubscription(ctx context.Context, id string, patch Subsc
 	cur.Enabled = patch.Enabled
 	cur.Hidden = patch.Hidden
 	cur.AutoComplete = patch.AutoComplete
+	cur.SkipNoEpisode = patch.SkipNoEpisode
 	if patch.DisableOffset != cur.DisableOffset {
 		cur.DisableOffset = patch.DisableOffset
 		offsetInvalidated = true
@@ -633,11 +649,12 @@ func (s *Service) FetchRSSPreview(ctx context.Context, subID string, override *S
 	targetSeason := maxInt(sub.Season, 1)
 	for _, it := range feed.Items {
 		recap := IsRecapEpisode(it.Title)
+		batch := IsBatchOrCollection(it.Title)
 		sea, ep := ExtractEpisode(it.Title, sub.Season)
 		rawKey := FormatEpisodeKey(sea, ep)
 		adjSea, adjEp := s.applyEpisodeOffset(ctx, &sub, sea, ep)
 		epKey := FormatEpisodeKey(adjSea, adjEp)
-		if !recap && adjSea == targetSeason && adjEp > 0 {
+		if !recap && !batch && adjSea == targetSeason && adjEp > 0 {
 			mappedSameSeasonEps = append(mappedSameSeasonEps, adjEp)
 			if len(sampleFeedTitles) < 3 {
 				sampleFeedTitles = append(sampleFeedTitles, it.Title)
@@ -673,6 +690,7 @@ func (s *Service) FetchRSSPreview(ctx context.Context, subID string, override *S
 			Episode:         adjEp,
 			Revision:        rev,
 			IsRecap:         recap,
+			IsBatch:         batch,
 			FilterMatch:     matchOK,
 			FilterReason:    reason,
 			Downloaded:      downloaded,
@@ -749,6 +767,9 @@ func (s *Service) CheckOne(ctx context.Context, id string) (int, error) {
 	var candidates []candidate
 	startEp := maxInt(sub.StartEpisode, 1)
 	for _, pf := range matchedFeed {
+		if sub.SkipNoEpisode && (pf.adjEp <= 0 || IsBatchOrCollection(pf.item.Title)) {
+			continue
+		}
 		if pf.adjEp > 0 && pf.adjEp < startEp {
 			continue
 		}
@@ -1755,15 +1776,15 @@ func (s *Service) insertSubscription(ctx context.Context, sub Subscription) erro
 			id, bangumi_id, subgroup_id, name, raw_name, subgroup_name, rss_url, bangumi_url,
 			tmdb_id, year, season, poster_url, backdrop_url, overview, air_weekday,
 			start_episode, total_episodes, manual_total_episodes, tmdb_ep_check_count, next_tmdb_ep_check_ts,
-			auto_complete, disable_offset, offset_value, hidden, cached_ep_offset_json, enabled, interval_minutes,
+			auto_complete, disable_offset, skip_no_episode, offset_value, hidden, cached_ep_offset_json, enabled, interval_minutes,
 			quick_includes_json, custom_include, custom_exclude, save_path, category, tags, downloader_id,
 			downloaded_enclosures_json, downloaded_episodes_json, episode_versions_json, failed_enclosures_json,
 			download_count, last_check_at, last_error, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		sub.ID, sub.BangumiID, sub.SubgroupID, sub.Name, sub.RawName, sub.SubgroupName, sub.RSSURL, sub.BangumiURL,
 		sub.TMDBID, sub.Year, sub.Season, sub.PosterURL, sub.BackdropURL, sub.Overview, sub.AirWeekday,
 		maxInt(sub.StartEpisode, 1), sub.TotalEpisodes, boolToInt(sub.ManualTotalEpisodes), sub.TMDBEpCheckCount, sub.NextTMDBEpCheckTS,
-		boolToInt(sub.AutoComplete), boolToInt(sub.DisableOffset), sub.OffsetValue, boolToInt(sub.Hidden), cachedOffJSON, boolToInt(sub.Enabled), sub.IntervalMinutes,
+		boolToInt(sub.AutoComplete), boolToInt(sub.DisableOffset), boolToInt(sub.SkipNoEpisode), sub.OffsetValue, boolToInt(sub.Hidden), cachedOffJSON, boolToInt(sub.Enabled), sub.IntervalMinutes,
 		string(qiJSON), sub.CustomInclude, sub.CustomExclude, sub.SavePath, sub.Category, sub.Tags, strings.TrimSpace(sub.DownloaderID),
 		string(dlEncJSON), string(dlEpJSON), string(epVerJSON), string(failJSON),
 		sub.DownloadCount, sub.LastCheckAt, sub.LastError, sub.CreatedAt, sub.UpdatedAt,
@@ -1790,7 +1811,7 @@ func (s *Service) saveSubscription(ctx context.Context, sub Subscription) error 
 			bangumi_id=?, subgroup_id=?, name=?, raw_name=?, subgroup_name=?, rss_url=?, bangumi_url=?,
 			tmdb_id=?, year=?, season=?, poster_url=?, backdrop_url=?, overview=?, air_weekday=?,
 			start_episode=?, total_episodes=?, manual_total_episodes=?, tmdb_ep_check_count=?, next_tmdb_ep_check_ts=?,
-			auto_complete=?, disable_offset=?, offset_value=?, hidden=?, cached_ep_offset_json=?, enabled=?, interval_minutes=?,
+			auto_complete=?, disable_offset=?, skip_no_episode=?, offset_value=?, hidden=?, cached_ep_offset_json=?, enabled=?, interval_minutes=?,
 			quick_includes_json=?, custom_include=?, custom_exclude=?, save_path=?, category=?, tags=?, downloader_id=?,
 			downloaded_enclosures_json=?, downloaded_episodes_json=?, episode_versions_json=?, failed_enclosures_json=?,
 			download_count=?, last_check_at=?, last_error=?, updated_at=?
@@ -1798,7 +1819,7 @@ func (s *Service) saveSubscription(ctx context.Context, sub Subscription) error 
 		sub.BangumiID, sub.SubgroupID, sub.Name, sub.RawName, sub.SubgroupName, sub.RSSURL, sub.BangumiURL,
 		sub.TMDBID, sub.Year, sub.Season, sub.PosterURL, sub.BackdropURL, sub.Overview, sub.AirWeekday,
 		maxInt(sub.StartEpisode, 1), sub.TotalEpisodes, boolToInt(sub.ManualTotalEpisodes), sub.TMDBEpCheckCount, sub.NextTMDBEpCheckTS,
-		boolToInt(sub.AutoComplete), boolToInt(sub.DisableOffset), sub.OffsetValue, boolToInt(sub.Hidden), cachedOffJSON, boolToInt(sub.Enabled), sub.IntervalMinutes,
+		boolToInt(sub.AutoComplete), boolToInt(sub.DisableOffset), boolToInt(sub.SkipNoEpisode), sub.OffsetValue, boolToInt(sub.Hidden), cachedOffJSON, boolToInt(sub.Enabled), sub.IntervalMinutes,
 		string(qiJSON), sub.CustomInclude, sub.CustomExclude, sub.SavePath, sub.Category, sub.Tags, strings.TrimSpace(sub.DownloaderID),
 		string(dlEncJSON), string(dlEpJSON), string(epVerJSON), string(failJSON),
 		sub.DownloadCount, sub.LastCheckAt, sub.LastError, sub.UpdatedAt, sub.ID,
@@ -1812,13 +1833,13 @@ type rowScanner interface {
 
 func scanSubscription(r rowScanner) (Subscription, error) {
 	var sub Subscription
-	var manualTotal, autoComplete, disableOffset, hidden, enabled int
+	var manualTotal, autoComplete, disableOffset, skipNoEpisode, hidden, enabled int
 	var cachedOffJSON, qiJSON, dlEncJSON, dlEpJSON, epVerJSON, failJSON string
 	err := r.Scan(
 		&sub.ID, &sub.BangumiID, &sub.SubgroupID, &sub.Name, &sub.RawName, &sub.SubgroupName, &sub.RSSURL, &sub.BangumiURL,
 		&sub.TMDBID, &sub.Year, &sub.Season, &sub.PosterURL, &sub.BackdropURL, &sub.Overview, &sub.AirWeekday,
 		&sub.StartEpisode, &sub.TotalEpisodes, &manualTotal, &sub.TMDBEpCheckCount, &sub.NextTMDBEpCheckTS,
-		&autoComplete, &disableOffset, &sub.OffsetValue, &hidden, &cachedOffJSON, &enabled, &sub.IntervalMinutes,
+		&autoComplete, &disableOffset, &skipNoEpisode, &sub.OffsetValue, &hidden, &cachedOffJSON, &enabled, &sub.IntervalMinutes,
 		&qiJSON, &sub.CustomInclude, &sub.CustomExclude, &sub.SavePath, &sub.Category, &sub.Tags, &sub.DownloaderID,
 		&dlEncJSON, &dlEpJSON, &epVerJSON, &failJSON,
 		&sub.DownloadCount, &sub.LastCheckAt, &sub.LastError, &sub.CreatedAt, &sub.UpdatedAt,
@@ -1835,6 +1856,7 @@ func scanSubscription(r rowScanner) (Subscription, error) {
 	sub.ManualTotalEpisodes = manualTotal == 1
 	sub.AutoComplete = autoComplete == 1
 	sub.DisableOffset = disableOffset == 1
+	sub.SkipNoEpisode = skipNoEpisode == 1
 	sub.Hidden = hidden == 1
 	sub.Enabled = enabled == 1
 	sub.SubgroupName = SanitizeSubgroupName(sub.SubgroupName)

@@ -319,3 +319,114 @@ func TestSplitCourAutoStartEpisodeAndSeasonFallback(t *testing.T) {
 		t.Fatalf("expected local fallback season=2 for '佐佐木与文鸟小哔 第二季', got %d", s2Sub.Season)
 	}
 }
+
+func TestBatchAndNoEpisodeSkipBehavior(t *testing.T) {
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	// 1. Parser checks: batch packs, unnumbered specials, legacy recaps, and normal 4-digit episodes.
+	batchTitle := "[银色子弹字幕组][名侦探柯南][SEASON1996 年度TV合集][1-42][WEBRIP][简繁日多语MKV][1080P]"
+	specialTitle := "[银色子弹字幕组][名侦探柯南][特别篇 30号杀人事件][WEBRIP][简繁日多语MKV][PGS][1080P]"
+	normalTitle := "[银色子弹字幕组][名侦探柯南][第1224集 —来自江户川柯南的挑战书—][WEBRIP][简繁日多语MKV][1080P]"
+
+	if !IsBatchOrCollection(batchTitle) {
+		t.Fatalf("expected batch title to be detected as batch/collection")
+	}
+	if _, ep := ExtractEpisode(batchTitle, 1); ep != 0 {
+		t.Fatalf("expected batch title episode=0, got %d", ep)
+	}
+	if IsBatchOrCollection(specialTitle) {
+		t.Fatalf("expected special title not to be marked as batch")
+	}
+	if _, ep := ExtractEpisode(specialTitle, 1); ep != 0 {
+		t.Fatalf("expected unnumbered special episode=0, got %d", ep)
+	}
+	if IsBatchOrCollection(normalTitle) {
+		t.Fatalf("expected normal single episode not to be marked as batch")
+	}
+	if sea, ep := ExtractEpisode(normalTitle, 1); sea != 1 || ep != 1224 {
+		t.Fatalf("expected S01E1224 for Conan normal title, got S%02dE%02d", sea, ep)
+	}
+	for _, recap := range []string{
+		"[LoliHouse] 某番 - 06.5 [1080p]",
+		"[字幕组] 某番 總集篇 [1080p]",
+		"[字幕组] 某番 回顾篇 [1080p]",
+		"[字幕组] 某番 S01E12.5 [1080p]",
+	} {
+		if !IsRecapEpisode(recap) {
+			t.Fatalf("expected legacy recap title %q to be detected as recap", recap)
+		}
+	}
+
+	// 2. Mock RSS feed + subscription default SkipNoEpisode=true & toggle persistence.
+	rssXML := `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Conan</title>
+<item><title>` + specialTitle + `</title><enclosure url="https://example.com/sp.torrent" length="1400000000"/></item>
+<item><title>` + batchTitle + `</title><enclosure url="https://example.com/batch.torrent" length="46900000000"/></item>
+<item><title>` + normalTitle + `</title><enclosure url="https://example.com/1224.torrent" length="365000000"/></item>
+</channel></rss>`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		_, _ = w.Write([]byte(rssXML))
+	}))
+	defer srv.Close()
+
+	svc := NewService(database, nil, nil, nil)
+	ctx := context.Background()
+
+	defs, err := svc.GetDefaultSettings(ctx)
+	if err != nil {
+		t.Fatalf("GetDefaultSettings: %v", err)
+	}
+	if !EffectiveSkipNoEpisode(defs) {
+		t.Fatalf("expected default SkipNoEpisode to be true")
+	}
+
+	sub, _, err := svc.CreateOrPush(ctx, Subscription{
+		Name:   "名侦探柯南",
+		RSSURL: srv.URL,
+		Season: 1,
+	})
+	if err != nil {
+		t.Fatalf("CreateOrPush: %v", err)
+	}
+	if !sub.SkipNoEpisode {
+		t.Fatalf("expected newly created subscription to inherit SkipNoEpisode=true")
+	}
+
+	items, err := svc.FetchRSSPreview(ctx, sub.ID, nil)
+	if err != nil {
+		t.Fatalf("FetchRSSPreview: %v", err)
+	}
+	if len(items) != 3 {
+		t.Fatalf("expected 3 preview items, got %d", len(items))
+	}
+	if items[0].Episode != 0 || items[0].IsBatch {
+		t.Fatalf("expected special item episode=0 isBatch=false, got ep=%d batch=%v", items[0].Episode, items[0].IsBatch)
+	}
+	if items[1].Episode != 0 || !items[1].IsBatch {
+		t.Fatalf("expected batch item episode=0 isBatch=true, got ep=%d batch=%v", items[1].Episode, items[1].IsBatch)
+	}
+	if items[2].Episode != 1224 || items[2].EpisodeKey != "S01E1224" {
+		t.Fatalf("expected normal item S01E1224, got ep=%d key=%q", items[2].Episode, items[2].EpisodeKey)
+	}
+
+	// Toggle off SkipNoEpisode and verify persistence.
+	sub.SkipNoEpisode = false
+	updated, err := svc.UpdateSubscription(ctx, sub.ID, sub)
+	if err != nil {
+		t.Fatalf("UpdateSubscription: %v", err)
+	}
+	if updated.SkipNoEpisode {
+		t.Fatalf("expected SkipNoEpisode=false after update")
+	}
+	reloaded, err := svc.GetSubscription(ctx, sub.ID)
+	if err != nil {
+		t.Fatalf("GetSubscription: %v", err)
+	}
+	if reloaded.SkipNoEpisode {
+		t.Fatalf("expected persisted SkipNoEpisode=false after reload")
+	}
+}

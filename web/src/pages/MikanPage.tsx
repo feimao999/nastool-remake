@@ -50,7 +50,13 @@ import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
 
 type MikanTab = 'subs' | 'calendar' | 'history'
-type PreviewStatusKey = 'will_download' | 'failed' | 'downloaded' | 'skipped' | 'filtered'
+type PreviewStatusKey =
+  | 'will_download'
+  | 'failed'
+  | 'downloaded'
+  | 'skipped'
+  | 'unrecognized'
+  | 'filtered'
 
 const RSS_PREVIEW_STALE_MS = 10 * 60 * 1000 // 10 minutes cooldown
 const MISSING_STALE_MS = 5 * 60 * 1000
@@ -139,6 +145,7 @@ export function MikanPage() {
     name: '',
     season: 1,
     disableOffset: false,
+    skipNoEpisode: true,
     enabled: false,
     quickIncludes: [] as string[],
     customInclude: '',
@@ -288,6 +295,7 @@ export function MikanPage() {
           name: addForm.name,
           season: addForm.season,
           disableOffset: addForm.disableOffset,
+          skipNoEpisodeOverride: addForm.skipNoEpisode,
           enabledOverride: addForm.enabled,
           quickIncludes: addForm.quickIncludes,
           customInclude: addForm.customInclude,
@@ -654,9 +662,11 @@ export function MikanPage() {
       failed: 1,
       downloaded: 2,
       skipped: 3,
-      filtered: 4,
+      unrecognized: 4,
+      filtered: 5,
     }
 
+    const skipNoEp = editSub.skipNoEpisode !== false
     const rows = evals.map(({ it, origIdx, filterOk, filterReason }) => {
       const rev = it.revision || 1
       const recordedVer = it.episodeKey ? epVers[it.episodeKey] ?? 0 : 0
@@ -671,6 +681,7 @@ export function MikanPage() {
 
       const startEp = Math.max(1, editSub.startEpisode || 1)
       const belowStart = Boolean(startEp > 1 && it.episode > 0 && it.episode < startEp)
+      const isNoEpOrBatch = Boolean(it.isBatch || !it.episodeKey || it.episode <= 0)
 
       let state: PreviewStatusKey
       let label: string
@@ -697,6 +708,9 @@ export function MikanPage() {
       } else if (!filterOk) {
         state = 'filtered'
         label = filterReason
+      } else if (skipNoEp && isNoEpOrBatch) {
+        state = 'unrecognized'
+        label = it.isBatch ? '未识别 (合集)' : '未识别 (无集号)'
       } else if (it.episodeKey && rev < (bestRevByEp.get(it.episodeKey) ?? 1)) {
         state = 'skipped'
         label = '已跳过 (有新版)'
@@ -747,7 +761,14 @@ export function MikanPage() {
   }, [previewQuery.data?.items, editSub, activeSub, presets, previewSortOrder])
 
   const livePreviewStats = useMemo(() => {
-    const s = { will_download: 0, failed: 0, downloaded: 0, skipped: 0, filtered: 0 }
+    const s = {
+      will_download: 0,
+      failed: 0,
+      downloaded: 0,
+      skipped: 0,
+      unrecognized: 0,
+      filtered: 0,
+    }
     for (const r of livePreviewRows) {
       s[r.state]++
     }
@@ -779,9 +800,31 @@ export function MikanPage() {
         addForm.customExclude,
         presets,
       )
-      return { it, ok: f.ok && !it.isRecap, reason: it.isRecap ? '总集篇跳过' : f.reason }
+      const isNoEpOrBatch = Boolean(it.isBatch || !it.episodeKey || it.episode <= 0)
+      if (it.isRecap) {
+        return { it, ok: false, unrecognized: false, reason: '总集篇跳过' }
+      }
+      if (!f.ok) {
+        return { it, ok: false, unrecognized: false, reason: f.reason }
+      }
+      if (addForm.skipNoEpisode && isNoEpOrBatch) {
+        return {
+          it,
+          ok: false,
+          unrecognized: true,
+          reason: it.isBatch ? '未识别 (合集)' : '未识别 (无集号)',
+        }
+      }
+      return { it, ok: true, unrecognized: false, reason: f.reason }
     })
-  }, [addPreview, addForm.quickIncludes, addForm.customInclude, addForm.customExclude, presets])
+  }, [
+    addPreview,
+    addForm.quickIncludes,
+    addForm.customInclude,
+    addForm.customExclude,
+    addForm.skipNoEpisode,
+    presets,
+  ])
 
   const allVisibleSelected =
     visibleSubs.length > 0 && visibleSubs.every((s) => selectedIds.includes(s.id))
@@ -844,6 +887,7 @@ export function MikanPage() {
                 name: '',
                 season: 1,
                 disableOffset: false,
+                skipNoEpisode: def?.skipNoEpisode !== false,
                 enabled: Boolean(def?.defaultEnableDownload),
                 quickIncludes: [],
                 customInclude: '',
@@ -1400,6 +1444,13 @@ export function MikanPage() {
                 />
                 <span>禁用自动季集偏移</span>
               </label>
+              <label className="flex items-center gap-2">
+                <Switch
+                  checked={addForm.skipNoEpisode}
+                  onCheckedChange={(v) => setAddForm({ ...addForm, skipNoEpisode: v })}
+                />
+                <span>跳过无集号与合集</span>
+              </label>
             </div>
 
             <div>
@@ -1462,9 +1513,15 @@ export function MikanPage() {
                 {liveAddPreviewRows.slice(0, 15).map((row, idx) => (
                   <div key={idx} className="flex items-center justify-between gap-2 text-xs">
                     <span className="truncate">{row.it.title}</span>
-                    <Badge variant={row.ok ? 'success' : 'outline'}>
-                      {row.ok ? row.it.episodeKey || '会下载' : row.reason}
-                    </Badge>
+                    {row.unrecognized ? (
+                      <span className="inline-flex shrink-0 items-center rounded-full border border-violet-500/35 bg-violet-500/15 px-2 py-0.5 text-[11px] font-medium text-violet-700 dark:text-violet-300">
+                        {row.reason}
+                      </span>
+                    ) : (
+                      <Badge variant={row.ok ? 'success' : 'outline'}>
+                        {row.ok ? row.it.episodeKey || '会下载' : row.reason}
+                      </Badge>
+                    )}
                   </div>
                 ))}
               </div>
@@ -1547,6 +1604,21 @@ export function MikanPage() {
                 <Switch
                   checked={settingsDraft.autoComplete}
                   onCheckedChange={(v) => setSettingsDraft({ ...settingsDraft, autoComplete: v })}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--color-border)] px-3.5 py-2.5">
+                <div>
+                  <p className="text-sm font-medium">默认跳过无集号与合集资源（特别篇 / SP / 合集等）</p>
+                  <p className="text-xs text-[var(--color-muted)]">
+                    开启后，无法识别单集集号或合集的资源归入「未识别」不自动下载；关闭则允许自动下载
+                  </p>
+                </div>
+                <Switch
+                  checked={settingsDraft.skipNoEpisode !== false}
+                  onCheckedChange={(v) =>
+                    setSettingsDraft({ ...settingsDraft, skipNoEpisode: v })
+                  }
                 />
               </div>
 
@@ -2052,6 +2124,13 @@ export function MikanPage() {
                         onCheckedChange={(v) => setEditSub({ ...editSub, disableOffset: v })}
                       />
                     </label>
+                    <label className="flex items-center justify-between gap-2 text-xs sm:col-span-2">
+                      <span>跳过无集号与合集资源（特别篇 / 合集等，关闭则允许自动下载）</span>
+                      <Switch
+                        checked={editSub.skipNoEpisode !== false}
+                        onCheckedChange={(v) => setEditSub({ ...editSub, skipNoEpisode: v })}
+                      />
+                    </label>
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border)] pt-3">
@@ -2259,6 +2338,22 @@ export function MikanPage() {
                       <button
                         type="button"
                         onClick={() =>
+                          setPreviewStatusFilter((cur) =>
+                            cur === 'unrecognized' ? 'all' : 'unrecognized',
+                          )
+                        }
+                        className={cn(
+                          'inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium transition-all cursor-pointer',
+                          previewStatusFilter === 'unrecognized'
+                            ? 'border-violet-600 bg-violet-600 text-white shadow-sm'
+                            : 'border-violet-500/35 bg-violet-500/15 text-violet-700 dark:text-violet-300 hover:bg-violet-500/25',
+                        )}
+                      >
+                        未识别 {livePreviewStats.unrecognized}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
                           setPreviewStatusFilter((cur) => (cur === 'filtered' ? 'all' : 'filtered'))
                         }
                         className={cn(
@@ -2300,7 +2395,14 @@ export function MikanPage() {
                           if (targets.length === 0) {
                             const seenEp = new Set<string>()
                             targets = livePreviewRows.filter((r) => {
-                              if (r.state === 'downloaded' || r.it.isRecap || r.hideMarkBtn) return false
+                              if (
+                                r.state === 'downloaded' ||
+                                r.state === 'unrecognized' ||
+                                r.it.isRecap ||
+                                r.hideMarkBtn
+                              ) {
+                                return false
+                              }
                               if (r.it.episodeKey) {
                                 if (seenEp.has(r.it.episodeKey)) return false
                                 seenEp.add(r.it.episodeKey)
@@ -2388,7 +2490,9 @@ export function MikanPage() {
                               ? 'border-sky-500/30 bg-sky-500/5'
                               : state === 'skipped'
                                 ? 'border-amber-500/30 bg-amber-500/5'
-                                : 'border-[var(--color-border)] bg-[var(--color-elevated)]/40 opacity-80',
+                                : state === 'unrecognized'
+                                  ? 'border-violet-500/35 bg-violet-500/5'
+                                  : 'border-[var(--color-border)] bg-[var(--color-elevated)]/40 opacity-80',
                       )}
                     >
                       <div className="min-w-0 flex-1">
@@ -2413,6 +2517,10 @@ export function MikanPage() {
                             </span>
                           ) : state === 'skipped' ? (
                             <Badge variant="warning">{label}</Badge>
+                          ) : state === 'unrecognized' ? (
+                            <span className="inline-flex items-center rounded-full border border-violet-500/35 bg-violet-500/15 px-2 py-0.5 text-[11px] font-medium text-violet-700 dark:text-violet-300">
+                              {label}
+                            </span>
                           ) : (
                             <Badge variant="outline">{label}</Badge>
                           )}

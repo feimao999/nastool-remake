@@ -28,12 +28,21 @@ type DefaultSettings struct {
 	GlobalIntervalEnable  bool     `json:"globalIntervalEnable"`
 	IntervalMinutes       int      `json:"intervalMinutes"`
 	AutoComplete          bool     `json:"autoComplete"`
+	SkipNoEpisode         *bool    `json:"skipNoEpisode,omitempty"`
 	DefaultDownloaderID   string   `json:"defaultDownloaderId"`
 	DefaultSavePath       string   `json:"defaultSavePath"`
 	UseProxy              bool     `json:"useProxy"`
 	DefaultQuickIncludes  []string `json:"defaultQuickIncludes"`
 	DefaultCustomInclude  string   `json:"defaultCustomInclude"`
 	DefaultCustomExclude  string   `json:"defaultCustomExclude"`
+}
+
+// EffectiveSkipNoEpisode returns whether unnumbered/batch releases should be skipped by default (true when unset).
+func EffectiveSkipNoEpisode(cfg DefaultSettings) bool {
+	if cfg.SkipNoEpisode == nil {
+		return true
+	}
+	return *cfg.SkipNoEpisode
 }
 
 // CachedEpOffset caches an auto-resolved season/episode offset on a subscription card.
@@ -66,9 +75,11 @@ type Subscription struct {
 	ManualTotalOverride  *bool           `json:"manualTotalOverride,omitempty"`
 	TMDBEpCheckCount     int             `json:"tmdbEpCheckCount"`
 	NextTMDBEpCheckTS    int64           `json:"nextTmdbEpCheckTs"`
-	AutoComplete         bool            `json:"autoComplete"`
-	DisableOffset        bool            `json:"disableOffset"`
-	OffsetValue          int             `json:"offsetValue"`
+	AutoComplete          bool            `json:"autoComplete"`
+	DisableOffset         bool            `json:"disableOffset"`
+	SkipNoEpisode         bool            `json:"skipNoEpisode"`
+	SkipNoEpisodeOverride *bool           `json:"skipNoEpisodeOverride,omitempty"`
+	OffsetValue           int             `json:"offsetValue"`
 	CachedEpOffset       *CachedEpOffset `json:"cachedEpOffset,omitempty"`
 	Hidden               bool            `json:"hidden"`
 	Enabled              bool            `json:"enabled"`
@@ -139,8 +150,9 @@ type RSSPreviewItem struct {
 	EpisodeKey     string `json:"episodeKey"`
 	Season         int    `json:"season"`
 	Episode        int    `json:"episode"`
-	Revision       int    `json:"revision"`
-	IsRecap        bool   `json:"isRecap"`
+	Revision        int    `json:"revision"`
+	IsRecap         bool   `json:"isRecap"`
+	IsBatch         bool   `json:"isBatch"`
 	FilterMatch     bool   `json:"filterMatch"`
 	FilterReason    string `json:"filterReason"`
 	Downloaded      bool   `json:"downloaded"`

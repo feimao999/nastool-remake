@@ -491,6 +491,7 @@ export interface MikanDefaultSettings {
   globalIntervalEnable: boolean
   intervalMinutes: number
   autoComplete: boolean
+  skipNoEpisode?: boolean
   defaultDownloaderId: string
   defaultSavePath: string
   useProxy: boolean
@@ -523,6 +524,8 @@ export interface MikanSubscription {
   nextTmdbEpCheckTs: number
   autoComplete: boolean
   disableOffset: boolean
+  skipNoEpisode?: boolean
+  skipNoEpisodeOverride?: boolean
   offsetValue: number
   cachedEpOffset?: { tmdbId: number; season: number; offset: number } | null
   hidden: boolean
@@ -620,6 +623,7 @@ export interface MikanRSSPreviewItem {
   episode: number
   revision: number
   isRecap: boolean
+  isBatch?: boolean
   filterMatch: boolean
   filterReason: string
   downloaded: boolean
@@ -688,6 +692,7 @@ export interface SubscribeDefaultSettings {
   globalIntervalEnable: boolean
   intervalMinutes: number
   autoComplete: boolean
+  skipNoEpisode?: boolean
   defaultDownloaderId: string
   defaultSavePath: string
   defaultQuickIncludes: string[]

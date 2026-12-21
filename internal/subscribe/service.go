@@ -1799,8 +1799,8 @@ func formatRSSBytes(n int64) string {
 }
 
 func (s *Service) saveRSSTaskNotifyState(ctx context.Context, taskID int64, seen []string, pending []RSSPendingNotifyItem, lastNotifyAt string) {
-	if len(seen) > 1200 {
-		seen = seen[len(seen)-1200:]
+	if len(seen) > 3000 {
+		seen = seen[len(seen)-3000:]
 	}
 	if len(pending) > 100 {
 		pending = pending[:100]
