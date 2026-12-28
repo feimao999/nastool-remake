@@ -191,6 +191,25 @@ func InferOffsetFromAirDateGaps(s1Episodes []SeasonEpisodeInfo, subSeason int) i
 	return 0
 }
 
+// shouldKeepContinuousEpisode reports whether episodes labeled under a higher season
+// (e.g. S02E13..S02E17 when TMDB merges Part 1+2 into S01 with offset=12) are already
+// continuously numbered and must NOT have resolved added a second time.
+func shouldKeepContinuousEpisode(curMin, curMax, beginEp, resolved, seasonTotal int) bool {
+	if curMin <= resolved {
+		return false
+	}
+	if curMax > curMin {
+		return true
+	}
+	if beginEp == resolved+1 {
+		return true
+	}
+	if seasonTotal > 0 && beginEp <= seasonTotal && beginEp+resolved >= seasonTotal {
+		return true
+	}
+	return false
+}
+
 // MapEpisodeWithTMDBSeasons performs bidirectional smart season/episode alignment against TMDB seasons:
 // Direction A: TMDB splits seasons, fansub uses continuous absolute episode numbers (e.g. S02E13 -> S02E01).
 // Direction B: TMDB merges multi-cour shows into S01, fansub labels S02E01 (mapped via batch/90d-cache/AI/air-date gap -> S01E13).
@@ -287,7 +306,7 @@ func (s *Service) MapEpisodeWithTMDBSeasons(
 
 		// B2: 90-day cache + TMDB S01 episode list -> AI / 75-day air-date gap fallback
 		if resolved := s.resolveMergedS1Offset(ctx, info, curSeason, sampleName); resolved > 0 {
-			if curMin > resolved && (curMax > curMin || (s1Total > 0 && beginEp <= s1Total && beginEp+resolved > s1Total)) {
+			if shouldKeepContinuousEpisode(curMin, curMax, beginEp, resolved, s1Total) {
 				return 1, beginEp, endEp
 			}
 			ne := endEp
@@ -310,7 +329,7 @@ func (s *Service) MapEpisodeWithTMDBSeasons(
 		partIdx := curSeason - maxTMDBSeason + 1
 		lastTotal := seasonEpMap[maxTMDBSeason]
 		if resolved := s.resolveSeasonPartOffset(ctx, info, maxTMDBSeason, partIdx, sampleName); resolved > 0 {
-			if curMin > resolved && (curMax > curMin || (lastTotal > 0 && beginEp <= lastTotal && beginEp+resolved > lastTotal)) {
+			if shouldKeepContinuousEpisode(curMin, curMax, beginEp, resolved, lastTotal) {
 				return maxTMDBSeason, beginEp, endEp
 			}
 			ne := endEp
@@ -466,6 +485,12 @@ func (s *Service) saveCachedCourOffset(ctx context.Context, key string, entry ca
 
 // MapMikanEpisode applies smart episode offset for a Mikan RSS item when global SmartEpisodeOffset is enabled.
 func (s *Service) MapMikanEpisode(ctx context.Context, tmdbID int, showName string, season, episode int) (int, int) {
+	return s.MapMikanEpisodeWithBatch(ctx, tmdbID, showName, season, episode, nil)
+}
+
+// MapMikanEpisodeWithBatch applies smart episode offset for a Mikan RSS item using feed-wide episode range stats
+// so continuous numbering (e.g. 13..17) is accurately distinguished from restarted Part 2 numbering (01..13).
+func (s *Service) MapMikanEpisodeWithBatch(ctx context.Context, tmdbID int, showName string, season, episode int, batch *BatchSeasonStats) (int, int) {
 	if s == nil || tmdbID <= 0 || season <= 0 || episode <= 0 {
 		return season, episode
 	}
@@ -481,6 +506,6 @@ func (s *Service) MapMikanEpisode(ctx context.Context, tmdbID int, showName stri
 	if err != nil || info == nil {
 		return season, episode
 	}
-	newS, newB, _ := s.MapEpisodeWithTMDBSeasons(ctx, info, season, episode, 0, nil, showName)
+	newS, newB, _ := s.MapEpisodeWithTMDBSeasons(ctx, info, season, episode, 0, batch, showName)
 	return newS, newB
 }

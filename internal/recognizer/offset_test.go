@@ -282,3 +282,86 @@ func TestMultiSeasonPart2AndOverflowOffsetAndSeason0Plan(t *testing.T) {
 		t.Fatalf("expected hallucinated S00E99 downgraded to special_raw, got %+v ok=%v", spGuard, ok)
 	}
 }
+
+func TestMergedS1ContinuousEp13BoundaryAndBatchDistinction(t *testing.T) {
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	// TMDB S01 has 25 episodes total: Part 1 (1..12) + >=75-day hiatus + Part 2 (13..25), offset=12.
+	var s1Eps []map[string]any
+	for i := 1; i <= 12; i++ {
+		s1Eps = append(s1Eps, map[string]any{
+			"episode_number": i,
+			"name":           "Part1",
+			"air_date":       "2026-01-11",
+		})
+	}
+	for i := 13; i <= 25; i++ {
+		s1Eps = append(s1Eps, map[string]any{
+			"episode_number": i,
+			"name":           "Part2",
+			"air_date":       "2026-10-04",
+		})
+	}
+
+	tmdbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/tv/278043":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":             278043,
+				"name":           "正相反的你与我",
+				"first_air_date": "2026-01-11",
+				"seasons": []map[string]any{
+					{"season_number": 1, "episode_count": 25, "name": "第 1 季", "air_date": "2026-01-11"},
+				},
+			})
+		case "/tv/278043/season/1":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"season_number": 1,
+				"episodes":      s1Eps,
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer tmdbSrv.Close()
+
+	ctx := context.Background()
+	_ = database.SetConfig(ctx, "system.basic", map[string]any{"tmdbKey": "test-key"})
+	svc := NewService(database)
+	svc.SetTMDBBaseURL(tmdbSrv.URL)
+	_, _ = svc.SaveAIConfig(ctx, AIConfig{SmartEpisodeOffset: true})
+
+	// 1. Single-item S02E13 (no batch stats) must map to S01E13, NOT S01E25!
+	sSingle, eSingle := svc.MapMikanEpisode(ctx, 278043, "正相反的你与我", 2, 13)
+	if sSingle != 1 || eSingle != 13 {
+		t.Fatalf("single S02E13 -> S%02dE%02d, want S01E13", sSingle, eSingle)
+	}
+
+	// 2. Continuous Mikan feed batch (S02E13..S02E17) must keep 13..17 as S01E13..S01E17.
+	contBatch := &BatchSeasonStats{
+		Counts: map[int]int{2: 5},
+		MinEp:  map[int]int{2: 13},
+		MaxEp:  map[int]int{2: 17},
+	}
+	for ep := 13; ep <= 17; ep++ {
+		sGot, eGot := svc.MapMikanEpisodeWithBatch(ctx, 278043, "正相反的你与我", 2, ep, contBatch)
+		if sGot != 1 || eGot != ep {
+			t.Fatalf("continuous batch S02E%02d -> S%02dE%02d, want S01E%02d", ep, sGot, eGot, ep)
+		}
+	}
+
+	// 3. Restarted Part 2 batch (S02E01..S02E13, MinEp=1 <= 12) must add +12 -> S01E13..S01E25.
+	restartBatch := &BatchSeasonStats{
+		Counts: map[int]int{2: 13},
+		MinEp:  map[int]int{2: 1},
+		MaxEp:  map[int]int{2: 13},
+	}
+	sRestart13, eRestart13 := svc.MapMikanEpisodeWithBatch(ctx, 278043, "正相反的你与我", 2, 13, restartBatch)
+	if sRestart13 != 1 || eRestart13 != 25 {
+		t.Fatalf("restarted batch S02E13 -> S%02dE%02d, want S01E25", sRestart13, eRestart13)
+	}
+}

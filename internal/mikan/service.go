@@ -571,7 +571,47 @@ func (s *Service) RescrapeTMDB(ctx context.Context, id string, tmdbID, season in
 	return sub, nil
 }
 
-func (s *Service) applyEpisodeOffset(ctx context.Context, sub *Subscription, sea, ep int) (int, int) {
+func buildFeedBatchStats(items []rss.Item, subSeason int) *recognizer.BatchSeasonStats {
+	sets := make(map[int]map[int]struct{})
+	for _, it := range items {
+		if IsRecapEpisode(it.Title) || IsBatchOrCollection(it.Title) {
+			continue
+		}
+		sea, ep := ExtractEpisode(it.Title, subSeason)
+		if sea <= 0 || ep <= 0 {
+			continue
+		}
+		if sets[sea] == nil {
+			sets[sea] = make(map[int]struct{})
+		}
+		sets[sea][ep] = struct{}{}
+	}
+	if len(sets) == 0 {
+		return nil
+	}
+	stats := &recognizer.BatchSeasonStats{
+		Counts: make(map[int]int, len(sets)),
+		MinEp:  make(map[int]int, len(sets)),
+		MaxEp:  make(map[int]int, len(sets)),
+	}
+	for sea, epSet := range sets {
+		stats.Counts[sea] = len(epSet)
+		minE, maxE := 0, 0
+		for ep := range epSet {
+			if minE == 0 || ep < minE {
+				minE = ep
+			}
+			if ep > maxE {
+				maxE = ep
+			}
+		}
+		stats.MinEp[sea] = minE
+		stats.MaxEp[sea] = maxE
+	}
+	return stats
+}
+
+func (s *Service) applyEpisodeOffset(ctx context.Context, sub *Subscription, sea, ep int, batch ...*recognizer.BatchSeasonStats) (int, int) {
 	if sub == nil || ep <= 0 || sub.DisableOffset {
 		return sea, ep
 	}
@@ -579,7 +619,11 @@ func (s *Service) applyEpisodeOffset(ctx context.Context, sub *Subscription, sea
 		return ApplyOffset(sea, ep, sub.CachedEpOffset.Offset, false)
 	}
 	if s.recognizer != nil && sub.TMDBID > 0 {
-		adjSea, adjEp := s.recognizer.MapMikanEpisode(ctx, sub.TMDBID, sub.Name, sea, ep)
+		var batchStats *recognizer.BatchSeasonStats
+		if len(batch) > 0 {
+			batchStats = batch[0]
+		}
+		adjSea, adjEp := s.recognizer.MapMikanEpisodeWithBatch(ctx, sub.TMDBID, sub.Name, sea, ep, batchStats)
 		delta := adjEp - ep
 		if adjSea == sea && delta != 0 && sub.ID != "" {
 			sub.CachedEpOffset = &CachedEpOffset{
@@ -647,12 +691,13 @@ func (s *Service) FetchRSSPreview(ctx context.Context, subID string, override *S
 	var mappedSameSeasonEps []int
 	var sampleFeedTitles []string
 	targetSeason := maxInt(sub.Season, 1)
+	feedBatch := buildFeedBatchStats(feed.Items, sub.Season)
 	for _, it := range feed.Items {
 		recap := IsRecapEpisode(it.Title)
 		batch := IsBatchOrCollection(it.Title)
 		sea, ep := ExtractEpisode(it.Title, sub.Season)
 		rawKey := FormatEpisodeKey(sea, ep)
-		adjSea, adjEp := s.applyEpisodeOffset(ctx, &sub, sea, ep)
+		adjSea, adjEp := s.applyEpisodeOffset(ctx, &sub, sea, ep, feedBatch)
 		epKey := FormatEpisodeKey(adjSea, adjEp)
 		if !recap && !batch && adjSea == targetSeason && adjEp > 0 {
 			mappedSameSeasonEps = append(mappedSameSeasonEps, adjEp)
@@ -737,12 +782,13 @@ func (s *Service) CheckOne(ctx context.Context, id string) (int, error) {
 	var mappedSameSeasonEps []int
 	var sampleFeedTitles []string
 	targetSeason := maxInt(sub.Season, 1)
+	feedBatch := buildFeedBatchStats(feed.Items, sub.Season)
 	for _, it := range feed.Items {
 		if IsRecapEpisode(it.Title) || strings.TrimSpace(it.Enclosure) == "" {
 			continue
 		}
 		sea, ep := ExtractEpisode(it.Title, sub.Season)
-		adjSea, adjEp := s.applyEpisodeOffset(ctx, &sub, sea, ep)
+		adjSea, adjEp := s.applyEpisodeOffset(ctx, &sub, sea, ep, feedBatch)
 		if adjSea == targetSeason && adjEp > 0 {
 			mappedSameSeasonEps = append(mappedSameSeasonEps, adjEp)
 			if len(sampleFeedTitles) < 3 {
@@ -1717,12 +1763,13 @@ func (s *Service) enrichInitialMetadata(ctx context.Context, sub *Subscription, 
 			targetSeason := maxInt(sub.Season, 1)
 			var mappedEps []int
 			var titles []string
+			feedBatch := buildFeedBatchStats(feed.Items, sub.Season)
 			for _, it := range feed.Items {
 				if IsRecapEpisode(it.Title) {
 					continue
 				}
 				sea, ep := ExtractEpisode(it.Title, sub.Season)
-				adjSea, adjEp := s.applyEpisodeOffset(ctx, sub, sea, ep)
+				adjSea, adjEp := s.applyEpisodeOffset(ctx, sub, sea, ep, feedBatch)
 				if adjSea == targetSeason && adjEp > 0 {
 					mappedEps = append(mappedEps, adjEp)
 					if len(titles) < 3 {
