@@ -301,8 +301,21 @@ func (s *Server) handleRescrapeMikanSub(w http.ResponseWriter, r *http.Request, 
 	writeJSON(w, http.StatusOK, sub)
 }
 
+func parseOptionalSeasonQuery(r *http.Request) int {
+	raw := strings.TrimSpace(r.URL.Query().Get("season"))
+	if raw == "" {
+		return -1
+	}
+	parsed, err := strconv.Atoi(raw)
+	if err != nil || parsed < 0 {
+		return -1
+	}
+	return parsed
+}
+
 func (s *Server) handleMikanMissing(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
-	rep, err := s.mikan.CheckMissing(r.Context(), r.PathValue("id"))
+	season := parseOptionalSeasonQuery(r)
+	rep, err := s.mikan.CheckMissing(r.Context(), r.PathValue("id"), season)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "mikan_missing_failed", err.Error())
 		return
@@ -311,7 +324,7 @@ func (s *Server) handleMikanMissing(w http.ResponseWriter, r *http.Request, _ *a
 }
 
 func (s *Server) handleGetMikanTMDBEpisodes(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
-	season, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("season")))
+	season := parseOptionalSeasonQuery(r)
 	forceRefresh := r.URL.Query().Get("refresh") == "1" || strings.EqualFold(r.URL.Query().Get("refresh"), "true")
 	res, err := s.mikan.GetTMDBEpisodes(r.Context(), r.PathValue("id"), season, forceRefresh)
 	if err != nil {
@@ -551,7 +564,7 @@ func (s *Server) handleSubscribeItemMissing(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "invalid_id", "订阅 ID 无效")
 		return
 	}
-	seasonOverride, _ := strconv.Atoi(r.URL.Query().Get("season"))
+	seasonOverride := parseOptionalSeasonQuery(r)
 	rep, err := s.subscribe.GetMissingReport(r.Context(), id, seasonOverride)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "subscribe_missing_failed", err.Error())

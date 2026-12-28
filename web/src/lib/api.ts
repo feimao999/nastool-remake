@@ -555,6 +555,7 @@ export interface MikanTMDBEpisodesResponse {
   showName: string
   viewedSeason: number
   currentSeason: number
+  fallbackFromSeason?: number
   seasons: {
     seasonNumber: number
     name: string
@@ -647,6 +648,8 @@ export interface MikanMissingReport {
   subId: string
   tmdbId: number
   season: number
+  subscribedSeason?: number
+  fallbackFromSeason?: number
   totalEpisodes: number
   airedEpisodes: number
   downloadedCount: number
@@ -809,6 +812,7 @@ export interface SubscribeMissingReport {
   tmdbId: number
   season: number
   subscribedSeason?: number
+  fallbackFromSeason?: number
   totalEpisodes: number
   airedEpisodes: number
   downloadedCount: number

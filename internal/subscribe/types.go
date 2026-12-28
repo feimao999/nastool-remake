@@ -164,6 +164,7 @@ type MissingReport struct {
 	TMDBID                 int                        `json:"tmdbId"`
 	Season                 int                        `json:"season"`
 	SubscribedSeason       int                        `json:"subscribedSeason"`
+	FallbackFromSeason     int                        `json:"fallbackFromSeason,omitempty"`
 	TotalEpisodes          int                        `json:"totalEpisodes"`
 	AiredEpisodes          int                        `json:"airedEpisodes"`
 	DownloadedCount        int                        `json:"downloadedCount"`

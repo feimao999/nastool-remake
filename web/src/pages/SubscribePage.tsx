@@ -366,6 +366,7 @@ export function SubscribePage() {
         `/api/subscribe/items/${activeSub?.id}/missing?season=${inspectSeason}`,
       ),
     enabled: Boolean(activeSub?.id) && activeSub?.mediaType === 'tv' && detailTab === 'missing',
+    staleTime: 5 * 60 * 1000,
   })
 
   const presets = presetsQuery.data?.items ?? []
@@ -2732,149 +2733,170 @@ export function SubscribePage() {
                       </p>
                     ) : null}
 
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/40 px-3.5 py-2.5 text-xs">
-                      <div className="flex flex-wrap items-center gap-3">
-                        <span>
-                          TMDB 已播：{missingQuery.data.airedEpisodes}/{missingQuery.data.totalEpisodes}
-                        </span>
-                        <span>已推送：{missingQuery.data.downloadedCount}</span>
-                        <span>
-                          媒体库已入库：{missingQuery.data.mediaOnline ? missingQuery.data.libraryCount : '离线'}
-                        </span>
-                        <span className="font-semibold text-rose-500">
-                          待补缺集：{missingQuery.data.missingEpisodes.length}
-                        </span>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {inspectSeason !== (activeSub.season || 1) ? (
-                          <Button
-                            type="button"
-                            size="sm"
-                            onClick={() => setSubSeasonMutation.mutate(inspectSeason)}
-                            disabled={setSubSeasonMutation.isPending}
-                          >
-                            设为订阅季 (S{String(inspectSeason).padStart(2, '0')})
-                          </Button>
-                        ) : (
-                          <>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              onClick={() =>
-                                markEpisodeMutation.mutate({ action: 'mark_all_downloaded' })
-                              }
-                              disabled={markEpisodeMutation.isPending}
-                            >
-                              全部标为已下
-                            </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              onClick={() =>
-                                markEpisodeMutation.mutate({ action: 'clear_downloaded' })
-                              }
-                              disabled={markEpisodeMutation.isPending}
-                            >
-                              清空已下
-                            </Button>
-                          </>
-                        )}
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          onClick={() => void missingQuery.refetch()}
-                        >
-                          <RefreshCw className="h-3.5 w-3.5" />
-                          刷新分集
-                        </Button>
-                      </div>
-                    </div>
-
-                    {missingQuery.data.seasons && missingQuery.data.seasons.length > 1 ? (
-                      <div className="flex flex-wrap gap-1.5">
-                        {missingQuery.data.seasons.map((ss) => (
-                          <button
-                            key={ss.seasonNumber}
-                            type="button"
-                            onClick={() => setInspectSeason(ss.seasonNumber)}
-                            className={cn(
-                              'cursor-pointer rounded-full border px-3 py-1 text-xs font-medium transition-colors',
-                              inspectSeason === ss.seasonNumber
-                                ? 'border-[var(--color-accent)] bg-[var(--color-accent)] text-white'
-                                : 'border-[var(--color-border)] bg-[var(--color-elevated)] hover:border-[var(--color-accent)]',
-                            )}
-                          >
-                            第 {ss.seasonNumber} 季 ({ss.episodeCount} 集)
-                          </button>
-                        ))}
-                      </div>
-                    ) : null}
-
-                    <div className="table-wrapper max-h-80">
-                      <table className="responsive-table">
-                        <thead>
-                          <tr>
-                            <th>集号</th>
-                            <th>TMDB 分集标题</th>
-                            <th>首播日期</th>
-                            <th>状态</th>
-                            {inspectSeason === (activeSub.season || 1) ? <th>操作</th> : null}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {missingQuery.data.episodes.map((ep) => (
-                            <tr key={ep.episodeNumber}>
-                              <td data-label="集号" className="whitespace-nowrap font-mono text-xs">
-                                E{String(ep.episodeNumber).padStart(2, '0')}
-                              </td>
-                              <td data-label="分集标题" className="max-w-xs truncate" title={ep.name}>
-                                {ep.name || `第 ${ep.episodeNumber} 集`}
-                              </td>
-                              <td
-                                data-label="首播日期"
-                                className="whitespace-nowrap text-xs text-[var(--color-muted)]"
-                              >
-                                {ep.airDate || '-'}
-                              </td>
-                              <td data-label="状态" className="whitespace-nowrap">
-                                {ep.inLibrary ? (
-                                  <Badge variant="success">已入库</Badge>
-                                ) : ep.downloaded ? (
-                                  <Badge variant="default">已推送</Badge>
-                                ) : ep.missing ? (
-                                  <Badge variant="danger">缺失</Badge>
-                                ) : (
-                                  <Badge variant="outline">未开播</Badge>
-                                )}
-                              </td>
-                              {inspectSeason === (activeSub.season || 1) ? (
-                                <td data-label="操作" className="whitespace-nowrap">
+                    {(() => {
+                      const effectiveInspectSeason = missingQuery.data.season
+                      const subSeasonExists =
+                        !missingQuery.data.seasons?.length ||
+                        missingQuery.data.seasons.some(
+                          (s) => s.seasonNumber === (activeSub.season || 1),
+                        )
+                      const firstRegularSeason =
+                        missingQuery.data.seasons?.find((s) => s.seasonNumber > 0)?.seasonNumber ?? 1
+                      const canToggleSubscribeEp =
+                        effectiveInspectSeason === (activeSub.season || 1) ||
+                        (missingQuery.data.fallbackFromSeason ?? 0) > 0 ||
+                        (!subSeasonExists && effectiveInspectSeason === firstRegularSeason)
+                      return (
+                        <>
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/40 px-3.5 py-2.5 text-xs">
+                            <div className="flex flex-wrap items-center gap-3">
+                              <span>
+                                TMDB 已播：{missingQuery.data.airedEpisodes}/{missingQuery.data.totalEpisodes}
+                              </span>
+                              <span>已推送：{missingQuery.data.downloadedCount}</span>
+                              <span>
+                                媒体库已入库：{missingQuery.data.mediaOnline ? missingQuery.data.libraryCount : '离线'}
+                              </span>
+                              <span className="font-semibold text-rose-500">
+                                待补缺集：{missingQuery.data.missingEpisodes.length}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {effectiveInspectSeason !== (activeSub.season || 1) &&
+                              effectiveInspectSeason > 0 ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  onClick={() => setSubSeasonMutation.mutate(effectiveInspectSeason)}
+                                  disabled={setSubSeasonMutation.isPending}
+                                >
+                                  设为订阅季 (S{String(effectiveInspectSeason).padStart(2, '0')})
+                                </Button>
+                              ) : null}
+                              {canToggleSubscribeEp ? (
+                                <>
                                   <Button
                                     type="button"
                                     size="sm"
                                     variant="outline"
-                                    disabled={markEpisodeMutation.isPending}
                                     onClick={() =>
-                                      markEpisodeMutation.mutate({
-                                        action: ep.downloaded
-                                          ? 'unmark_downloaded'
-                                          : 'mark_downloaded',
-                                        episode: ep.episodeNumber,
-                                      })
+                                      markEpisodeMutation.mutate({ action: 'mark_all_downloaded' })
                                     }
+                                    disabled={markEpisodeMutation.isPending}
                                   >
-                                    {ep.downloaded ? '取消已下' : '标为已下'}
+                                    全部标为已下
                                   </Button>
-                                </td>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() =>
+                                      markEpisodeMutation.mutate({ action: 'clear_downloaded' })
+                                    }
+                                    disabled={markEpisodeMutation.isPending}
+                                  >
+                                    清空已下
+                                  </Button>
+                                </>
                               ) : null}
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() => void missingQuery.refetch()}
+                              >
+                                <RefreshCw className="h-3.5 w-3.5" />
+                                刷新分集
+                              </Button>
+                            </div>
+                          </div>
+
+                          {missingQuery.data.seasons && missingQuery.data.seasons.length > 1 ? (
+                            <div className="flex flex-wrap gap-1.5">
+                              {missingQuery.data.seasons.map((ss) => (
+                                <button
+                                  key={ss.seasonNumber}
+                                  type="button"
+                                  onClick={() => setInspectSeason(ss.seasonNumber)}
+                                  className={cn(
+                                    'cursor-pointer rounded-full border px-3 py-1 text-xs font-medium transition-colors',
+                                    effectiveInspectSeason === ss.seasonNumber
+                                      ? 'border-[var(--color-accent)] bg-[var(--color-accent)] text-white'
+                                      : 'border-[var(--color-border)] bg-[var(--color-elevated)] hover:border-[var(--color-accent)]',
+                                  )}
+                                >
+                                  {ss.seasonNumber === 0 ? '特别篇 S00' : `第 ${ss.seasonNumber} 季`} (
+                                  {ss.episodeCount} 集)
+                                </button>
+                              ))}
+                            </div>
+                          ) : null}
+
+                          <div className="table-wrapper max-h-80">
+                            <table className="responsive-table">
+                              <thead>
+                                <tr>
+                                  <th>集号</th>
+                                  <th>TMDB 分集标题</th>
+                                  <th>首播日期</th>
+                                  <th>状态</th>
+                                  {canToggleSubscribeEp ? <th>操作</th> : null}
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {missingQuery.data.episodes.map((ep) => (
+                                  <tr key={ep.episodeNumber}>
+                                    <td data-label="集号" className="whitespace-nowrap font-mono text-xs">
+                                      E{String(ep.episodeNumber).padStart(2, '0')}
+                                    </td>
+                                    <td data-label="分集标题" className="max-w-xs truncate" title={ep.name}>
+                                      {ep.name || `第 ${ep.episodeNumber} 集`}
+                                    </td>
+                                    <td
+                                      data-label="首播日期"
+                                      className="whitespace-nowrap text-xs text-[var(--color-muted)]"
+                                    >
+                                      {ep.airDate || '-'}
+                                    </td>
+                                    <td data-label="状态" className="whitespace-nowrap">
+                                      {ep.inLibrary ? (
+                                        <Badge variant="success">已入库</Badge>
+                                      ) : ep.downloaded ? (
+                                        <Badge variant="default">已推送</Badge>
+                                      ) : ep.missing ? (
+                                        <Badge variant="danger">缺失</Badge>
+                                      ) : (
+                                        <Badge variant="outline">未开播</Badge>
+                                      )}
+                                    </td>
+                                    {canToggleSubscribeEp ? (
+                                      <td data-label="操作" className="whitespace-nowrap">
+                                        <Button
+                                          type="button"
+                                          size="sm"
+                                          variant="outline"
+                                          disabled={markEpisodeMutation.isPending}
+                                          onClick={() =>
+                                            markEpisodeMutation.mutate({
+                                              action: ep.downloaded
+                                                ? 'unmark_downloaded'
+                                                : 'mark_downloaded',
+                                              episode: ep.episodeNumber,
+                                            })
+                                          }
+                                        >
+                                          {ep.downloaded ? '取消已下' : '标为已下'}
+                                        </Button>
+                                      </td>
+                                    ) : null}
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </>
+                      )
+                    })()}
                   </>
                 ) : null}
               </div>

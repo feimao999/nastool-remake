@@ -430,3 +430,142 @@ func TestBatchAndNoEpisodeSkipBehavior(t *testing.T) {
 		t.Fatalf("expected persisted SkipNoEpisode=false after reload")
 	}
 }
+
+func TestTMDBSeasonFallbackSpecialsAndMultiSeasonLibraryCheck(t *testing.T) {
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	tmdbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/tv/278043":
+			// Only Season 1 + Specials S00 exist on TMDB (no Season 2!)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":             278043,
+				"name":           "正相反的你与我",
+				"first_air_date": "2026-01-11",
+				"seasons": []map[string]any{
+					{"season_number": 0, "name": "特别篇", "episode_count": 2, "air_date": "2026-03-01"},
+					{"season_number": 1, "name": "第 1 季", "episode_count": 2, "air_date": "2026-01-11"},
+				},
+			})
+		case "/tv/278043/season/1":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"season_number": 1,
+				"episodes": []map[string]any{
+					{"episode_number": 13, "name": "第13话", "air_date": "2026-04-05"},
+					{"episode_number": 14, "name": "第14话", "air_date": "2026-04-12"},
+				},
+			})
+		case "/tv/278043/season/0":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"season_number": 0,
+				"episodes": []map[string]any{
+					{"episode_number": 1, "name": "OVA 1", "air_date": "2026-03-01"},
+					{"episode_number": 2, "name": "OVA 2", "air_date": "2026-03-08"},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"success":false,"status_code":34,"status_message":"The resource you requested could not be found."}`))
+		}
+	}))
+	defer tmdbSrv.Close()
+
+	embySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/Users"):
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"Id": "u1", "Name": "admin", "Policy": map[string]any{"IsAdministrator": true}}})
+		case strings.HasSuffix(r.URL.Path, "/System/Info"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"Id": "srv1", "ServerName": "Emby"})
+		case strings.HasSuffix(r.URL.Path, "/Items"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Items": []map[string]any{
+					{"Id": "series-1", "Name": "正相反的你与我", "Type": "Series", "ProviderIds": map[string]any{"Tmdb": "278043"}},
+				},
+			})
+		case strings.Contains(r.URL.Path, "/Shows/series-1/Episodes"):
+			switch r.URL.Query().Get("Season") {
+			case "0":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"Items": []map[string]any{
+						{"IndexNumber": 1, "ParentIndexNumber": 0},
+					},
+				})
+			case "1":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"Items": []map[string]any{
+						{"IndexNumber": 13, "ParentIndexNumber": 1},
+					},
+				})
+			default:
+				_ = json.NewEncoder(w).Encode(map[string]any{"Items": []map[string]any{}})
+			}
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+		}
+	}))
+	defer embySrv.Close()
+
+	ctx := context.Background()
+	_ = database.SetConfig(ctx, "system.basic", map[string]any{"tmdbKey": "test-key"})
+	recSvc := recognizer.NewService(database)
+	recSvc.SetTMDBBaseURL(tmdbSrv.URL)
+	medSvc := media.NewService(database)
+	_, _ = medSvc.SaveConfig(ctx, media.Config{Type: media.ServerTypeEmby, Enable: true, Host: embySrv.URL, APIKey: "emby-key"})
+	svc := NewService(database, recSvc, nil, medSvc)
+
+	// Subscription is Season=2, while TMDB only has Season 1 & Specials S00; auto-offset downloaded S01E14.
+	sub, _, err := svc.CreateOrPush(ctx, Subscription{
+		Name:               "正相反的你与我",
+		RSSURL:             "https://mikanani.me/RSS/Bangumi?bangumiId=9999&subgroupid=583",
+		TMDBID:             278043,
+		Season:             2,
+		DownloadedEpisodes: []string{"S01E14", "S00E02"},
+	})
+	if err != nil {
+		t.Fatalf("CreateOrPush: %v", err)
+	}
+
+	// 1. GetTMDBEpisodes with default (-1) or explicit non-existent season=2 must auto-fallback to S01 (NO 404!).
+	epResp, err := svc.GetTMDBEpisodes(ctx, sub.ID, 2, false)
+	if err != nil {
+		t.Fatalf("GetTMDBEpisodes(season=2) should fallback instead of 404, got err=%v", err)
+	}
+	if epResp.ViewedSeason != 1 || epResp.FallbackFromSeason != 2 || len(epResp.Episodes) != 2 {
+		t.Fatalf("expected fallback S02->S01 with 2 eps, got %+v", epResp)
+	}
+	if len(epResp.Seasons) != 2 || epResp.Seasons[0].SeasonNumber != 1 || epResp.Seasons[1].SeasonNumber != 0 {
+		t.Fatalf("expected seasons ordered [S01, S00], got %+v", epResp.Seasons)
+	}
+
+	// 2. CheckMissing with season=2 falls back to S01, sees E13 in Emby & E14 downloaded (S01E14), no S00E02 leak!
+	repS1, err := svc.CheckMissing(ctx, sub.ID, 2)
+	if err != nil {
+		t.Fatalf("CheckMissing(season=2): %v", err)
+	}
+	if repS1.Season != 1 || repS1.FallbackFromSeason != 2 || repS1.LibraryCount != 1 || repS1.DownloadedCount != 1 {
+		t.Fatalf("expected S01 fallback report (lib=1, dl=1), got %+v", repS1)
+	}
+	if !strings.Contains(repS1.Warning, "第 2 季") || !strings.Contains(repS1.Warning, "第 1 季") {
+		t.Fatalf("expected gentle fallback warning, got %q", repS1.Warning)
+	}
+
+	// 3. Explicit season=0 must fetch REAL Specials S00 (NOT current season 2!) + Emby S00 in-library check!
+	spResp, err := svc.GetTMDBEpisodes(ctx, sub.ID, 0, false)
+	if err != nil {
+		t.Fatalf("GetTMDBEpisodes(season=0): %v", err)
+	}
+	if spResp.ViewedSeason != 0 || len(spResp.Episodes) != 2 || spResp.Episodes[0].Name != "OVA 1" {
+		t.Fatalf("expected real S00 Specials (OVA 1), got %+v", spResp)
+	}
+	repS0, err := svc.CheckMissing(ctx, sub.ID, 0)
+	if err != nil {
+		t.Fatalf("CheckMissing(season=0): %v", err)
+	}
+	if repS0.Season != 0 || repS0.LibraryCount != 1 || repS0.DownloadedCount != 1 || len(repS0.MissingEpisodes) != 0 {
+		t.Fatalf("expected S00 report (E01 in Emby, E02 downloaded, 0 missing), got %+v", repS0)
+	}
+}

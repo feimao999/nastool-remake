@@ -438,7 +438,7 @@ func (c *embyJellyfinClient) CheckSeriesSeason(ctx context.Context, tmdbID int, 
 	if err != nil {
 		return LibraryMediaCheck{}, err
 	}
-	if season <= 0 {
+	if season < 0 {
 		season = 1
 	}
 	item, found, err := c.findLibraryItem(ctx, uid, "Series", tmdbID, title, year)
@@ -458,9 +458,9 @@ func (c *embyJellyfinClient) CheckSeriesSeason(ctx context.Context, tmdbID int, 
 	q.Set("Season", strconv.Itoa(season))
 	var epResp struct {
 		Items []struct {
-			IndexNumber       int `json:"IndexNumber"`
-			IndexNumberEnd    int `json:"IndexNumberEnd"`
-			ParentIndexNumber int `json:"ParentIndexNumber"`
+			IndexNumber       int  `json:"IndexNumber"`
+			IndexNumberEnd    int  `json:"IndexNumberEnd"`
+			ParentIndexNumber *int `json:"ParentIndexNumber"`
 		} `json:"Items"`
 	}
 	if err := c.getJSON(ctx, fmt.Sprintf("%sShows/%s/Episodes", c.prefix(), url.PathEscape(item.ID)), q, &epResp); err != nil {
@@ -468,7 +468,7 @@ func (c *embyJellyfinClient) CheckSeriesSeason(ctx context.Context, tmdbID int, 
 	}
 	seen := make(map[int]struct{})
 	for _, ep := range epResp.Items {
-		if ep.ParentIndexNumber > 0 && ep.ParentIndexNumber != season {
+		if ep.ParentIndexNumber != nil && *ep.ParentIndexNumber != season {
 			continue
 		}
 		if ep.IndexNumber <= 0 {

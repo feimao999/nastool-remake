@@ -214,10 +214,13 @@ export function MikanPage() {
     enabled: false,
   })
 
-  // Only fetched when user opens the TMDB Episodes tab, with 5-minute cooldown cache
+  // Only fetched when user opens the TMDB Episodes tab, with 5-minute cooldown cache per season
   const missingQuery = useQuery({
-    queryKey: ['mikan-missing', activeSub?.id],
-    queryFn: () => apiRequest<MikanMissingReport>(`/api/mikan/subs/${activeSub?.id}/missing`),
+    queryKey: ['mikan-missing', activeSub?.id, viewedTMDBSeason],
+    queryFn: () =>
+      apiRequest<MikanMissingReport>(
+        `/api/mikan/subs/${activeSub?.id}/missing?season=${viewedTMDBSeason}`,
+      ),
     enabled: Boolean(activeSub?.id) && detailTab === 'missing',
     staleTime: MISSING_STALE_MS,
   })
@@ -829,8 +832,19 @@ export function MikanPage() {
   const allVisibleSelected =
     visibleSubs.length > 0 && visibleSubs.every((s) => selectedIds.includes(s.id))
 
-  const isViewingSubSeason =
-    Boolean(activeSub) && viewedTMDBSeason === (activeSub?.season || 1)
+  const effectiveTMDBSeason =
+    tmdbEpisodesQuery.data?.viewedSeason ?? missingQuery.data?.season ?? viewedTMDBSeason
+  const subSeasonExistsOnTMDB =
+    !tmdbEpisodesQuery.data?.seasons?.length ||
+    tmdbEpisodesQuery.data.seasons.some((s) => s.seasonNumber === (activeSub?.season || 1))
+  const firstRegularTMDBSeason =
+    tmdbEpisodesQuery.data?.seasons?.find((s) => s.seasonNumber > 0)?.seasonNumber ?? 1
+  const canToggleTMDBEpisode =
+    Boolean(activeSub) &&
+    (effectiveTMDBSeason === (activeSub?.season || 1) ||
+      (missingQuery.data?.fallbackFromSeason ?? 0) > 0 ||
+      (tmdbEpisodesQuery.data?.fallbackFromSeason ?? 0) > 0 ||
+      (!subSeasonExistsOnTMDB && effectiveTMDBSeason === firstRegularTMDBSeason))
 
   return (
     <div className="space-y-6">
@@ -2687,7 +2701,7 @@ export function MikanPage() {
                     {tmdbEpisodesQuery.data?.seasons && tmdbEpisodesQuery.data.seasons.length > 0 ? (
                       <div className="flex flex-wrap gap-1.5">
                         {tmdbEpisodesQuery.data.seasons.map((sea) => {
-                          const active = sea.seasonNumber === viewedTMDBSeason
+                          const active = sea.seasonNumber === effectiveTMDBSeason
                           return (
                             <button
                               key={sea.seasonNumber}
@@ -2720,20 +2734,18 @@ export function MikanPage() {
                           <thead className="sticky top-0 z-10 border-b border-[var(--color-border)] bg-[var(--color-elevated)] text-[var(--color-muted)]">
                             <tr>
                               <th className="w-16 px-3 py-2">集号</th>
-                              {isViewingSubSeason ? <th className="w-28 px-3 py-2">状态</th> : null}
+                              <th className="w-28 px-3 py-2">状态</th>
                               <th className="px-3 py-2">TMDB 分集标题</th>
                               <th className="w-28 px-3 py-2">首播日期</th>
-                              {isViewingSubSeason ? <th className="w-24 px-3 py-2 text-right">操作</th> : null}
+                              {canToggleTMDBEpisode ? <th className="w-24 px-3 py-2 text-right">操作</th> : null}
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-[var(--color-border)]/60">
                             {tmdbEpisodesQuery.data?.episodes.map((row) => {
-                              const epStatus = isViewingSubSeason
-                                ? missingByEpNum.get(row.episodeNumber)
-                                : undefined
+                              const epStatus = missingByEpNum.get(row.episodeNumber)
                               const epKey =
                                 epStatus?.key ||
-                                `S${String(viewedTMDBSeason).padStart(2, '0')}E${String(row.episodeNumber).padStart(2, '0')}`
+                                `S${String(effectiveTMDBSeason).padStart(2, '0')}E${String(row.episodeNumber).padStart(2, '0')}`
                               return (
                                 <tr
                                   key={row.episodeNumber}
@@ -2750,28 +2762,28 @@ export function MikanPage() {
                                   <td className="px-3 py-2 font-mono font-medium">
                                     E{String(row.episodeNumber).padStart(2, '0')}
                                   </td>
-                                  {isViewingSubSeason ? (
-                                    <td className="px-3 py-2">
-                                      {epStatus?.inLibrary ? (
-                                        <Badge variant="success">已入库</Badge>
-                                      ) : epStatus?.downloaded ? (
-                                        <span className="inline-flex items-center rounded-full border border-sky-500/35 bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-600 dark:text-sky-400">
-                                          已推送待入库
-                                        </span>
-                                      ) : epStatus?.missing ? (
-                                        <span className="inline-flex items-center rounded-full border border-rose-500/35 bg-rose-500/15 px-2 py-0.5 text-[11px] font-medium text-rose-600 dark:text-rose-400">
-                                          已播缺失
-                                        </span>
-                                      ) : (
-                                        <Badge variant="outline">未开播</Badge>
-                                      )}
-                                    </td>
-                                  ) : null}
+                                  <td className="px-3 py-2">
+                                    {missingQuery.isPending ? (
+                                      <Badge variant="outline">检测中</Badge>
+                                    ) : epStatus?.inLibrary ? (
+                                      <Badge variant="success">已入库</Badge>
+                                    ) : epStatus?.downloaded ? (
+                                      <span className="inline-flex items-center rounded-full border border-sky-500/35 bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-600 dark:text-sky-400">
+                                        已推送待入库
+                                      </span>
+                                    ) : epStatus?.missing ? (
+                                      <span className="inline-flex items-center rounded-full border border-rose-500/35 bg-rose-500/15 px-2 py-0.5 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                                        已播缺失
+                                      </span>
+                                    ) : (
+                                      <Badge variant="outline">未开播</Badge>
+                                    )}
+                                  </td>
                                   <td className="px-3 py-2">{row.name || '-'}</td>
                                   <td className="px-3 py-2 text-[var(--color-muted)]">
                                     {row.airDate || '-'}
                                   </td>
-                                  {isViewingSubSeason ? (
+                                  {canToggleTMDBEpisode ? (
                                     <td className="px-3 py-2 text-right">
                                       <button
                                         type="button"

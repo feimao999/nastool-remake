@@ -862,16 +862,69 @@ func matchesSubName(rawTitle, parsedTitle string, sub *MediaSubscription) bool {
 	return false
 }
 
+func normalizeSubscribeTMDBSeasons(rawSeasons []recognizer.SeasonSummary, reqSeason, subSeason int) ([]recognizer.SeasonSummary, int, int) {
+	regular := make([]recognizer.SeasonSummary, 0, len(rawSeasons))
+	var special *recognizer.SeasonSummary
+	for _, ss := range rawSeasons {
+		if ss.SeasonNumber < 0 {
+			continue
+		}
+		if ss.SeasonNumber == 0 {
+			if ss.EpisodeCount > 0 {
+				cp := ss
+				special = &cp
+			}
+			continue
+		}
+		regular = append(regular, ss)
+	}
+	sort.Slice(regular, func(i, j int) bool {
+		return regular[i].SeasonNumber < regular[j].SeasonNumber
+	})
+	seasons := make([]recognizer.SeasonSummary, 0, len(regular)+1)
+	seasons = append(seasons, regular...)
+	if special != nil {
+		seasons = append(seasons, *special)
+	}
+
+	target := reqSeason
+	if target < 0 {
+		target = maxInt(subSeason, 1)
+	}
+	valid := make(map[int]bool, len(seasons))
+	for _, ss := range seasons {
+		valid[ss.SeasonNumber] = true
+	}
+	if len(valid) > 0 {
+		if valid[target] {
+			return seasons, target, 0
+		}
+		if len(regular) > 0 {
+			if target > 0 {
+				return seasons, regular[0].SeasonNumber, target
+			}
+			return seasons, regular[0].SeasonNumber, 0
+		}
+		return seasons, seasons[0].SeasonNumber, 0
+	}
+	return seasons, target, 0
+}
+
 // GetMissingReport returns detailed episode-by-episode comparison for a TV subscription (optionally inspecting another season).
+// seasonOverride < 0 or omitted defaults to sub.Season; seasonOverride == 0 explicitly inspects Specials (S00).
 func (s *Service) GetMissingReport(ctx context.Context, id int64, seasonOverride ...int) (MissingReport, error) {
 	sub, err := s.GetSubscription(ctx, id)
 	if err != nil {
 		return MissingReport{}, err
 	}
 	subSeason := maxInt(sub.Season, 1)
+	reqSeason := -1
+	if len(seasonOverride) > 0 && seasonOverride[0] >= 0 {
+		reqSeason = seasonOverride[0]
+	}
 	season := subSeason
-	if len(seasonOverride) > 0 && seasonOverride[0] > 0 {
-		season = seasonOverride[0]
+	if reqSeason >= 0 {
+		season = reqSeason
 	}
 	report := MissingReport{
 		SubID:                  sub.ID,
@@ -885,14 +938,19 @@ func (s *Service) GetMissingReport(ctx context.Context, id int64, seasonOverride
 	}
 
 	var tmdbEps []recognizer.SeasonEpisodeInfo
+	fallbackFrom := 0
 	if sub.TMDBID > 0 && s.recognizer != nil {
 		tmdbKey, proxyURL := s.recognizer.LoadTMDBAndProxy(ctx)
 		if tmdbKey != "" {
 			if showInfo, ierr := s.recognizer.TMDB().GetDetail(ctx, tmdbKey, proxyURL, recognizer.MediaTypeTV, sub.TMDBID); ierr == nil && showInfo != nil {
-				for _, ss := range showInfo.Seasons {
-					if ss.SeasonNumber > 0 {
-						report.Seasons = append(report.Seasons, ss)
-					}
+				seasons, resolvedSeason, fb := normalizeSubscribeTMDBSeasons(showInfo.Seasons, reqSeason, subSeason)
+				report.Seasons = seasons
+				season = resolvedSeason
+				fallbackFrom = fb
+				report.Season = season
+				report.FallbackFromSeason = fallbackFrom
+				if fallbackFrom > 0 {
+					report.Warning = fmt.Sprintf("TMDB 暂无第 %d 季，已自动切换显示第 %d 季分集", fallbackFrom, season)
 				}
 			}
 			if detail, derr := s.recognizer.TMDB().GetSeasonDetail(ctx, tmdbKey, proxyURL, sub.TMDBID, season); derr == nil && detail != nil {
@@ -917,9 +975,21 @@ func (s *Service) GetMissingReport(ctx context.Context, id int64, seasonOverride
 		}
 	}
 	dlSet := make(map[int]bool)
-	if season == subSeason {
+	if season == subSeason || fallbackFrom > 0 {
 		for _, ep := range sub.DownloadedEpisodes {
 			dlSet[ep] = true
+		}
+	}
+	if sub.TMDBID > 0 {
+		if allSubs, lerr := s.ListSubscriptions(ctx, "tv"); lerr == nil {
+			for _, other := range allSubs {
+				if other.ID == sub.ID || other.TMDBID != sub.TMDBID || other.Season != season {
+					continue
+				}
+				for _, ep := range other.DownloadedEpisodes {
+					dlSet[ep] = true
+				}
+			}
 		}
 	}
 
@@ -930,7 +1000,7 @@ func (s *Service) GetMissingReport(ctx context.Context, id int64, seasonOverride
 			aired := tep.AirDate == "" || tep.AirDate <= today
 			inLib := libSet[tep.EpisodeNumber]
 			dl := dlSet[tep.EpisodeNumber]
-			belowStart := season == subSeason && tep.EpisodeNumber < startEp
+			belowStart := (season == subSeason || fallbackFrom > 0) && tep.EpisodeNumber < startEp
 			missing := aired && !inLib && !dl && !belowStart
 			if aired {
 				report.AiredEpisodes++
@@ -979,7 +1049,7 @@ func (s *Service) GetMissingReport(ctx context.Context, id int64, seasonOverride
 	for ep := 1; ep <= maxSlot; ep++ {
 		inLib := libSet[ep]
 		dl := dlSet[ep]
-		belowStart := season == subSeason && ep < startEp
+		belowStart := (season == subSeason || fallbackFrom > 0) && ep < startEp
 		missing := !inLib && !dl && !belowStart
 		if dl {
 			report.DownloadedCount++

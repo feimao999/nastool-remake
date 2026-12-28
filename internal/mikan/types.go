@@ -113,12 +113,13 @@ type TMDBSeasonSummary struct {
 
 // TMDBEpisodesResponse returns multi-season TMDB episodes for a Mikan subscription.
 type TMDBEpisodesResponse struct {
-	TMDBID        int                   `json:"tmdbId"`
-	ShowName      string                `json:"showName"`
-	ViewedSeason  int                   `json:"viewedSeason"`
-	CurrentSeason int                   `json:"currentSeason"`
-	Seasons       []TMDBSeasonSummary   `json:"seasons"`
-	Episodes      []TMDBEpisodeTableRow `json:"episodes"`
+	TMDBID             int                   `json:"tmdbId"`
+	ShowName           string                `json:"showName"`
+	ViewedSeason       int                   `json:"viewedSeason"`
+	CurrentSeason      int                   `json:"currentSeason"`
+	FallbackFromSeason int                   `json:"fallbackFromSeason,omitempty"`
+	Seasons            []TMDBSeasonSummary   `json:"seasons"`
+	Episodes           []TMDBEpisodeTableRow `json:"episodes"`
 }
 
 // TMDBEpisodeTableRow represents one episode row inside the TMDB episode table.
@@ -178,6 +179,8 @@ type MissingReport struct {
 	SubID                  string          `json:"subId"`
 	TMDBID                 int             `json:"tmdbId"`
 	Season                 int             `json:"season"`
+	SubscribedSeason       int             `json:"subscribedSeason,omitempty"`
+	FallbackFromSeason     int             `json:"fallbackFromSeason,omitempty"`
 	TotalEpisodes          int             `json:"totalEpisodes"`
 	AiredEpisodes          int             `json:"airedEpisodes"`
 	DownloadedCount        int             `json:"downloadedCount"`
