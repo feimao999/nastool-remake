@@ -176,6 +176,7 @@ type TransferRequest struct {
 	MediaType      recognizer.MediaType `json:"mediaType,omitempty"`
 	SeasonOverride         *int                         `json:"seasonOverride,omitempty"`
 	HintSeason             int                          `json:"-"` // Soft fallback season from subscription hint when filename omits explicit season
+	SourceTitleHint        string                       `json:"-"` // Original Mikan/RSS title from download hint (e.g. contains 特别篇 title when MKV filename omits it)
 	RecognitionRoot        string                       `json:"-"` // Download/sync root prefix stripped before AI/Tavily recognition
 	MinSizeMB              *int                         `json:"minSizeMb,omitempty"`
 	BatchStats             *recognizer.BatchSeasonStats `json:"-"`

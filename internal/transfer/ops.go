@@ -26,7 +26,7 @@ var subtitleExts = map[string]struct{}{
 var (
 	peripheralNameRe = regexp.MustCompile(`(?i)(?:(?:^|[\s._\-\[\(【（])(?:NCOP|NCED|Creditless[\s._\-]*(?:OP|ED))\s*\d*(?:v\d+)?(?:$|[\s._\-\]\)】）])|[\[【(]\s*(?:PV|CM|Spot|Menu|BD[\s._\-]*Menu|Preview|Web[\s._\-]*Preview|Trailer|Teaser|Sample)\s*\d*(?:v\d+)?\s*[\]】)]|\s-\s*(?:NCOP|NCED|PV|CM|Menu|BD[\s._\-]*Menu|Preview|Web[\s._\-]*Preview|Trailer|Teaser|Sample)\s*\d*(?:v\d+)?(?:$|[\s\[【(._])|^(?:NCOP|NCED|PV|CM|Menu|BD[\s._\-]*Menu|Preview|Trailer|Teaser|Sample)\s*\d*(?:v\d+)?$)`)
 	peripheralDirRe  = regexp.MustCompile(`(?i)^(?:NCOPs?|NCEDs?|Menus?|BD[\s._\-]*Menus?|PVs?|CMs?|Trailers?|Previews?)$`)
-	ovaSpecialNameRe = regexp.MustCompile(`(?i)(?:(?:^|[\s._\-\[\(【（])(?:OVA|OAD|OAV)\s*\d*(?:v\d+)?(?:$|[\s._\-\]\)】）])|(?:^|[\s._\-\[\(【（])(?:SP|Special|Specials)\s*\d+(?:v\d+)?(?:$|[\s._\-\]\)】）])|[\[【(]\s*(?:SP|Special|Specials|特典|映像特典|特典映像|番外|番外篇|小剧场|ミニアニメ|Visual[\s._\-]*Commentary)\s*\d*(?:v\d+)?\s*[\]】)]|\s-\s*(?:OVA|OAD|OAV|SP|Special|特典|番外|Visual[\s._\-]*Commentary)\s*\d*(?:v\d+)?(?:$|[\s\[【(._])|\bS0+E\d{1,3}\b|(?:^|[\s._\-\[\(【（])(?:特典映像|映像特典|番外篇?)(?:$|[\s._\-\]\)】）\d]))`)
+	ovaSpecialNameRe = regexp.MustCompile(`(?i)(?:(?:^|[\s._\-\[\(【（])(?:OVA|OAD|OAV)\s*\d*(?:v\d+)?(?:$|[\s._\-\]\)】）])|(?:^|[\s._\-\[\(【（])(?:SP|Special|Specials)\s*\d+(?:v\d+)?(?:$|[\s._\-\]\)】）])|[\[【(]\s*(?:(?:SP|Special|Specials|Visual[\s._\-]*Commentary)(?:[\s._\-\d][^\]】)]*)?|(?:特别篇|特別篇|特典|映像特典|特典映像|番外|番外篇|小剧场|ミニアニメ)[^\]】)]*)[\]】)]|\s-\s*(?:OVA|OAD|OAV|SP|Special|特别篇|特別篇|特典|番外|Visual[\s._\-]*Commentary)\s*\d*(?:v\d+)?(?:$|[\s\[【(._])|\bS0+E\d{1,3}\b|(?:^|[\s._\-\[\(【（])(?:特别篇|特別篇|特典映像|映像特典|番外篇?)(?:$|[\s._\-\]\)】）\d]))`)
 	ovaSpecialDirRe  = regexp.MustCompile(`(?i)^(?:SPs?|Specials?|OVAs?|OADs?|OAVs?|特典|映像特典|Season[\s._\-]*0+|S0+)$`)
 	bonusHintRe      = regexp.MustCompile(`(?i)(?:CDs?|OST|Soundtrack|Radio|Drama|Scans?|Booklets?|SPs?|Specials?|Menus?|BDMV|\.(?:flac|wav|ape|cue|mka|tak|tta|png|jpg|webp|pdf|zip|rar|7z)$)`)
 	mediaRevisionRe  = regexp.MustCompile(`(?i)(?:[\[【]\s*\d{1,4}\s*v([2-9])(?:\s*(?:END|FIN))?\s*[\]】]|\s-\s*\d{1,4}\s*v([2-9])(?:\s|[\[【(._]|$)|\bS\d{1,2}E\d{1,4}v([2-9])\b|\bEP?\d{1,4}v([2-9])\b|第\s*\d{1,4}\s*(?:v([2-9])\s*[话話集]|[话話集]\s*v([2-9]))|[\[【(]\s*v([2-9])\s*[\]】)]|\s-\s*v([2-9])(?:\.[a-z0-9]{2,4}$|$))`)
@@ -63,6 +63,18 @@ func IsPeripheralExtra(path string) bool {
 		return true
 	}
 	return peripheralNameRe.MatchString(stem)
+}
+
+// IsOVAOrSpecialHint checks both the actual video path and an optional original RSS/Mikan title hint
+// for OVA/OAD/SP/特别篇 markers.
+func IsOVAOrSpecialHint(path, titleHint string, parsed recognizer.ParsedMeta) bool {
+	if IsOVAOrSpecialVideo(path, parsed) {
+		return true
+	}
+	if strings.TrimSpace(titleHint) != "" && ovaSpecialNameRe.MatchString(titleHint) {
+		return true
+	}
+	return false
 }
 
 // IsOVAOrSpecialVideo returns true for OVA/OAD/SP/特典/番外/S00 videos (excluding peripheral NCOP/PV/CM/Menu)
@@ -239,6 +251,16 @@ func FormatRelativeDest(format string, parsed recognizer.ParsedMeta, info *recog
 	}
 
 	rendered := format
+	if epPlain == "" {
+		// Prevent dangling Chinese episode wrappers like "第集" when episode number is absent.
+		for _, emptyEpWrapper := range []string{
+			"第{episode}集", "第 {episode} 集",
+			"第{episode}话", "第 {episode} 话",
+			"第{episode}話", "第 {episode} 話",
+		} {
+			rendered = strings.ReplaceAll(rendered, emptyEpWrapper, sentinel)
+		}
+	}
 	for k, v := range replacements {
 		rendered = strings.ReplaceAll(rendered, k, v)
 	}

@@ -1157,6 +1157,29 @@ func (s *Service) transferSingleFile(ctx context.Context, settings Settings, fil
 	}
 
 	isTV := rec.MediaType != recognizer.MediaTypeMovie
+	isSpecialHint := isTV && (req.ForceSpecialRaw || req.Season0EpisodeOverride > 0 || IsOVAOrSpecialHint(filePath, req.SourceTitleHint, rec.Parsed))
+	isUnnumberedTV := isTV && len(rec.Parsed.Episodes) == 0
+
+	// Single-file special or unnumbered TV episode (e.g. Mikan special without episode number):
+	// Try matching TMDB Season 0 first (local rules + optional AI/Tavily when enabled),
+	// otherwise fall back to Option A: preserve original filename inside Specials/.
+	if (isSpecialHint || isUnnumberedTV) && req.Season0EpisodeOverride == 0 && !req.ForceSpecialRaw {
+		if epNum, epTitle, ok := s.rec.MatchSingleSpecialOrUnnumbered(ctx, rec.TMDB, filePath, req.SourceTitleHint); ok && epNum > 0 {
+			zero := 0
+			req.Season0EpisodeOverride = epNum
+			req.Season0TitleOverride = epTitle
+			rec.Parsed.Season = &zero
+			rec.Parsed.Episodes = []int{epNum}
+			rec.Parsed.IsSpecial = true
+			rec.TMDB.SeasonNumber = 0
+			if epTitle != "" {
+				rec.TMDB.EpisodeTitle = epTitle
+			}
+		} else {
+			req.ForceSpecialRaw = true
+		}
+	}
+
 	formatTpl := settings.MovieFormat
 	if isTV {
 		formatTpl = settings.TVFormat
@@ -1181,7 +1204,7 @@ func (s *Service) transferSingleFile(ctx context.Context, settings Settings, fil
 		showRoot = filepath.Join(targetBase, strings.Split(relDestNoExt, string(filepath.Separator))[0])
 	}
 
-	isSpecial := isTV && (req.ForceSpecialRaw || req.Season0EpisodeOverride > 0 || IsOVAOrSpecialVideo(filePath, rec.Parsed))
+	isSpecial := isTV && (req.ForceSpecialRaw || req.Season0EpisodeOverride > 0 || isSpecialHint || isUnnumberedTV)
 	if isSpecial {
 		if req.Season0EpisodeOverride > 0 && !req.ForceSpecialRaw {
 			baseTitle := sanitizeSegment(firstNonEmpty(rec.TMDB.Title, rec.Parsed.Title))

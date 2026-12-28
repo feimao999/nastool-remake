@@ -422,3 +422,114 @@ func TestExtractAndAppendMediaRevisionTag(t *testing.T) {
 		t.Fatalf("AppendRevisionTag v1 = %q, want %q", gotV1, base)
 	}
 }
+
+func TestSingleSpecialSeason0MatchAndOptionAFallback(t *testing.T) {
+	// 1. Keyword detection: Chinese 特别篇 matches without false-matching [Spring]
+	if !IsOVAOrSpecialHint("/dl/[SBSUB][CONAN][the_Counterfeit_Case_of_Ultra_30].mkv", "[银色子弹字幕组][名侦探柯南][特别篇 30号杀人事件][1080P]", recognizer.ParsedMeta{}) {
+		t.Fatalf("expected IsOVAOrSpecialHint to detect Chinese 特别篇 in titleHint")
+	}
+	if IsOVAOrSpecialHint("/dl/[Sub][Spring] Show - 01.mkv", "", recognizer.ParsedMeta{}) {
+		t.Fatalf("expected [Spring] not to false-match SP special regex")
+	}
+
+	// 2. Empty episode number must never emit dangling "第集"
+	s1 := 1
+	relEmptyEp := FormatRelativeDest(DefaultTVFormat, recognizer.ParsedMeta{Title: "名侦探柯南", Year: "1996", Season: &s1}, &recognizer.TMDBInfo{Title: "名侦探柯南", Year: "1996"}, true)
+	if strings.Contains(relEmptyEp, "第集") {
+		t.Fatalf("FormatRelativeDest emitted dangling 第集: %q", relEmptyEp)
+	}
+
+	// 3. End-to-end single-file transfer for Conan special (local S00 match + Option A fallback)
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	tmdbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/tv/30983":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":             30983,
+				"name":           "名侦探柯南",
+				"original_name":  "名探偵コナン",
+				"first_air_date": "1996-01-08",
+				"genres":         []map[string]any{{"id": 16, "name": "动画"}},
+				"seasons": []map[string]any{
+					{"season_number": 0, "name": "特别篇", "episode_count": 1},
+					{"season_number": 1, "name": "第 1 季", "episode_count": 1225},
+				},
+			})
+		case "/tv/30983/season/0":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"season_number": 0,
+				"episodes": []map[string]any{
+					{"episode_number": 35, "name": "30号杀人事件", "air_date": "2026-12-20"},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"success":false,"status_code":34}`))
+		}
+	}))
+	defer tmdbSrv.Close()
+
+	ctx := context.Background()
+	_ = database.SetConfig(ctx, "system.basic", map[string]any{"tmdbKey": "test-key"})
+	recSvc := recognizer.NewService(database)
+	recSvc.SetTMDBBaseURL(tmdbSrv.URL)
+	xferSvc := NewService(database, recSvc, nil)
+
+	workspace := t.TempDir()
+	animeLib := filepath.Join(workspace, "anime")
+	_ = os.MkdirAll(animeLib, 0o755)
+	if _, err := xferSvc.SaveSettings(ctx, Settings{
+		DefaultMode:       ModeCopy,
+		OverwriteMode:     OverwriteAlways,
+		MinFileSizeMB:     0,
+		AnimeTargetDir:    animeLib,
+		TVFormat:          DefaultTVFormat,
+		SecondaryCategory: false,
+		ScrapeNFO:         false,
+		ScrapeImages:      false,
+	}); err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+
+	// Case A: Matched in TMDB Season 0 via Mikan original title hint -> Specials/名侦探柯南 - S00E35 - 30号杀人事件.mkv
+	srcMatched := filepath.Join(workspace, "[SBSUB][CONAN][the_Counterfeit_Case_of_Ultra_30][WEBRIP][1080P].mkv")
+	_ = os.WriteFile(srcMatched, []byte("conan-special-30"), 0o644)
+	repA, err := xferSvc.TransferPath(ctx, TransferRequest{
+		SourcePath:      srcMatched,
+		Mode:            ModeCopy,
+		TMDBID:          30983,
+		MediaType:       recognizer.MediaTypeAnime,
+		HintSeason:      1,
+		SourceTitleHint: "[银色子弹字幕组][名侦探柯南][特别篇 30号杀人事件][WEBRIP][简繁日多语MKV][PGS][1080P]",
+	})
+	if err != nil || repA.Succeeded != 1 {
+		t.Fatalf("Case A transfer failed: rep=%+v err=%v", repA, err)
+	}
+	wantA := filepath.Join(animeLib, "名侦探柯南 (1996)", "Specials", "名侦探柯南 - S00E35 - 30号杀人事件.mkv")
+	if repA.Items[0].DestPath != wantA {
+		t.Fatalf("Case A DestPath = %q, want %q", repA.Items[0].DestPath, wantA)
+	}
+
+	// Case B: Unnumbered special with NO TMDB Season 0 hit -> Option A raw filename inside Specials/ (never S01 - 第集.mkv!)
+	srcRaw := filepath.Join(workspace, "[SBSUB][CONAN][Unmatched_Bonus_Clip][WEBRIP][1080P].mkv")
+	_ = os.WriteFile(srcRaw, []byte("conan-bonus-raw"), 0o644)
+	repB, err := xferSvc.TransferPath(ctx, TransferRequest{
+		SourcePath: srcRaw,
+		Mode:       ModeCopy,
+		TMDBID:     30983,
+		MediaType:  recognizer.MediaTypeAnime,
+		HintSeason: 1,
+	})
+	if err != nil || repB.Succeeded != 1 {
+		t.Fatalf("Case B transfer failed: rep=%+v err=%v", repB, err)
+	}
+	wantB := filepath.Join(animeLib, "名侦探柯南 (1996)", "Specials", "[SBSUB][CONAN][Unmatched_Bonus_Clip][WEBRIP][1080P].mkv")
+	if repB.Items[0].DestPath != wantB {
+		t.Fatalf("Case B DestPath = %q, want %q", repB.Items[0].DestPath, wantB)
+	}
+}

@@ -26,6 +26,7 @@ func NewDownloaderMonitorHandler(xfer *transfer.Service, bus *logbus.Bus) downlo
 		}
 		if task.Hint != nil && task.Hint.TMDBID > 0 {
 			req.TMDBID = task.Hint.TMDBID
+			req.SourceTitleHint = strings.TrimSpace(task.Hint.TitleRaw)
 			if mt := strings.TrimSpace(task.Hint.MediaType); mt != "" {
 				req.MediaType = recognizer.MediaType(mt)
 			}

@@ -2865,6 +2865,13 @@ export function SubscribePage() {
                                         <Badge variant="default">已推送</Badge>
                                       ) : ep.missing ? (
                                         <Badge variant="danger">缺失</Badge>
+                                      ) : ep.aired ? (
+                                        <span
+                                          className="inline-flex items-center rounded-full border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400"
+                                          title="小于当前设定的起始集数，不计入待补缺集"
+                                        >
+                                          已跳过
+                                        </span>
                                       ) : (
                                         <Badge variant="outline">未开播</Badge>
                                       )}

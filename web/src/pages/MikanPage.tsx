@@ -2657,6 +2657,9 @@ export function MikanPage() {
                         <span className="h-2 w-2 rounded-full bg-rose-500" /> 已播缺失
                       </span>
                       <span className="inline-flex items-center gap-1">
+                        <span className="h-2 w-2 rounded-full bg-amber-500" /> 已跳过
+                      </span>
+                      <span className="inline-flex items-center gap-1">
                         <span className="h-2 w-2 rounded-full bg-slate-400" /> 未开播
                       </span>
                     </div>
@@ -2774,6 +2777,13 @@ export function MikanPage() {
                                     ) : epStatus?.missing ? (
                                       <span className="inline-flex items-center rounded-full border border-rose-500/35 bg-rose-500/15 px-2 py-0.5 text-[11px] font-medium text-rose-600 dark:text-rose-400">
                                         已播缺失
+                                      </span>
+                                    ) : epStatus?.aired ? (
+                                      <span
+                                        className="inline-flex items-center rounded-full border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400"
+                                        title="小于当前设定的起始集数，不计入待补缺集"
+                                      >
+                                        已跳过
                                       </span>
                                     ) : (
                                       <Badge variant="outline">未开播</Badge>

@@ -551,11 +551,12 @@ func (a *AIClient) PlanCollectionWithAI(
 		}
 	}
 	var s0Lines []string
-	limitS0 := len(s0Episodes)
-	if limitS0 > 60 {
-		limitS0 = 60
+	startS0 := 0
+	if len(s0Episodes) > 60 {
+		// Keep the latest 60 specials so newly aired specials in long-running series are never truncated.
+		startS0 = len(s0Episodes) - 60
 	}
-	for i := 0; i < limitS0; i++ {
+	for i := startS0; i < len(s0Episodes); i++ {
 		ep := s0Episodes[i]
 		s0Lines = append(s0Lines, fmt.Sprintf("- S00E%02d: %s (首播 %s)", ep.EpisodeNumber, ep.Name, ep.AirDate))
 	}
@@ -619,4 +620,102 @@ func (a *AIClient) PlanCollectionWithAI(
 		return nil, fmt.Errorf("解析 AI 规划 JSON 失败: %w", err)
 	}
 	return &parsed, nil
+}
+
+// MatchSingleSpecialOrUnnumbered attempts to match a single TV/anime special or unnumbered video file
+// against TMDB Season 0 (Specials).
+// Step 1 always tries zero-cost deterministic local matching against both the filename and optional
+// Mikan/RSS title hint.
+// Step 2 runs AI + Tavily fallback ONLY when SmartCollectionPlan is enabled and AI is configured,
+// strictly validating that any returned season0_episode exists in TMDB Season 0.
+func (s *Service) MatchSingleSpecialOrUnnumbered(
+	ctx context.Context,
+	primaryInfo *TMDBInfo,
+	filePath string,
+	sourceTitleHint string,
+) (int, string, bool) {
+	if s == nil || primaryInfo == nil || primaryInfo.ID <= 0 {
+		return 0, "", false
+	}
+	tmdbKey, proxy := s.LoadTMDBAndProxy(ctx)
+	if tmdbKey == "" {
+		return 0, "", false
+	}
+	s0Detail, err := s.tmdb.GetSeasonDetail(ctx, tmdbKey, proxy, primaryInfo.ID, 0)
+	if err != nil || s0Detail == nil || len(s0Detail.Episodes) == 0 {
+		return 0, "", false
+	}
+	s0Episodes := s0Detail.Episodes
+
+	// Step 1: Zero-cost deterministic local matching (filename first, then Mikan/RSS title hint).
+	if epNum, epTitle, ok := MatchSeasonZeroEpisodeLocal(filePath, s0Episodes); ok {
+		s.logTransfer("INFO", "[特别篇匹配] 《%s》(#%d) 本地规则命中 TMDB S00E%02d (%s)", primaryInfo.Title, primaryInfo.ID, epNum, epTitle)
+		return epNum, epTitle, true
+	}
+	cleanHint := strings.TrimSpace(sourceTitleHint)
+	if cleanHint != "" {
+		if epNum, epTitle, ok := MatchSeasonZeroEpisodeLocal(cleanHint, s0Episodes); ok {
+			s.logTransfer("INFO", "[特别篇匹配] 《%s》(#%d) 通过订阅原始标题本地命中 TMDB S00E%02d (%s)", primaryInfo.Title, primaryInfo.ID, epNum, epTitle)
+			return epNum, epTitle, true
+		}
+	}
+
+	// Step 2: Optional AI + Tavily Season 0 matching (gated by SmartCollectionPlan toggle).
+	aiCfg, _ := s.GetAIConfig(ctx)
+	if !aiCfg.SmartCollectionPlan || !aiCfg.isReady() || s.ai == nil {
+		return 0, "", false
+	}
+
+	s0Map := make(map[int]SeasonEpisodeInfo, len(s0Episodes))
+	for _, ep := range s0Episodes {
+		s0Map[ep.EpisodeNumber] = ep
+	}
+
+	baseName := filepath.Base(filePath)
+	relLabel := baseName
+	if cleanHint != "" && !strings.EqualFold(cleanHint, baseName) {
+		relLabel = fmt.Sprintf("%s（订阅原始标题: %s）", baseName, cleanHint)
+	}
+
+	normAI := NormalizeAIConfig(aiCfg)
+	useNative := normAI.WebSearch && normAI.Provider != "local" && !s.ai.isSearchCooledDown(normAI)
+	useTavily := !useNative && normAI.TavilyEnabled && normAI.TavilyAPIKey != ""
+
+	tavilyFacts := ""
+	if useTavily {
+		queryHint := cleanHint
+		if queryHint == "" {
+			queryHint = videoExtStripRe.ReplaceAllString(baseName, "")
+		}
+		q := strings.TrimSpace(primaryInfo.Title + " " + queryHint + " 特别篇 OVA")
+		if ctxText := s.ai.searchTavilyContext(ctx, normAI.TavilyAPIKey, proxy, q, normAI.CompactLog); ctxText != "" {
+			tavilyFacts = fmt.Sprintf("查询「%s」:\n%s", q, ctxText)
+		}
+	}
+
+	aiResp, err := s.ai.PlanCollectionWithAI(
+		ctx, aiCfg, proxy,
+		baseName,
+		primaryInfo, s0Episodes,
+		nil,
+		[]string{relLabel},
+		tavilyFacts,
+	)
+	if err != nil || aiResp == nil {
+		if err != nil {
+			s.logAI("WARN", "[特别篇 AI 匹配] 《%s》(#%d) 匹配失败，回退原文件名入 Specials：%v", primaryInfo.Title, primaryInfo.ID, err)
+		}
+		return 0, "", false
+	}
+	for _, sp := range aiResp.Specials {
+		if !strings.EqualFold(strings.TrimSpace(sp.Action), "season0") {
+			continue
+		}
+		if ep, ok := s0Map[sp.Season0Episode]; ok && sp.Season0Episode > 0 {
+			s.logAI("INFO", "[特别篇 AI 匹配成功] 《%s》(#%d) %s -> TMDB S00E%02d (%s)", primaryInfo.Title, primaryInfo.ID, baseName, ep.EpisodeNumber, ep.Name)
+			return ep.EpisodeNumber, ep.Name, true
+		}
+		s.logAI("WARN", "[特别篇 AI 匹配] 《%s》(#%d) AI 给出的 S00E%02d 不在 TMDB 清单内，安全回退原文件名入 Specials", primaryInfo.Title, primaryInfo.ID, sp.Season0Episode)
+	}
+	return 0, "", false
 }
