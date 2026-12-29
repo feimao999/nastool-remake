@@ -415,6 +415,8 @@ func (s *Service) UpdateSubscription(ctx context.Context, id int64, patch MediaS
 	if err != nil {
 		return MediaSubscription{}, err
 	}
+	oldSeason := maxInt(cur.Season, 1)
+	oldStartEp := maxInt(cur.StartEpisode, 1)
 	if strings.TrimSpace(patch.Name) != "" {
 		cur.Name = strings.TrimSpace(patch.Name)
 	}
@@ -424,9 +426,14 @@ func (s *Service) UpdateSubscription(ctx context.Context, id int64, patch MediaS
 	if patch.TMDBID > 0 {
 		cur.TMDBID = patch.TMDBID
 	}
+	seasonChanged := false
 	if patch.Season > 0 && cur.MediaType == "tv" {
+		if patch.Season != cur.Season {
+			seasonChanged = true
+		}
 		cur.Season = patch.Season
 	}
+	explicitStartChange := cur.MediaType == "tv" && patch.StartEpisode > 0 && patch.StartEpisode != oldStartEp
 	if cur.MediaType == "tv" && patch.StartEpisode > 0 {
 		cur.StartEpisode = patch.StartEpisode
 	}
@@ -444,19 +451,62 @@ func (s *Service) UpdateSubscription(ctx context.Context, id int64, patch MediaS
 		}
 		cur.ManualTotalEpisodes = true
 		cur.NextTMDBEpCheckTS = 0
+	} else if seasonChanged {
+		// Switching seasons invalidates the previous season's total episodes lock.
+		cur.ManualTotalEpisodes = false
+		cur.TMDBEpCheckCount = 0
+		cur.NextTMDBEpCheckTS = 0
+		cur.TotalEpisodes = 0
+		restoredAutoTotal = true
 	} else if patch.TotalEpisodes >= 0 && patch.TotalEpisodes != cur.TotalEpisodes {
 		cur.TotalEpisodes = patch.TotalEpisodes
 		cur.ManualTotalEpisodes = true
 		cur.NextTMDBEpCheckTS = 0
 	}
-	if restoredAutoTotal && cur.MediaType == "tv" && cur.TMDBID > 0 && s.recognizer != nil {
+	if (restoredAutoTotal || seasonChanged) && cur.MediaType == "tv" && cur.TMDBID > 0 && s.recognizer != nil {
 		tmdbKey, proxyURL := s.recognizer.LoadTMDBAndProxy(ctx)
 		if tmdbKey != "" {
 			s.recognizer.TMDB().ClearSeasonCache(cur.TMDBID)
-			if detail, derr := s.recognizer.TMDB().GetSeasonDetail(ctx, tmdbKey, proxyURL, cur.TMDBID, maxInt(cur.Season, 1)); derr == nil && detail != nil && detail.TotalEpisodes > 0 {
-				cur.TotalEpisodes = detail.TotalEpisodes
-				cur.TMDBEpCheckCount = 1
-				cur.NextTMDBEpCheckTS = time.Now().Add(tmdbEpCheckInterval).Unix()
+			showInfo, _ := s.recognizer.TMDB().GetDetail(ctx, tmdbKey, proxyURL, recognizer.MediaTypeTV, cur.TMDBID)
+			detail, derr := s.recognizer.TMDB().GetSeasonDetail(ctx, tmdbKey, proxyURL, cur.TMDBID, maxInt(cur.Season, 1))
+			if derr == nil && detail != nil {
+				if detail.TotalEpisodes > 0 && (!cur.ManualTotalEpisodes || seasonChanged) {
+					cur.TotalEpisodes = detail.TotalEpisodes
+					cur.TMDBEpCheckCount = 1
+					cur.NextTMDBEpCheckTS = time.Now().Add(tmdbEpCheckInterval).Unix()
+				}
+				if seasonChanged && detail.PosterPath != "" {
+					cur.PosterURL = "/api/media/tmdb-image?path=" + url.QueryEscape(detail.PosterPath)
+				}
+			}
+			if seasonChanged && !explicitStartChange {
+				cur.StartEpisode = s.computeStartEpisodeForSeasonSwitch(ctx, cur, showInfo, detail, oldSeason)
+			}
+		} else if seasonChanged && !explicitStartChange {
+			cur.StartEpisode = 1
+		}
+	} else if seasonChanged && !explicitStartChange {
+		cur.StartEpisode = 1
+	}
+	if seasonChanged && cur.MediaType == "tv" {
+		// Rebuild lack episodes cleanly for the newly selected season.
+		dlSet := make(map[int]bool, len(cur.DownloadedEpisodes))
+		for _, ep := range cur.DownloadedEpisodes {
+			dlSet[ep] = true
+		}
+		cur.LackEpisodes = []int{}
+		if cur.TotalEpisodes > 0 {
+			for ep := maxInt(cur.StartEpisode, 1); ep <= cur.TotalEpisodes; ep++ {
+				if !dlSet[ep] {
+					cur.LackEpisodes = append(cur.LackEpisodes, ep)
+				}
+			}
+		}
+		if cur.State == "completed" {
+			if cur.Enabled {
+				cur.State = "active"
+			} else {
+				cur.State = "paused"
 			}
 		}
 	}
@@ -518,7 +568,123 @@ func (s *Service) UpdateSubscription(ctx context.Context, id int64, patch MediaS
 	if cur.Subgroup != "" {
 		s.rememberSubgroupHistory(ctx, cur.Subgroup)
 	}
+	if !seasonChanged {
+		s.tryAutoArchiveIfCompleted(ctx, &cur)
+	}
 	return cur, nil
+}
+
+func (s *Service) computeStartEpisodeForSeasonSwitch(
+	ctx context.Context,
+	sub MediaSubscription,
+	showInfo *recognizer.TMDBInfo,
+	detail *recognizer.SeasonDetail,
+	oldSeason int,
+) int {
+	newSeason := maxInt(sub.Season, 1)
+	partIdx := recognizer.ExtractCourPartNumber(sub.Name)
+	if oldSeason > newSeason {
+		oldExists := false
+		if showInfo != nil {
+			for _, ss := range showInfo.Seasons {
+				if ss.SeasonNumber == oldSeason && ss.EpisodeCount > 0 {
+					oldExists = true
+					break
+				}
+			}
+		}
+		if !oldExists {
+			if cand := oldSeason - newSeason + 1; cand > partIdx {
+				partIdx = cand
+			}
+		}
+	}
+	if partIdx >= 2 {
+		offset := 0
+		if s.recognizer != nil && showInfo != nil {
+			offset = s.recognizer.ResolveSeasonPartOffset(ctx, showInfo, newSeason, partIdx, sub.Name)
+		}
+		if offset <= 0 && detail != nil {
+			offset = recognizer.InferOffsetFromAirDateGaps(detail.Episodes, partIdx)
+		}
+		if offset > 0 {
+			candStart := offset + 1
+			if sub.TotalEpisodes <= 0 || candStart <= sub.TotalEpisodes {
+				return candStart
+			}
+		}
+	}
+	return 1
+}
+
+// isMovieCompleted reports whether a movie subscription has satisfied completion criteria.
+func (s *Service) isMovieCompleted(sub MediaSubscription) bool {
+	if sub.OverEdition {
+		return false
+	}
+	if sub.MediaOnline && sub.InLibrary {
+		return true
+	}
+	return sub.Enabled && len(sub.DownloadedEnclosures) > 0
+}
+
+// isTVCompleted reports whether a TV subscription has covered every required episode in [StartEpisode..TotalEpisodes]
+// via the union of Emby/Jellyfin library episodes and downloaded/marked episodes (matching Mikan parity).
+func (s *Service) isTVCompleted(sub MediaSubscription) bool {
+	if sub.OverEdition || sub.TotalEpisodes <= 0 {
+		return false
+	}
+	startEp := maxInt(sub.StartEpisode, 1)
+	neededCount := sub.TotalEpisodes - startEp + 1
+	if neededCount <= 0 {
+		return false
+	}
+	// Guard against week-1 TMDB placeholders with only 1-2 episodes until checked 3 times.
+	if !sub.ManualTotalEpisodes && sub.TotalEpisodes < 3 && sub.TMDBEpCheckCount < maxTMDBEpChecks {
+		return false
+	}
+	covered := make(map[int]bool, neededCount)
+	for _, ep := range sub.LibraryEpisodes {
+		if ep >= startEp && ep <= sub.TotalEpisodes {
+			covered[ep] = true
+		}
+	}
+	for _, ep := range sub.DownloadedEpisodes {
+		if ep >= startEp && ep <= sub.TotalEpisodes {
+			covered[ep] = true
+		}
+	}
+	return len(covered) >= neededCount
+}
+
+// tryAutoArchiveIfCompleted marks an enabled subscription as completed when all required items/episodes
+// are downloaded or in library, and archives it to completed history if both global and per-sub
+// auto-complete settings are enabled.
+func (s *Service) tryAutoArchiveIfCompleted(ctx context.Context, sub *MediaSubscription) bool {
+	if sub == nil {
+		return false
+	}
+	defaults, _ := s.GetDefaultSettings(ctx)
+	wasCompleted := sub.State == "completed"
+	if sub.Enabled && !wasCompleted {
+		if sub.MediaType == "movie" {
+			if s.isMovieCompleted(*sub) {
+				sub.State = "completed"
+			}
+		} else if s.isTVCompleted(*sub) {
+			sub.State = "completed"
+			sub.LackEpisodes = []int{}
+		}
+	}
+	if sub.State == "completed" && (sub.Enabled || wasCompleted) && sub.AutoComplete && defaults.AutoComplete {
+		if err := s.archiveCompleted(ctx, *sub); err != nil {
+			slog.Error("archive completed media subscription failed", "id", sub.ID, "name", sub.Name, "err", err)
+			return false
+		}
+		sub.Archived = true
+		return true
+	}
+	return false
 }
 
 // DeleteSubscription removes a media subscription by ID.
@@ -534,7 +700,6 @@ func (s *Service) CheckOneSubscription(ctx context.Context, id int64) (MediaSubs
 		return MediaSubscription{}, err
 	}
 
-	defaults, _ := s.GetDefaultSettings(ctx)
 	if sub.MediaType == "movie" {
 		if s.media != nil {
 			chk := s.media.CheckMovie(ctx, sub.TMDBID, sub.Name, sub.Year)
@@ -550,10 +715,8 @@ func (s *Service) CheckOneSubscription(ctx context.Context, id int64) (MediaSubs
 		}
 		sub.LastCheckAt = time.Now().Format(time.RFC3339)
 		sub.UpdatedAt = sub.LastCheckAt
-		if sub.State == "completed" && (sub.AutoComplete || defaults.AutoComplete) {
-			if aErr := s.archiveCompleted(ctx, sub); aErr == nil {
-				return sub, nil
-			}
+		if s.tryAutoArchiveIfCompleted(ctx, &sub) {
+			return sub, nil
 		}
 		if err := s.saveMediaSub(ctx, sub); err != nil {
 			return MediaSubscription{}, err
@@ -637,29 +800,10 @@ func (s *Service) CheckOneSubscription(ctx context.Context, id int64) (MediaSubs
 	if sub.Enabled && sub.State == "active" && (len(sub.LackEpisodes) > 0 || sub.OverEdition || sub.TotalEpisodes == 0) {
 		s.searchBuiltinIndexersForSub(ctx, &sub)
 	}
-	guardSmallTotal := !sub.ManualTotalEpisodes && sub.TotalEpisodes < 3 && sub.TMDBEpCheckCount < maxTMDBEpChecks
-	neededCount := sub.TotalEpisodes - startEp + 1
-	airedInRange := 0
-	for _, ep := range airedEps {
-		if ep >= startEp && (sub.TotalEpisodes <= 0 || ep <= sub.TotalEpisodes) {
-			airedInRange++
-		}
-	}
-	libInRange := 0
-	for ep := range libSet {
-		if ep >= startEp && (sub.TotalEpisodes <= 0 || ep <= sub.TotalEpisodes) {
-			libInRange++
-		}
-	}
-	if sub.MediaOnline && sub.TotalEpisodes > 0 && neededCount > 0 && !guardSmallTotal && airedInRange >= neededCount && libInRange >= neededCount && !sub.OverEdition && sub.State != "completed" {
-		sub.State = "completed"
-	}
 	sub.LastCheckAt = time.Now().Format(time.RFC3339)
 	sub.UpdatedAt = sub.LastCheckAt
-	if sub.State == "completed" && (sub.AutoComplete || defaults.AutoComplete) {
-		if aErr := s.archiveCompleted(ctx, sub); aErr == nil {
-			return sub, nil
-		}
+	if s.tryAutoArchiveIfCompleted(ctx, &sub) {
+		return sub, nil
 	}
 	if err := s.saveMediaSub(ctx, sub); err != nil {
 		return MediaSubscription{}, err
@@ -1387,12 +1531,27 @@ func (s *Service) RunRSSTask(ctx context.Context, id int64) (pushed int, err err
 
 		pushed++
 		s.recordRSSHistory(ctx, task, it.Title, it.Enclosure, mtype, tmdbID, season, episode, it.SizeBytes)
-		if matchedSub != nil && matchedSub.MediaType == "tv" && episode > 0 && !containsInt(matchedSub.DownloadedEpisodes, episode) {
-			matchedSub.DownloadedEpisodes = append(matchedSub.DownloadedEpisodes, episode)
-			sort.Ints(matchedSub.DownloadedEpisodes)
-			matchedSub.LackEpisodes = removeInt(matchedSub.LackEpisodes, episode)
-			matchedSub.UpdatedAt = time.Now().Format(time.RFC3339)
-			_ = s.saveMediaSub(ctx, *matchedSub)
+		if matchedSub != nil {
+			changed := false
+			if !containsString(matchedSub.DownloadedEnclosures, it.Enclosure) {
+				matchedSub.DownloadedEnclosures = append(matchedSub.DownloadedEnclosures, it.Enclosure)
+				if len(matchedSub.DownloadedEnclosures) > 500 {
+					matchedSub.DownloadedEnclosures = matchedSub.DownloadedEnclosures[len(matchedSub.DownloadedEnclosures)-500:]
+				}
+				changed = true
+			}
+			if matchedSub.MediaType == "tv" && episode > 0 && !containsInt(matchedSub.DownloadedEpisodes, episode) {
+				matchedSub.DownloadedEpisodes = append(matchedSub.DownloadedEpisodes, episode)
+				sort.Ints(matchedSub.DownloadedEpisodes)
+				matchedSub.LackEpisodes = removeInt(matchedSub.LackEpisodes, episode)
+				changed = true
+			}
+			if changed {
+				matchedSub.UpdatedAt = time.Now().Format(time.RFC3339)
+				if !s.tryAutoArchiveIfCompleted(ctx, matchedSub) {
+					_ = s.saveMediaSub(ctx, *matchedSub)
+				}
+			}
 		}
 		slog.Info("custom rss pushed torrent", "task", task.Name, "title", it.Title)
 	}
@@ -1487,7 +1646,15 @@ func (s *Service) RunDueTasks(ctx context.Context) int {
 	if err == nil {
 		defaults, _ := s.GetDefaultSettings(ctx)
 		for _, sub := range subs {
-			if ctx.Err() != nil || sub.State == "completed" {
+			if ctx.Err() != nil {
+				break
+			}
+			if sub.State == "completed" {
+				if sub.AutoComplete && defaults.AutoComplete {
+					if aErr := s.archiveCompleted(ctx, sub); aErr != nil {
+						slog.Error("scheduled archive completed media subscription failed", "id", sub.ID, "name", sub.Name, "err", aErr)
+					}
+				}
 				continue
 			}
 			interval := sub.IntervalMinutes

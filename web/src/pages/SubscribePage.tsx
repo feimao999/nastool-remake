@@ -412,6 +412,16 @@ export function SubscribePage() {
   })
 
   function syncUpdatedSub(updated: MediaSubscription, keepFilterInputs = false) {
+    if (updated.archived) {
+      detailDlgRef.current?.close()
+      setActiveSub(null)
+      setEditSub(null)
+      void qc.invalidateQueries({ queryKey: ['subscribe-items'] })
+      void qc.invalidateQueries({ queryKey: ['subscribe-completed-history'] })
+      void qc.invalidateQueries({ queryKey: ['subscribe-calendar'] })
+      void qc.invalidateQueries({ queryKey: ['subscribe-missing'] })
+      return
+    }
     setActiveSub(updated)
     setEditSub((prev) =>
       keepFilterInputs && prev
@@ -486,6 +496,10 @@ export function SubscribePage() {
     onSuccess: ({ saved, closeOnDone, label }) => {
       syncUpdatedSub(saved)
       void qc.invalidateQueries({ queryKey: ['subscribe-defaults'] })
+      if (saved.archived) {
+        flash(`《${saved.name}》已集齐并自动归档至「完结历史」`)
+        return
+      }
       if (closeOnDone) {
         detailDlgRef.current?.close()
       }
@@ -507,7 +521,12 @@ export function SubscribePage() {
       }),
     onSuccess: (saved) => {
       void qc.invalidateQueries({ queryKey: ['subscribe-items'] })
+      void qc.invalidateQueries({ queryKey: ['subscribe-completed-history'] })
       void qc.invalidateQueries({ queryKey: ['subscribe-calendar'] })
+      if (saved.archived) {
+        flash(`《${saved.name}》已集齐并自动归档至「完结历史」`)
+        return
+      }
       flash(`《${saved.name}》已切换为「${saved.enabled ? '订阅和下载' : '仅订阅'}」`)
     },
     onError: flashErr,
@@ -521,9 +540,11 @@ export function SubscribePage() {
       void qc.invalidateQueries({ queryKey: ['subscribe-completed-history'] })
       void qc.invalidateQueries({ queryKey: ['subscribe-calendar'] })
       flash(
-        res.state === 'completed'
-          ? `《${res.name}》已集齐并完成检查`
-          : `已刷新《${res.name}》媒体库与缺集状态`,
+        res.archived
+          ? `《${res.name}》已集齐并自动归档至「完结历史」`
+          : res.state === 'completed'
+            ? `《${res.name}》已集齐并完成检查`
+            : `已刷新《${res.name}》媒体库与缺集状态`,
       )
     },
     onError: flashErr,
@@ -591,6 +612,10 @@ export function SubscribePage() {
         syncUpdatedSub(res.subscription, true)
       }
       void qc.invalidateQueries({ queryKey: ['rss-history'] })
+      if (res.subscription?.archived) {
+        flash(`已推送下载，《${res.subscription.name}》已集齐并自动归档至「完结历史」`)
+        return
+      }
       flash(`已推送下载：${item.title}`)
     },
     onError: flashErr,
@@ -611,6 +636,10 @@ export function SubscribePage() {
       if (res.subscription) {
         syncUpdatedSub(res.subscription, true)
       }
+      if (res.subscription?.archived) {
+        flash(`《${res.subscription.name}》已集齐并自动归档至「完结历史」`)
+        return
+      }
       flash('分集下载状态已更新')
     },
     onError: flashErr,
@@ -624,14 +653,23 @@ export function SubscribePage() {
         body: JSON.stringify({
           ...activeSub,
           season: seasonNum,
+          startEpisode: 0,
+          totalEpisodes: 0,
+          manualTotalOverride: false,
           enabledOverride: activeSub.enabled,
           autoCompleteOverride: activeSub.autoComplete,
         }),
       })
     },
     onSuccess: (saved) => {
+      setInspectSeason(saved.season || 1)
       syncUpdatedSub(saved)
-      flash(`已将当前订阅季切换为第 ${saved.season} 季`)
+      void qc.invalidateQueries({ queryKey: ['subscribe-preview', saved.id] })
+      const epInfo =
+        (saved.startEpisode ?? 1) > 1
+          ? `起始第 ${saved.startEpisode} 集 / 共 ${saved.totalEpisodes} 集`
+          : `共 ${saved.totalEpisodes} 集`
+      flash(`已将当前订阅季切换为第 ${saved.season} 季（${epInfo}）`)
     },
     onError: flashErr,
   })

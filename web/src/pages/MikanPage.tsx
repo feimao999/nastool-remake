@@ -465,9 +465,14 @@ export function MikanPage() {
       void qc.invalidateQueries({ queryKey: ['mikan-subs'] })
       void qc.invalidateQueries({ queryKey: ['mikan-missing', updated.id] })
       void qc.invalidateQueries({ queryKey: ['mikan-tmdb-episodes', updated.id] })
+      void qc.invalidateQueries({ queryKey: ['mikan-preview', updated.id] })
       void qc.invalidateQueries({ queryKey: ['subscribe-calendar'] })
+      const epInfo =
+        (updated.startEpisode ?? 1) > 1
+          ? `起始第 ${updated.startEpisode} 集 / 共 ${updated.totalEpisodes} 集`
+          : `共 ${updated.totalEpisodes} 集`
       flash(
-        `已重新匹配 TMDB：《${updated.name}》S${String(updated.season).padStart(2, '0')}（共 ${updated.totalEpisodes} 集）`,
+        `已重新匹配 TMDB：《${updated.name}》S${String(updated.season).padStart(2, '0')}（${epInfo}）`,
       )
     },
     onError: flashErr,

@@ -3,6 +3,7 @@ package subscribe
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -767,5 +768,195 @@ func TestSubscribeMissingSeasonFallbackSpecialsAndSiblingMerge(t *testing.T) {
 	}
 	if repS0.Season != 0 || len(repS0.Episodes) != 1 || repS0.Episodes[0].Name != "特别篇 OVA" || !repS0.Episodes[0].InLibrary {
 		t.Fatalf("expected S00 Specials in Emby library, got %+v", repS0)
+	}
+}
+
+func TestSubscribeSetSeasonAndAutoArchiveParity(t *testing.T) {
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	tmdbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/tv/9901":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": 9901, "name": "并季测试剧", "first_air_date": "2026-01-01",
+				"seasons": []map[string]any{
+					{"season_number": 1, "name": "第 1 季", "episode_count": 24, "air_date": "2026-01-01"},
+				},
+			})
+		case "/tv/9901/season/1":
+			eps := make([]map[string]any, 0, 24)
+			for i := 1; i <= 12; i++ {
+				eps = append(eps, map[string]any{"episode_number": i, "name": "Ep", "air_date": fmt.Sprintf("2026-01-%02d", i)})
+			}
+			for i := 13; i <= 24; i++ {
+				eps = append(eps, map[string]any{"episode_number": i, "name": "Ep", "air_date": fmt.Sprintf("2026-10-%02d", i-12)})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "第 1 季", "episodes": eps})
+		case "/tv/9902":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": 9902, "name": "多季测试剧", "first_air_date": "2025-01-01",
+				"seasons": []map[string]any{
+					{"season_number": 1, "name": "第 1 季", "episode_count": 24, "air_date": "2025-01-01"},
+					{"season_number": 2, "name": "第 2 季", "episode_count": 10, "air_date": "2026-01-01"},
+				},
+			})
+		case "/tv/9902/season/2":
+			eps := make([]map[string]any, 0, 10)
+			for i := 1; i <= 10; i++ {
+				eps = append(eps, map[string]any{"episode_number": i, "name": "Ep", "air_date": "2026-01-01"})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "第 2 季", "episodes": eps})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer tmdbSrv.Close()
+
+	ctx := context.Background()
+	_ = database.SetConfig(ctx, "system.basic", map[string]any{"tmdbKey": "test-key"})
+	recSvc := recognizer.NewService(database)
+	recSvc.SetTMDBBaseURL(tmdbSrv.URL)
+	svc := NewService(database, recSvc, nil, nil)
+
+	// 1. Set subscribed season S02 -> S01 (merged cour with 75d gap at E13):
+	// must auto-update TotalEpisodes=24, StartEpisode=13, LackEpisodes=[13..24].
+	subMerged, err := svc.CreateSubscription(ctx, MediaSubscription{
+		MediaType:     "tv",
+		Name:          "并季测试剧",
+		TMDBID:        9901,
+		Season:        2,
+		TotalEpisodes: 12,
+	})
+	if err != nil {
+		t.Fatalf("create subMerged: %v", err)
+	}
+	unlock := false
+	subMerged.Season = 1
+	subMerged.StartEpisode = 0
+	subMerged.TotalEpisodes = 0
+	subMerged.ManualTotalOverride = &unlock
+	switched, err := svc.UpdateSubscription(ctx, subMerged.ID, subMerged)
+	if err != nil {
+		t.Fatalf("switch season S02->S01: %v", err)
+	}
+	if switched.Season != 1 || switched.TotalEpisodes != 24 || switched.StartEpisode != 13 || len(switched.LackEpisodes) != 12 || switched.LackEpisodes[0] != 13 {
+		t.Fatalf("expected S01 total=24 start=13 lack=13..24, got %+v", switched)
+	}
+
+	// 2. Switch to an independent S02 (10 eps): resets StartEpisode=1 and TotalEpisodes=10.
+	subMulti, err := svc.CreateSubscription(ctx, MediaSubscription{
+		MediaType:     "tv",
+		Name:          "多季测试剧",
+		TMDBID:        9902,
+		Season:        1,
+		StartEpisode:  13,
+		TotalEpisodes: 24,
+	})
+	if err != nil {
+		t.Fatalf("create subMulti: %v", err)
+	}
+	subMulti.Season = 2
+	subMulti.StartEpisode = 0
+	subMulti.TotalEpisodes = 0
+	subMulti.ManualTotalOverride = &unlock
+	switchedMulti, err := svc.UpdateSubscription(ctx, subMulti.ID, subMulti)
+	if err != nil {
+		t.Fatalf("switch season S01->S02: %v", err)
+	}
+	if switchedMulti.Season != 2 || switchedMulti.TotalEpisodes != 10 || switchedMulti.StartEpisode != 1 {
+		t.Fatalf("expected S02 total=10 start=1, got %+v", switchedMulti)
+	}
+
+	// 3. Enabled TV sub auto-archives immediately once downloaded episodes cover [start..total] WITHOUT Emby online.
+	autoOn := true
+	enOn := true
+	subAuto, err := svc.CreateSubscription(ctx, MediaSubscription{
+		MediaType:            "tv",
+		Name:                 "手动下载自动归档剧",
+		Season:               1,
+		TotalEpisodes:        3,
+		EnabledOverride:      &enOn,
+		AutoCompleteOverride: &autoOn,
+	})
+	if err != nil {
+		t.Fatalf("create subAuto: %v", err)
+	}
+	for _, ep := range []int{1, 2} {
+		if m, err := svc.MarkEpisodeState(ctx, subAuto.ID, "mark_downloaded", ep); err != nil || m.Archived {
+			t.Fatalf("mark ep %d should not archive yet: %+v err=%v", ep, m, err)
+		}
+	}
+	done, err := svc.MarkEpisodeState(ctx, subAuto.ID, "mark_downloaded", 3)
+	if err != nil || !done.Archived || done.State != "completed" {
+		t.Fatalf("expected immediate auto-archive on final episode, got %+v err=%v", done, err)
+	}
+	if _, err := svc.GetSubscription(ctx, subAuto.ID); err == nil {
+		t.Fatalf("expected archived subscription to be removed from media_subscriptions")
+	}
+	hist, err := svc.ListCompletedHistory(ctx, 20)
+	if err != nil || len(hist) != 1 || hist[0].Name != "手动下载自动归档剧" {
+		t.Fatalf("expected archived item in completed history, got %+v err=%v", hist, err)
+	}
+
+	// 4. Per-sub AutoComplete=false must prevent auto-archive even when global AutoComplete=true;
+	// turning it back to true triggers archive immediately.
+	autoOff := false
+	subManual, err := svc.CreateSubscription(ctx, MediaSubscription{
+		MediaType:            "tv",
+		Name:                 "单条关归档剧",
+		Season:               1,
+		TotalEpisodes:        3,
+		EnabledOverride:      &enOn,
+		AutoCompleteOverride: &autoOff,
+	})
+	if err != nil {
+		t.Fatalf("create subManual: %v", err)
+	}
+	markedAll, err := svc.MarkEpisodeState(ctx, subManual.ID, "mark_all_downloaded", 0)
+	if err != nil || markedAll.Archived || markedAll.State != "completed" {
+		t.Fatalf("expected completed but NOT archived when per-sub autoComplete=false, got %+v err=%v", markedAll, err)
+	}
+	markedAll.AutoCompleteOverride = &autoOn
+	reEnabled, err := svc.UpdateSubscription(ctx, subManual.ID, markedAll)
+	if err != nil || !reEnabled.Archived {
+		t.Fatalf("expected re-enabling autoComplete on completed sub to archive immediately, got %+v err=%v", reEnabled, err)
+	}
+
+	// 5. Subscribe-only (enabled=false) must NOT auto-archive accidentally.
+	enOff := false
+	subOnly, err := svc.CreateSubscription(ctx, MediaSubscription{
+		MediaType:            "tv",
+		Name:                 "仅订阅剧",
+		Season:               1,
+		TotalEpisodes:        3,
+		EnabledOverride:      &enOff,
+		AutoCompleteOverride: &autoOn,
+	})
+	if err != nil {
+		t.Fatalf("create subOnly: %v", err)
+	}
+	markedOnly, err := svc.MarkEpisodeState(ctx, subOnly.ID, "mark_all_downloaded", 0)
+	if err != nil || markedOnly.Archived {
+		t.Fatalf("expected subscribe-only item NOT to auto-archive, got %+v err=%v", markedOnly, err)
+	}
+
+	// 6. RunDueTasks must sweep pre-existing state='completed' rows when auto-archive is enabled.
+	subStuck, err := svc.CreateSubscription(ctx, MediaSubscription{
+		MediaType:            "movie",
+		Name:                 "卡住的已完成电影",
+		EnabledOverride:      &enOn,
+		AutoCompleteOverride: &autoOn,
+	})
+	if err != nil {
+		t.Fatalf("create subStuck: %v", err)
+	}
+	_, _ = database.SQL().ExecContext(ctx, `UPDATE media_subscriptions SET state = 'completed', auto_complete = 1 WHERE id = ?`, subStuck.ID)
+	svc.RunDueTasks(ctx)
+	if _, err := svc.GetSubscription(ctx, subStuck.ID); err == nil {
+		t.Fatalf("expected RunDueTasks to archive stuck state='completed' subscription")
 	}
 }

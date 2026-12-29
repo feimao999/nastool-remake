@@ -473,6 +473,9 @@ func (s *Service) BatchAction(ctx context.Context, ids []string, action string) 
 }
 
 // RescrapeTMDB refreshes a subscription's TMDB metadata, episode count, poster, and air weekday.
+// When switching seasons (e.g. clicking "设为订阅季"), it also updates totalEpisodes to the target
+// season and computes the appropriate startEpisode and episode offset cache across split-cour /
+// merged-season / continuous-numbering scenarios.
 func (s *Service) RescrapeTMDB(ctx context.Context, id string, tmdbID, season int) (Subscription, error) {
 	sub, err := s.GetSubscription(ctx, id)
 	if err != nil {
@@ -485,11 +488,13 @@ func (s *Service) RescrapeTMDB(ctx context.Context, id string, tmdbID, season in
 	if strings.TrimSpace(tmdbKey) == "" {
 		return Subscription{}, errors.New("请先在系统设置中配置 TMDB API Key")
 	}
+
+	oldSeason := maxInt(sub.Season, 1)
+	oldTMDBID := sub.TMDBID
+	oldCachedOffset := sub.CachedEpOffset
+
 	if season <= 0 {
-		season = sub.Season
-		if season <= 0 {
-			season = 1
-		}
+		season = oldSeason
 	}
 
 	var info *recognizer.TMDBInfo
@@ -515,6 +520,8 @@ func (s *Service) RescrapeTMDB(ctx context.Context, id string, tmdbID, season in
 		}
 	}
 
+	seasonChanged := (season != oldSeason) || (oldTMDBID > 0 && info.ID != oldTMDBID)
+
 	sub.TMDBID = info.ID
 	if info.Title != "" {
 		sub.Name = info.Title
@@ -533,11 +540,18 @@ func (s *Service) RescrapeTMDB(ctx context.Context, id string, tmdbID, season in
 		sub.BackdropURL = tmdbPosterProxyURL(info.BackdropPath)
 	}
 
-	if detail, derr := s.recognizer.TMDB().GetSeasonDetail(ctx, tmdbKey, proxyURL, info.ID, season); derr == nil && detail != nil {
+	if seasonChanged {
+		// Switching seasons or TMDB ID invalidates the previous season's manual episode lock.
+		sub.ManualTotalEpisodes = false
+	}
+
+	var detail *recognizer.SeasonDetail
+	if d, derr := s.recognizer.TMDB().GetSeasonDetail(ctx, tmdbKey, proxyURL, info.ID, season); derr == nil && d != nil {
+		detail = d
 		if detail.PosterPath != "" {
 			sub.PosterURL = tmdbPosterProxyURL(detail.PosterPath)
 		}
-		if !sub.ManualTotalEpisodes && detail.TotalEpisodes > 0 {
+		if (!sub.ManualTotalEpisodes || seasonChanged) && detail.TotalEpisodes > 0 {
 			sub.TotalEpisodes = detail.TotalEpisodes
 		}
 		if wd := parseWeekday(detail.AirDate); wd >= 0 {
@@ -545,18 +559,18 @@ func (s *Service) RescrapeTMDB(ctx context.Context, id string, tmdbID, season in
 		} else if wd := parseWeekday(info.ReleaseDate); wd >= 0 {
 			sub.AirWeekday = wd
 		}
-		if sub.StartEpisode <= 1 && !sub.DisableOffset {
-			if courPart := detectSplitCourPart(sub.RawName, sub.Name); courPart >= 2 {
-				if gapOffset := recognizer.InferOffsetFromAirDateGaps(detail.Episodes, courPart); gapOffset > 0 {
-					sub.StartEpisode = gapOffset + 1
-				}
-			}
+	} else {
+		if seasonChanged {
+			sub.TotalEpisodes = 0
 		}
-	} else if wd := parseWeekday(info.ReleaseDate); wd >= 0 {
-		sub.AirWeekday = wd
+		if wd := parseWeekday(info.ReleaseDate); wd >= 0 {
+			sub.AirWeekday = wd
+		}
 	}
 
 	sub.CachedEpOffset = nil
+	s.recomputeSeasonStartAndOffset(ctx, &sub, info, detail, oldSeason, oldTMDBID, oldCachedOffset, seasonChanged)
+
 	if !sub.ManualTotalEpisodes {
 		sub.TMDBEpCheckCount = 1
 		sub.NextTMDBEpCheckTS = time.Now().Add(tmdbEpCheckInterval).Unix()
@@ -569,6 +583,175 @@ func (s *Service) RescrapeTMDB(ctx context.Context, id string, tmdbID, season in
 		return Subscription{}, err
 	}
 	return sub, nil
+}
+
+// inspectFeedRawEpisodeBounds fetches the subscription's RSS feed (best-effort) and extracts
+// the min/max raw episode numbers and up to 3 sample titles, ignoring recaps and batch packs.
+func (s *Service) inspectFeedRawEpisodeBounds(ctx context.Context, rssURL string, targetSeason int) (minEp, maxEp int, samples []string) {
+	if strings.TrimSpace(rssURL) == "" {
+		return 0, 0, nil
+	}
+	defaults, _ := s.GetDefaultSettings(ctx)
+	proxyURL := s.effectiveProxy(ctx, defaults)
+	targetURL := ResolveRSSURL(rssURL, defaults.MikanDomain)
+	fetchCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	feed, err := rss.FetchXML(fetchCtx, targetURL, proxyURL)
+	if err != nil || len(feed.Items) == 0 {
+		return 0, 0, nil
+	}
+	for _, it := range feed.Items {
+		if IsRecapEpisode(it.Title) || IsBatchOrCollection(it.Title) {
+			continue
+		}
+		_, ep := ExtractEpisode(it.Title, targetSeason)
+		if ep <= 0 {
+			continue
+		}
+		if minEp == 0 || ep < minEp {
+			minEp = ep
+		}
+		if ep > maxEp {
+			maxEp = ep
+		}
+		if len(samples) < 3 {
+			samples = append(samples, it.Title)
+		}
+	}
+	return minEp, maxEp, samples
+}
+
+func tmdbHasSeason(info *recognizer.TMDBInfo, seasonNum int) bool {
+	if info == nil || seasonNum <= 0 {
+		return false
+	}
+	for _, ss := range info.Seasons {
+		if ss.SeasonNumber == seasonNum && ss.EpisodeCount > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// recomputeSeasonStartAndOffset aligns StartEpisode and CachedEpOffset after rescraping or
+// switching the subscribed season, handling merged-season Part 2/3 (both renumbered 01..12 and
+// continuous 13..24), multi-season absolute numbering, and normal independent season switches.
+func (s *Service) recomputeSeasonStartAndOffset(
+	ctx context.Context,
+	sub *Subscription,
+	info *recognizer.TMDBInfo,
+	detail *recognizer.SeasonDetail,
+	oldSeason, oldTMDBID int,
+	oldCachedOffset *CachedEpOffset,
+	seasonChanged bool,
+) {
+	if sub == nil {
+		return
+	}
+	if sub.DisableOffset {
+		if seasonChanged {
+			sub.StartEpisode = 1
+		}
+		return
+	}
+
+	season := maxInt(sub.Season, 1)
+	sameShow := oldTMDBID == 0 || oldTMDBID == sub.TMDBID
+	minRawEp, _, sampleTitles := s.inspectFeedRawEpisodeBounds(ctx, sub.RSSURL, season)
+
+	// Determine whether this switch/rescrape represents a split-cour / merged-season part (partIdx >= 2).
+	partIdx := detectSplitCourPart(append([]string{sub.RawName, sub.Name}, sampleTitles...)...)
+	mergedFallback := false
+	if sameShow && oldSeason > season {
+		// Switching from a higher season number down to a lower TMDB season (e.g. S02 -> S01 when
+		// TMDB merged Part 2 into S01, or S03 -> S02 when TMDB merged S02 Part 2 into S02).
+		if !tmdbHasSeason(info, oldSeason) {
+			mergedFallback = true
+			if cand := oldSeason - season + 1; cand > partIdx {
+				partIdx = cand
+			}
+		} else if partIdx < 2 && detail != nil && minRawEp > 1 && recognizer.HasAirDateGapAtEpisode(detail.Episodes, minRawEp) {
+			mergedFallback = true
+			if cand := oldSeason - season + 1; cand > partIdx {
+				partIdx = cand
+			}
+		}
+	}
+
+	if partIdx >= 2 {
+		sample := firstNonEmpty(sub.RawName, sub.Name)
+		if len(sampleTitles) > 0 && strings.TrimSpace(sample) == "" {
+			sample = sampleTitles[0]
+		}
+		offset := 0
+		if s.recognizer != nil && info != nil {
+			offset = s.recognizer.ResolveSeasonPartOffset(ctx, info, season, partIdx, sample)
+		}
+		if offset <= 0 && detail != nil {
+			offset = recognizer.InferOffsetFromAirDateGaps(detail.Episodes, partIdx)
+		}
+		if offset <= 0 && sameShow && oldCachedOffset != nil && oldCachedOffset.TMDBID == sub.TMDBID && oldCachedOffset.Offset > 0 {
+			offset = oldCachedOffset.Offset
+		}
+
+		if offset > 0 {
+			candStart := offset + 1
+			if sub.TotalEpisodes <= 0 || candStart <= sub.TotalEpisodes {
+				if seasonChanged || sub.StartEpisode <= 1 {
+					sub.StartEpisode = candStart
+				}
+			} else if seasonChanged {
+				sub.StartEpisode = 1
+			}
+			// Preserve positive offset cache ONLY when the RSS feed itself uses restarted numbering (e.g. 01..12);
+			// when the feed already uses continuous numbering (e.g. 13..24), keep cache nil to prevent double-offset.
+			if minRawEp > 0 && minRawEp <= offset {
+				sub.CachedEpOffset = &CachedEpOffset{
+					TMDBID: sub.TMDBID,
+					Season: season,
+					Offset: offset,
+				}
+			}
+			return
+		}
+
+		// No TMDB air-date gap / AI offset found (e.g. consecutive broadcast with <75d hiatus),
+		// but feed already uses continuous numbering inside the target season's range (e.g. 13..17 of 24).
+		if mergedFallback && minRawEp > 1 && (sub.TotalEpisodes <= 0 || minRawEp <= sub.TotalEpisodes) {
+			sub.StartEpisode = minRawEp
+			return
+		}
+		if seasonChanged {
+			sub.StartEpisode = 1
+		}
+		return
+	}
+
+	// Non-split-cour cases:
+	// 1. Direction A: TMDB splits seasons (e.g. S01=12, S02=12) while feed uses continuous absolute numbers (13..24).
+	if season >= 2 && info != nil {
+		prevTotal := recognizer.PrevRegularSeasonEpisodes(info.Seasons, season)
+		if prevTotal > 0 && minRawEp > prevTotal && (sub.TotalEpisodes <= 0 || minRawEp-prevTotal <= sub.TotalEpisodes) {
+			if seasonChanged {
+				sub.StartEpisode = 1
+			}
+			// Leave CachedEpOffset nil so MapEpisodeWithTMDBSeasons Direction A subtracts prevTotal cleanly.
+			return
+		}
+	}
+
+	// 2. Feed starts cleanly at an air-date hiatus boundary within the target season.
+	if minRawEp > 1 && detail != nil && (sub.TotalEpisodes <= 0 || minRawEp <= sub.TotalEpisodes) && recognizer.HasAirDateGapAtEpisode(detail.Episodes, minRawEp) {
+		if seasonChanged || sub.StartEpisode <= 1 {
+			sub.StartEpisode = minRawEp
+		}
+		return
+	}
+
+	// 3. Normal independent season switch: reset StartEpisode back to 1 so an older season's start doesn't leak.
+	if seasonChanged {
+		sub.StartEpisode = 1
+	}
 }
 
 func buildFeedBatchStats(items []rss.Item, subSeason int) *recognizer.BatchSeasonStats {
@@ -616,7 +799,16 @@ func (s *Service) applyEpisodeOffset(ctx context.Context, sub *Subscription, sea
 		return sea, ep
 	}
 	if sub.CachedEpOffset != nil && sub.CachedEpOffset.TMDBID == sub.TMDBID && sub.CachedEpOffset.Season == sub.Season {
-		return ApplyOffset(sea, ep, sub.CachedEpOffset.Offset, false)
+		off := sub.CachedEpOffset.Offset
+		// Guard against double-offset if feed mixes continuous numbering (> off) with a positive offset cache.
+		if off > 0 && ep > off && (sub.TotalEpisodes <= 0 || ep+off > sub.TotalEpisodes) {
+			return sea, ep
+		}
+		// Guard against underflow if feed already uses season-relative numbering with a negative offset cache.
+		if off < 0 && ep+off <= 0 {
+			return sea, ep
+		}
+		return ApplyOffset(sea, ep, off, false)
 	}
 	if s.recognizer != nil && sub.TMDBID > 0 {
 		var batchStats *recognizer.BatchSeasonStats

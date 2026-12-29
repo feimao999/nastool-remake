@@ -86,6 +86,7 @@ type MediaSubscription struct {
 	InLibrary       bool   `json:"inLibrary"`
 	LibraryPlayURL  string `json:"libraryPlayUrl,omitempty"`
 	LibraryEpisodes []int  `json:"libraryEpisodes,omitempty"`
+	Archived        bool   `json:"archived,omitempty"`
 }
 
 // CompletedHistoryItem records an archived completed movie/TV subscription.

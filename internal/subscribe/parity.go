@@ -538,15 +538,16 @@ func (s *Service) DownloadIndexerItem(ctx context.Context, id int64, enclosure, 
 		}
 	}
 	sub.UpdatedAt = time.Now().Format(time.RFC3339)
-	if err := s.saveMediaSub(ctx, sub); err != nil {
-		return MediaSubscription{}, err
-	}
-
 	taskLabel := "手动搜索下载"
 	if strings.TrimSpace(siteName) != "" {
 		taskLabel = "手动下载:" + strings.TrimSpace(siteName)
 	}
 	s.recordRSSHistory(ctx, RSSTask{ID: 0, Name: taskLabel}, title, enclosure, sub.MediaType, sub.TMDBID, sub.Season, epNum, sizeBytes)
+	if !s.tryAutoArchiveIfCompleted(ctx, &sub) {
+		if err := s.saveMediaSub(ctx, sub); err != nil {
+			return MediaSubscription{}, err
+		}
+	}
 	return sub, nil
 }
 
@@ -600,8 +601,10 @@ func (s *Service) MarkEpisodeState(ctx context.Context, id int64, action string,
 		return MediaSubscription{}, fmt.Errorf("不支持的标记动作：%s", action)
 	}
 	sub.UpdatedAt = time.Now().Format(time.RFC3339)
-	if err := s.saveMediaSub(ctx, sub); err != nil {
-		return MediaSubscription{}, err
+	if !s.tryAutoArchiveIfCompleted(ctx, &sub) {
+		if err := s.saveMediaSub(ctx, sub); err != nil {
+			return MediaSubscription{}, err
+		}
 	}
 	return sub, nil
 }

@@ -3,6 +3,7 @@ package mikan
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -567,5 +568,214 @@ func TestTMDBSeasonFallbackSpecialsAndMultiSeasonLibraryCheck(t *testing.T) {
 	}
 	if repS0.Season != 0 || repS0.LibraryCount != 1 || repS0.DownloadedCount != 1 || len(repS0.MissingEpisodes) != 0 {
 		t.Fatalf("expected S00 report (E01 in Emby, E02 downloaded, 0 missing), got %+v", repS0)
+	}
+}
+
+func TestRescrapeSetSeasonUpdatesStartAndTotalAcrossOffsets(t *testing.T) {
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	// Mock TMDB covering:
+	// - Show 278043: merged S01 (24 eps) with >=75d air-date gap between E12 and E13 (no S02)
+	// - Show 278044: merged S01 (24 eps) consecutive weekly air dates (no >=75d gap, no S02)
+	// - Show 278045: split S01 (12 eps) + S02 (12 eps)
+	tmdbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/tv/278043":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": 278043, "name": "正相反的你与我", "first_air_date": "2026-01-11",
+				"seasons": []map[string]any{
+					{"season_number": 1, "name": "第 1 季", "episode_count": 24, "air_date": "2026-01-11"},
+				},
+			})
+		case "/tv/278043/season/1":
+			eps := make([]map[string]any, 0, 24)
+			for i := 1; i <= 12; i++ {
+				eps = append(eps, map[string]any{"episode_number": i, "name": fmt.Sprintf("E%02d", i), "air_date": fmt.Sprintf("2026-01-%02d", i)})
+			}
+			for i := 13; i <= 24; i++ {
+				eps = append(eps, map[string]any{"episode_number": i, "name": fmt.Sprintf("E%02d", i), "air_date": fmt.Sprintf("2026-10-%02d", i-12)})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "第 1 季", "air_date": "2026-01-11", "episodes": eps})
+		case "/tv/278044":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": 278044, "name": "连播两季番", "first_air_date": "2026-01-01",
+				"seasons": []map[string]any{
+					{"season_number": 1, "name": "第 1 季", "episode_count": 24, "air_date": "2026-01-01"},
+				},
+			})
+		case "/tv/278044/season/1":
+			eps := make([]map[string]any, 0, 24)
+			for i := 1; i <= 24; i++ {
+				eps = append(eps, map[string]any{"episode_number": i, "name": fmt.Sprintf("E%02d", i), "air_date": "2026-01-01"})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "第 1 季", "air_date": "2026-01-01", "episodes": eps})
+		case "/tv/278045":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": 278045, "name": "独立多季番", "first_air_date": "2025-01-01",
+				"seasons": []map[string]any{
+					{"season_number": 1, "name": "第 1 季", "episode_count": 12, "air_date": "2025-01-01"},
+					{"season_number": 2, "name": "第 2 季", "episode_count": 12, "air_date": "2026-01-01"},
+				},
+			})
+		case "/tv/278045/season/1", "/tv/278045/season/2":
+			eps := make([]map[string]any, 0, 12)
+			for i := 1; i <= 12; i++ {
+				eps = append(eps, map[string]any{"episode_number": i, "name": fmt.Sprintf("E%02d", i), "air_date": "2026-01-01"})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "季", "air_date": "2026-01-01", "episodes": eps})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer tmdbSrv.Close()
+
+	rssSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		switch r.URL.Path {
+		case "/rss/continuous":
+			_, _ = w.Write([]byte(`<?xml version="1.0"?><rss version="2.0"><channel><title>Continuous</title>
+				<item><title>[LoliHouse] 相反的你和我 - 13 [1080p]</title><enclosure url="https://dl.test/13.torrent" length="1000"/></item>
+				<item><title>[LoliHouse] 相反的你和我 - 14 [1080p]</title><enclosure url="https://dl.test/14.torrent" length="1000"/></item>
+			</channel></rss>`))
+		case "/rss/restarted":
+			_, _ = w.Write([]byte(`<?xml version="1.0"?><rss version="2.0"><channel><title>Restarted</title>
+				<item><title>[LoliHouse] 相反的你和我 - 01 [1080p]</title><enclosure url="https://dl.test/01.torrent" length="1000"/></item>
+				<item><title>[LoliHouse] 相反的你和我 - 02 [1080p]</title><enclosure url="https://dl.test/02.torrent" length="1000"/></item>
+			</channel></rss>`))
+		case "/rss/normal":
+			_, _ = w.Write([]byte(`<?xml version="1.0"?><rss version="2.0"><channel><title>Normal</title>
+				<item><title>[LoliHouse] 独立多季番 - 01 [1080p]</title><enclosure url="https://dl.test/n01.torrent" length="1000"/></item>
+			</channel></rss>`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer rssSrv.Close()
+
+	ctx := context.Background()
+	_ = database.SetConfig(ctx, "system.basic", map[string]any{"tmdbKey": "test-key"})
+	_ = database.SetConfig(ctx, "ai.config", map[string]any{"smartEpisodeOffset": true})
+
+	recSvc := recognizer.NewService(database)
+	recSvc.SetTMDBBaseURL(tmdbSrv.URL)
+	svc := NewService(database, recSvc, nil, nil)
+
+	insertSub := func(sub Subscription) Subscription {
+		t.Helper()
+		if sub.EpisodeVersions == nil {
+			sub.EpisodeVersions = map[string]int{}
+		}
+		if sub.FailedEnclosures == nil {
+			sub.FailedEnclosures = map[string]int{}
+		}
+		if err := svc.insertSubscription(ctx, sub); err != nil {
+			t.Fatalf("insertSub %s: %v", sub.ID, err)
+		}
+		return sub
+	}
+
+	// Case A: Merged S01 + continuous Part 2 RSS (13..14), originally subscribed as S02 with manual total=12.
+	// Clicking "设为订阅季 (S01)" must set Season=1, TotalEpisodes=24, StartEpisode=13, CachedEpOffset=nil (no double offset!).
+	subA := insertSub(Subscription{
+		ID:                  "sub_a",
+		RSSURL:              rssSrv.URL + "/rss/continuous",
+		Name:                "正相反的你与我",
+		TMDBID:              278043,
+		Season:              2,
+		StartEpisode:        1,
+		TotalEpisodes:       12,
+		ManualTotalEpisodes: true,
+	})
+	resA, err := svc.RescrapeTMDB(ctx, subA.ID, 278043, 1)
+	if err != nil {
+		t.Fatalf("RescrapeTMDB subA: %v", err)
+	}
+	if resA.Season != 1 || resA.TotalEpisodes != 24 || resA.StartEpisode != 13 || resA.ManualTotalEpisodes {
+		t.Fatalf("Case A expected S01 total=24 start=13 autoTotal, got %+v", resA)
+	}
+	if resA.CachedEpOffset != nil {
+		t.Fatalf("Case A continuous feed must NOT cache +12 offset (would double-offset 13->25), got %+v", resA.CachedEpOffset)
+	}
+	prevA, err := svc.FetchRSSPreview(ctx, resA.ID, nil)
+	if err != nil || len(prevA) != 2 || prevA[0].EpisodeKey != "S01E13" {
+		t.Fatalf("Case A preview expected S01E13, got %+v err=%v", prevA, err)
+	}
+
+	// Case B: Merged S01 + restarted Part 2 RSS (01..02, no S02 label), originally S02.
+	// Clicking "设为订阅季 (S01)" must set Season=1, TotalEpisodes=24, StartEpisode=13 AND preserve +12 CachedEpOffset so 01->S01E13!
+	subB := insertSub(Subscription{
+		ID:            "sub_b",
+		RSSURL:        rssSrv.URL + "/rss/restarted",
+		Name:          "正相反的你与我",
+		TMDBID:        278043,
+		Season:        2,
+		StartEpisode:  1,
+		TotalEpisodes: 0,
+	})
+	resB, err := svc.RescrapeTMDB(ctx, subB.ID, 278043, 1)
+	if err != nil {
+		t.Fatalf("RescrapeTMDB subB: %v", err)
+	}
+	if resB.Season != 1 || resB.TotalEpisodes != 24 || resB.StartEpisode != 13 {
+		t.Fatalf("Case B expected S01 total=24 start=13, got %+v", resB)
+	}
+	if resB.CachedEpOffset == nil || resB.CachedEpOffset.Offset != 12 || resB.CachedEpOffset.Season != 1 {
+		t.Fatalf("Case B restarted feed must keep CachedEpOffset=+12 for S01, got %+v", resB.CachedEpOffset)
+	}
+	prevB, err := svc.FetchRSSPreview(ctx, resB.ID, nil)
+	if err != nil || len(prevB) != 2 || prevB[0].EpisodeKey != "S01E13" || prevB[1].EpisodeKey != "S01E14" {
+		t.Fatalf("Case B preview expected S01E13/S01E14, got %+v err=%v", prevB, err)
+	}
+
+	// Case C: Merged S01 WITHOUT >=75d air-date gap, continuous RSS (13..14), originally S02 -> S01 falls back to RSS minEp=13.
+	subC := insertSub(Subscription{
+		ID:           "sub_c",
+		RSSURL:       rssSrv.URL + "/rss/continuous",
+		Name:         "连播两季番",
+		TMDBID:       278044,
+		Season:       2,
+		StartEpisode: 1,
+	})
+	resC, err := svc.RescrapeTMDB(ctx, subC.ID, 278044, 1)
+	if err != nil {
+		t.Fatalf("RescrapeTMDB subC: %v", err)
+	}
+	if resC.Season != 1 || resC.TotalEpisodes != 24 || resC.StartEpisode != 13 {
+		t.Fatalf("Case C expected S01 total=24 start=13 from continuous RSS, got %+v", resC)
+	}
+
+	// Case D: Switching from StartEpisode=13 to an independent S02 (12 eps) must reset StartEpisode=1 and TotalEpisodes=12.
+	subD := insertSub(Subscription{
+		ID:            "sub_d",
+		RSSURL:        rssSrv.URL + "/rss/normal",
+		Name:          "独立多季番",
+		TMDBID:        278045,
+		Season:        1,
+		StartEpisode:  13,
+		TotalEpisodes: 24,
+	})
+	resD, err := svc.RescrapeTMDB(ctx, subD.ID, 278045, 2)
+	if err != nil {
+		t.Fatalf("RescrapeTMDB subD: %v", err)
+	}
+	if resD.Season != 2 || resD.TotalEpisodes != 12 || resD.StartEpisode != 1 {
+		t.Fatalf("Case D expected S02 total=12 start=1, got %+v", resD)
+	}
+
+	// Case E: Same-season rescrape preserves user's custom StartEpisode (e.g. long-running anime start=1000).
+	resD.StartEpisode = 1000
+	if _, err := svc.UpdateSubscription(ctx, resD.ID, resD); err != nil {
+		t.Fatalf("update resD start=1000: %v", err)
+	}
+	resE, err := svc.RescrapeTMDB(ctx, resD.ID, 278045, 2)
+	if err != nil {
+		t.Fatalf("RescrapeTMDB resD same season: %v", err)
+	}
+	if resE.StartEpisode != 1000 {
+		t.Fatalf("Case E expected same-season rescrape to preserve startEpisode=1000, got %d", resE.StartEpisode)
 	}
 }

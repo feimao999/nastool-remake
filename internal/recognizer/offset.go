@@ -394,6 +394,30 @@ func (s *Service) MapEpisodeWithTMDBSeasons(
 	return curSeason, beginEp, endEp
 }
 
+// PrevRegularSeasonEpisodes returns the sum of episode counts for all regular TMDB seasons
+// strictly preceding targetSeason (1 <= SeasonNumber < targetSeason).
+func PrevRegularSeasonEpisodes(seasons []SeasonSummary, targetSeason int) int {
+	if targetSeason <= 1 || len(seasons) == 0 {
+		return 0
+	}
+	total := 0
+	for _, ss := range seasons {
+		if ss.SeasonNumber > 0 && ss.SeasonNumber < targetSeason && ss.EpisodeCount > 0 {
+			total += ss.EpisodeCount
+		}
+	}
+	return total
+}
+
+// ResolveSeasonPartOffset resolves the episode offset for a split-cour part (partIdx >= 2)
+// inside tmdbSeason using the 90-day cache, AI resolver, and 75-day air-date gap fallback.
+func (s *Service) ResolveSeasonPartOffset(ctx context.Context, info *TMDBInfo, tmdbSeason, partIdx int, sampleName string) int {
+	if s == nil {
+		return 0
+	}
+	return s.resolveSeasonPartOffset(ctx, info, tmdbSeason, partIdx, sampleName)
+}
+
 func (s *Service) resolveMergedS1Offset(ctx context.Context, info *TMDBInfo, subSeason int, sampleName string) int {
 	return s.resolveSeasonPartOffset(ctx, info, 1, subSeason, sampleName)
 }

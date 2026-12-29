@@ -750,6 +750,7 @@ export interface MediaSubscription {
   inLibrary: boolean
   libraryPlayUrl?: string
   libraryEpisodes?: number[]
+  archived?: boolean
 }
 
 export interface SubscribeCompletedHistoryItem {
