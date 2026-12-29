@@ -33,7 +33,7 @@ function FloatingToastCard({
     <div
       role={isSuccess ? 'status' : 'alert'}
       className={cn(
-        'pointer-events-auto flex w-[min(92vw,24rem)] items-start gap-2.5 rounded-2xl border px-4 py-3 text-sm shadow-lg backdrop-blur-md transition-all',
+        'pointer-events-auto flex w-full max-w-sm items-start gap-2.5 rounded-2xl border px-4 py-3 text-sm shadow-lg backdrop-blur-md transition-all md:w-[min(92vw,24rem)]',
         isSuccess
           ? 'border-emerald-500/35 bg-[light-dark(rgba(236,253,245,0.96),rgba(6,78,59,0.92))] text-[light-dark(#065f46,#d1fae5)]'
           : 'border-rose-500/35 bg-[light-dark(rgba(255,241,242,0.96),rgba(136,19,55,0.92))] text-[light-dark(#9f1239,#ffe4e6)]',
@@ -99,7 +99,7 @@ export function FloatingToastStack({
       ref={containerRef}
       popover="manual"
       aria-live="polite"
-      className="toast-popover pointer-events-none fixed top-4 right-4 z-[100] m-0 flex flex-col gap-2 border-0 bg-transparent p-0 sm:top-6 sm:right-6"
+      className="toast-popover pointer-events-none fixed top-[4.25rem] right-3 left-3 z-[100] m-0 flex flex-col items-end gap-2 border-0 bg-transparent p-0 md:top-6 md:right-6 md:left-auto"
     >
       {items.map((item) => (
         <FloatingToastCard

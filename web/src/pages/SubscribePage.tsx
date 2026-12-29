@@ -1146,46 +1146,70 @@ export function SubscribePage() {
         </div>
       ) : null}
 
-      <div className="tablist-scroll" role="tablist" aria-label="订阅管理视图">
+      <div
+        role="tablist"
+        aria-label="订阅管理视图"
+        className="grid grid-cols-2 gap-1.5 sm:flex sm:flex-wrap sm:gap-2"
+      >
         <button
           type="button"
           role="tab"
           aria-selected={tab === 'media'}
           onClick={() => setTab('media')}
-          className="inline-flex items-center gap-1.5"
+          className={cn(
+            'inline-flex min-w-0 cursor-pointer items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition-colors sm:justify-start sm:px-3.5 sm:text-sm',
+            tab === 'media'
+              ? 'border-[var(--color-accent)] bg-[var(--color-accent)]/12 text-[var(--color-accent)]'
+              : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-muted)] hover:text-[var(--color-text)]',
+          )}
         >
-          <BookmarkPlus className="h-4 w-4" />
-          电影 / 剧集订阅 ({visibleSubs.length})
+          <BookmarkPlus className="h-4 w-4 shrink-0" />
+          <span className="truncate">影视订阅 ({visibleSubs.length})</span>
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={tab === 'completed'}
           onClick={() => setTab('completed')}
-          className="inline-flex items-center gap-1.5"
+          className={cn(
+            'inline-flex min-w-0 cursor-pointer items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition-colors sm:justify-start sm:px-3.5 sm:text-sm',
+            tab === 'completed'
+              ? 'border-[var(--color-accent)] bg-[var(--color-accent)]/12 text-[var(--color-accent)]'
+              : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-muted)] hover:text-[var(--color-text)]',
+          )}
         >
-          <Archive className="h-4 w-4" />
-          完结历史
+          <Archive className="h-4 w-4 shrink-0" />
+          <span className="truncate">完结历史</span>
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={tab === 'rss'}
           onClick={() => setTab('rss')}
-          className="inline-flex items-center gap-1.5"
+          className={cn(
+            'inline-flex min-w-0 cursor-pointer items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition-colors sm:justify-start sm:px-3.5 sm:text-sm',
+            tab === 'rss'
+              ? 'border-[var(--color-accent)] bg-[var(--color-accent)]/12 text-[var(--color-accent)]'
+              : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-muted)] hover:text-[var(--color-text)]',
+          )}
         >
-          <Rss className="h-4 w-4" />
-          通用 RSS 任务
+          <Rss className="h-4 w-4 shrink-0" />
+          <span className="truncate">通用 RSS 任务</span>
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={tab === 'history'}
           onClick={() => setTab('history')}
-          className="inline-flex items-center gap-1.5"
+          className={cn(
+            'inline-flex min-w-0 cursor-pointer items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition-colors sm:justify-start sm:px-3.5 sm:text-sm',
+            tab === 'history'
+              ? 'border-[var(--color-accent)] bg-[var(--color-accent)]/12 text-[var(--color-accent)]'
+              : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-muted)] hover:text-[var(--color-text)]',
+          )}
         >
-          <History className="h-4 w-4" />
-          RSS 推送历史
+          <History className="h-4 w-4 shrink-0" />
+          <span className="truncate">RSS 推送历史</span>
         </button>
       </div>
 
@@ -2094,8 +2118,8 @@ export function SubscribePage() {
         className="app-dialog w-[min(96vw,54rem)]"
       >
         {activeSub && editSub ? (
-          <div className="space-y-4 p-5">
-            <div className="flex items-start justify-between gap-3 border-b border-[var(--color-border)] pb-3">
+          <div className="space-y-4 p-4 sm:p-5">
+            <div className="sticky top-0 z-10 -mx-4 -mt-4 flex items-start justify-between gap-3 border-b border-[var(--color-border)] bg-[var(--color-elevated)] px-4 pt-4 pb-3 sm:-mx-5 sm:-mt-5 sm:px-5 sm:pt-5">
               <div className="min-w-0">
                 <h2 id={detailTitleId} className="truncate text-lg font-semibold">
                   {activeSub.name}{' '}
@@ -2132,22 +2156,42 @@ export function SubscribePage() {
               </Button>
             </div>
 
-            <div className="tablist-scroll" role="tablist">
+            <div
+              className={cn(
+                'grid border-b border-[var(--color-border)] sm:flex sm:gap-1',
+                activeSub.mediaType === 'tv' ? 'grid-cols-3' : 'grid-cols-2',
+              )}
+              role="tablist"
+            >
               <button
                 type="button"
                 role="tab"
                 aria-selected={detailTab === 'base'}
                 onClick={() => setDetailTab('base')}
+                className={cn(
+                  'relative min-w-0 cursor-pointer truncate px-1.5 py-2 text-center text-xs font-medium transition-colors sm:px-4 sm:py-2.5 sm:text-sm',
+                  detailTab === 'base'
+                    ? 'text-[var(--color-accent)] after:absolute after:inset-x-0 after:bottom-0 after:border-b-[3px] after:border-[var(--color-accent)]'
+                    : 'text-[var(--color-muted)] hover:text-[var(--color-text)]',
+                )}
               >
-                基础与 TMDB 设置
+                <span className="sm:hidden">基础设置</span>
+                <span className="hidden sm:inline">基础与 TMDB 设置</span>
               </button>
               <button
                 type="button"
                 role="tab"
                 aria-selected={detailTab === 'preview'}
                 onClick={() => setDetailTab('preview')}
+                className={cn(
+                  'relative min-w-0 cursor-pointer truncate px-1.5 py-2 text-center text-xs font-medium transition-colors sm:px-4 sm:py-2.5 sm:text-sm',
+                  detailTab === 'preview'
+                    ? 'text-[var(--color-accent)] after:absolute after:inset-x-0 after:bottom-0 after:border-b-[3px] after:border-[var(--color-accent)]'
+                    : 'text-[var(--color-muted)] hover:text-[var(--color-text)]',
+                )}
               >
-                资源搜索与过滤预览
+                <span className="sm:hidden">过滤预览</span>
+                <span className="hidden sm:inline">资源搜索与过滤预览</span>
               </button>
               {activeSub.mediaType === 'tv' ? (
                 <button
@@ -2155,8 +2199,15 @@ export function SubscribePage() {
                   role="tab"
                   aria-selected={detailTab === 'missing'}
                   onClick={() => setDetailTab('missing')}
+                  className={cn(
+                    'relative min-w-0 cursor-pointer truncate px-1.5 py-2 text-center text-xs font-medium transition-colors sm:px-4 sm:py-2.5 sm:text-sm',
+                    detailTab === 'missing'
+                      ? 'text-[var(--color-accent)] after:absolute after:inset-x-0 after:bottom-0 after:border-b-[3px] after:border-[var(--color-accent)]'
+                      : 'text-[var(--color-muted)] hover:text-[var(--color-text)]',
+                  )}
                 >
-                  <span className="inline-flex items-center gap-1">
+                  <span className="sm:hidden">分集({activeSub.lackEpisodes?.length ?? 0})</span>
+                  <span className="hidden sm:inline-flex sm:items-center sm:gap-1">
                     <ListChecks className="h-3.5 w-3.5" />
                     缺集与 TMDB 分集 ({activeSub.lackEpisodes?.length ?? 0})
                   </span>
@@ -2631,7 +2682,7 @@ export function SubscribePage() {
                     正在通过内建索引器检索相关种子...
                   </p>
                 ) : (
-                  <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
+                  <div className="space-y-2 sm:max-h-96 sm:overflow-y-auto sm:pr-1">
                     {previewQuery.data?.warning ? (
                       <p className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-[light-dark(#b45309,#fcd34d)]">
                         {previewQuery.data.warning}
@@ -2646,7 +2697,7 @@ export function SubscribePage() {
                         <div
                           key={`${it.enclosure}-${idx}`}
                           className={cn(
-                            'flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-xs',
+                            'flex flex-col gap-2 rounded-xl border px-3 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between',
                             it.status === 'will_download'
                               ? 'border-emerald-500/30 bg-emerald-500/5'
                               : it.status === 'downloaded'
@@ -2657,7 +2708,7 @@ export function SubscribePage() {
                           )}
                         >
                           <div className="min-w-0 flex-1 space-y-1">
-                            <p className="truncate font-medium" title={it.title}>
+                            <p className="break-words font-medium leading-snug line-clamp-2 sm:truncate" title={it.title}>
                               {it.title}
                             </p>
                             <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--color-muted)]">
@@ -2687,7 +2738,7 @@ export function SubscribePage() {
                             </div>
                           </div>
 
-                          <div className="flex shrink-0 items-center gap-1.5">
+                          <div className="flex shrink-0 items-center justify-end gap-1.5 sm:justify-start">
                             {it.link ? (
                               <a
                                 href={it.link}

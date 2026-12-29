@@ -230,11 +230,11 @@ export function NotificationsPanel() {
               {channels.map((ch) => (
                 <div
                   key={ch.id}
-                  className="flex flex-col justify-between gap-3 rounded-2xl border border-[var(--color-border)] bg-[var(--color-elevated)]/60 p-4"
+                  className="flex min-w-0 flex-col justify-between gap-3 rounded-2xl border border-[var(--color-border)] bg-[var(--color-elevated)]/60 p-4"
                 >
-                  <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                         <span className="truncate font-semibold">{ch.name}</span>
                         <Badge variant="outline">{ch.type}</Badge>
                         {ch.type !== 'webhook' ? (
@@ -243,7 +243,7 @@ export function NotificationsPanel() {
                           </Badge>
                         ) : null}
                       </div>
-                      <Badge variant={ch.enabled ? 'success' : 'warning'}>
+                      <Badge variant={ch.enabled ? 'success' : 'warning'} className="shrink-0 whitespace-nowrap">
                         {ch.enabled ? '已启用' : '已暂停'}
                       </Badge>
                     </div>
@@ -329,10 +329,10 @@ export function NotificationsPanel() {
                         <td data-label="事件" className="whitespace-nowrap">
                           <Badge variant="outline">{eventLabel}</Badge>
                         </td>
-                        <td data-label="标题" className="max-w-0" title={tooltipText}>
-                          <div className="truncate font-medium">{l.title}</div>
+                        <td data-label="标题" className="md:max-w-0" title={tooltipText}>
+                          <div className="break-words font-medium md:truncate">{l.title}</div>
                           {l.error ? (
-                            <div className="truncate text-xs text-rose-500" title={l.error}>
+                            <div className="break-words text-xs text-rose-500 md:truncate" title={l.error}>
                               {l.error}
                             </div>
                           ) : null}
@@ -361,7 +361,7 @@ export function NotificationsPanel() {
           }}
           className="space-y-4 p-5"
         >
-          <div className="flex items-center justify-between border-b border-[var(--color-border)] pb-3">
+          <div className="sticky top-0 z-10 -mx-5 -mt-5 flex items-center justify-between border-b border-[var(--color-border)] bg-[var(--color-elevated)] px-5 pt-5 pb-3">
             <h2 id={titleId} className="text-lg font-semibold">
               {form.id ? '编辑通知渠道' : '添加通知渠道'}
             </h2>

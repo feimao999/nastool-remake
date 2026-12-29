@@ -1167,13 +1167,13 @@ export function MikanPage() {
                       </header>
 
                       <div className="mt-2.5 space-y-1">
-                        <div className="flex items-center justify-between text-xs text-[var(--color-muted)]">
-                          <span>
+                        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs text-[var(--color-muted)]">
+                          <span className="whitespace-nowrap">
                             {sub.totalEpisodes > 0
                               ? `已下载 ${effectiveDone} / ${sub.totalEpisodes} 集`
                               : `已下载 ${effectiveDone} 集`}
                           </span>
-                          <span>
+                          <span className="whitespace-nowrap">
                             {sub.lastCheckAt ? `上次检查 ${formatRelativeTime(sub.lastCheckAt)}` : '尚未检查'}
                           </span>
                         </div>
@@ -1311,7 +1311,7 @@ export function MikanPage() {
 
       {/* Tab 3: History */}
       <div role="tabpanel" hidden={tab !== 'history'}>
-        <div className="table-container rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)]">
+        <div className="table-wrapper rounded-2xl bg-[var(--color-surface)]">
           <table className="responsive-table">
             <thead>
               <tr>
@@ -1847,9 +1847,9 @@ export function MikanPage() {
         className="app-dialog w-[min(96vw,58rem)]"
       >
         {activeSub ? (
-          <div className="space-y-4 p-5">
-            {/* Dialog Header: Close X pinned strictly at top-right corner */}
-            <div className="border-b border-[var(--color-border)] pb-3">
+          <div className="space-y-4 p-4 sm:p-5">
+            {/* Dialog Header: Sticky top so title & Close X stay reachable while scrolling */}
+            <div className="sticky top-0 z-10 -mx-4 -mt-4 border-b border-[var(--color-border)] bg-[var(--color-elevated)] px-4 pt-4 pb-3 sm:-mx-5 sm:-mt-5 sm:px-5 sm:pt-5">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <h2 id={detailTitleId} className="truncate text-lg font-semibold">
@@ -1895,31 +1895,35 @@ export function MikanPage() {
               </div>
             </div>
 
-            <div className="tablist-scroll" role="tablist" aria-label="番剧编辑页签">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={detailTab === 'edit'}
-                onClick={() => setDetailTab('edit')}
-              >
-                基础与 TMDB 设置
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={detailTab === 'preview'}
-                onClick={() => setDetailTab('preview')}
-              >
-                过滤与实时预览
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={detailTab === 'missing'}
-                onClick={() => setDetailTab('missing')}
-              >
-                TMDB 分集
-              </button>
+            <div
+              className="grid grid-cols-3 border-b border-[var(--color-border)] sm:flex sm:gap-1"
+              role="tablist"
+              aria-label="番剧编辑页签"
+            >
+              {(
+                [
+                  { id: 'edit', shortLabel: '基础设置', fullLabel: '基础与 TMDB 设置' },
+                  { id: 'preview', shortLabel: '过滤预览', fullLabel: '过滤与实时预览' },
+                  { id: 'missing', shortLabel: 'TMDB 分集', fullLabel: 'TMDB 分集' },
+                ] as const
+              ).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={detailTab === t.id}
+                  onClick={() => setDetailTab(t.id)}
+                  className={cn(
+                    'relative min-w-0 cursor-pointer truncate px-1.5 py-2 text-center text-xs font-medium transition-colors sm:px-4 sm:py-2.5 sm:text-sm',
+                    detailTab === t.id
+                      ? 'text-[var(--color-accent)] after:absolute after:inset-x-0 after:bottom-0 after:border-b-[3px] after:border-[var(--color-accent)]'
+                      : 'text-[var(--color-muted)] hover:text-[var(--color-text)]',
+                  )}
+                >
+                  <span className="sm:hidden">{t.shortLabel}</span>
+                  <span className="hidden sm:inline">{t.fullLabel}</span>
+                </button>
+              ))}
             </div>
 
             {/* Tab 1 (Default): Basic & TMDB Edit Panel */}
@@ -2483,7 +2487,7 @@ export function MikanPage() {
                 </div>
               ) : null}
 
-              <div className="max-h-72 space-y-2 overflow-y-auto">
+              <div className="space-y-2 sm:max-h-72 sm:overflow-y-auto">
                 {previewQuery.isPending ? (
                   <p className="py-8 text-center text-sm text-[var(--color-muted)]">正在读取 RSS...</p>
                 ) : filteredPreviewRows.length === 0 ? (
@@ -2495,7 +2499,7 @@ export function MikanPage() {
                     <div
                       key={`${it.enclosure || it.title}-${idx}`}
                       className={cn(
-                        'flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs',
+                        'flex flex-col gap-2 rounded-xl border px-3 py-2 text-xs sm:flex-row sm:items-center sm:justify-between',
                         state === 'will_download'
                           ? 'border-emerald-500/35 bg-emerald-500/5'
                           : state === 'failed'
@@ -2510,7 +2514,7 @@ export function MikanPage() {
                       )}
                     >
                       <div className="min-w-0 flex-1">
-                        <p className="truncate font-medium" title={it.title}>
+                        <p className="break-words font-medium leading-snug line-clamp-2 sm:truncate" title={it.title}>
                           {it.title}
                         </p>
                         <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--color-muted)]">
@@ -2522,26 +2526,26 @@ export function MikanPage() {
                           {state === 'will_download' ? (
                             <Badge variant="success">{label}</Badge>
                           ) : state === 'failed' ? (
-                            <span className="inline-flex items-center rounded-full border border-rose-500/35 bg-rose-500/15 px-2 py-0.5 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                            <span className="inline-flex items-center rounded-full border border-rose-500/35 bg-rose-500/15 px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-rose-600 dark:text-rose-400">
                               {label}
                             </span>
                           ) : state === 'downloaded' ? (
-                            <span className="inline-flex items-center rounded-full border border-sky-500/35 bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-600 dark:text-sky-400">
+                            <span className="inline-flex items-center rounded-full border border-sky-500/35 bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-sky-600 dark:text-sky-400">
                               {label}
                             </span>
                           ) : state === 'skipped' ? (
                             <Badge variant="warning">{label}</Badge>
                           ) : state === 'unrecognized' ? (
-                            <span className="inline-flex items-center rounded-full border border-violet-500/35 bg-violet-500/15 px-2 py-0.5 text-[11px] font-medium text-violet-700 dark:text-violet-300">
+                            <span className="inline-flex items-center rounded-full border border-violet-500/35 bg-violet-500/15 px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-violet-700 dark:text-violet-300">
                               {label}
                             </span>
                           ) : (
                             <Badge variant="outline">{label}</Badge>
                           )}
-                          {it.sizeBytes > 0 ? <span>{formatBytes(it.sizeBytes)}</span> : null}
+                          {it.sizeBytes > 0 ? <span className="whitespace-nowrap">{formatBytes(it.sizeBytes)}</span> : null}
                         </div>
                       </div>
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="flex flex-wrap items-center justify-end gap-1.5 sm:shrink-0 sm:justify-start">
                         {showUnmark ? (
                           <Button
                             size="sm"
@@ -2725,7 +2729,7 @@ export function MikanPage() {
                       </div>
                     ) : null}
 
-                    <div className="max-h-80 overflow-y-auto rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)]">
+                    <div className="table-wrapper max-h-80 rounded-lg bg-[var(--color-surface)]">
                       {tmdbEpisodesQuery.isPending ? (
                         <p className="py-6 text-center text-xs text-[var(--color-muted)]">
                           正在加载 TMDB 分集...
@@ -2733,17 +2737,17 @@ export function MikanPage() {
                       ) : (tmdbEpisodesQuery.data?.episodes ?? []).length === 0 ? (
                         <p className="py-6 text-center text-xs text-[var(--color-muted)]">该季暂无分集数据</p>
                       ) : (
-                        <table className="w-full text-left text-xs">
-                          <thead className="sticky top-0 z-10 border-b border-[var(--color-border)] bg-[var(--color-elevated)] text-[var(--color-muted)]">
+                        <table className="responsive-table text-xs">
+                          <thead>
                             <tr>
-                              <th className="w-16 px-3 py-2">集号</th>
-                              <th className="w-28 px-3 py-2">状态</th>
-                              <th className="px-3 py-2">TMDB 分集标题</th>
-                              <th className="w-28 px-3 py-2">首播日期</th>
-                              {canToggleTMDBEpisode ? <th className="w-24 px-3 py-2 text-right">操作</th> : null}
+                              <th className="w-16">集号</th>
+                              <th className="w-28">状态</th>
+                              <th>TMDB 分集标题</th>
+                              <th className="w-28">首播日期</th>
+                              {canToggleTMDBEpisode ? <th className="w-24 text-right">操作</th> : null}
                             </tr>
                           </thead>
-                          <tbody className="divide-y divide-[var(--color-border)]/60">
+                          <tbody>
                             {tmdbEpisodesQuery.data?.episodes.map((row) => {
                               const epStatus = missingByEpNum.get(row.episodeNumber)
                               const epKey =
@@ -2762,25 +2766,25 @@ export function MikanPage() {
                                           : '',
                                   )}
                                 >
-                                  <td className="px-3 py-2 font-mono font-medium">
+                                  <td data-label="集号" className="font-mono font-medium">
                                     E{String(row.episodeNumber).padStart(2, '0')}
                                   </td>
-                                  <td className="px-3 py-2">
+                                  <td data-label="状态">
                                     {missingQuery.isPending ? (
                                       <Badge variant="outline">检测中</Badge>
                                     ) : epStatus?.inLibrary ? (
                                       <Badge variant="success">已入库</Badge>
                                     ) : epStatus?.downloaded ? (
-                                      <span className="inline-flex items-center rounded-full border border-sky-500/35 bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-600 dark:text-sky-400">
+                                      <span className="inline-flex items-center rounded-full border border-sky-500/35 bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-sky-600 dark:text-sky-400">
                                         已推送待入库
                                       </span>
                                     ) : epStatus?.missing ? (
-                                      <span className="inline-flex items-center rounded-full border border-rose-500/35 bg-rose-500/15 px-2 py-0.5 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                                      <span className="inline-flex items-center rounded-full border border-rose-500/35 bg-rose-500/15 px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-rose-600 dark:text-rose-400">
                                         已播缺失
                                       </span>
                                     ) : epStatus?.aired ? (
                                       <span
-                                        className="inline-flex items-center rounded-full border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400"
+                                        className="inline-flex items-center rounded-full border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-amber-600 dark:text-amber-400"
                                         title="小于当前设定的起始集数，不计入待补缺集"
                                       >
                                         已跳过
@@ -2789,12 +2793,12 @@ export function MikanPage() {
                                       <Badge variant="outline">未开播</Badge>
                                     )}
                                   </td>
-                                  <td className="px-3 py-2">{row.name || '-'}</td>
-                                  <td className="px-3 py-2 text-[var(--color-muted)]">
+                                  <td data-label="分集标题">{row.name || '-'}</td>
+                                  <td data-label="首播日期" className="text-[var(--color-muted)]">
                                     {row.airDate || '-'}
                                   </td>
                                   {canToggleTMDBEpisode ? (
-                                    <td className="px-3 py-2 text-right">
+                                    <td data-label="操作" className="text-right">
                                       <button
                                         type="button"
                                         onClick={() =>
@@ -2806,7 +2810,7 @@ export function MikanPage() {
                                           })
                                         }
                                         disabled={markEpisodeMutation.isPending}
-                                        className="rounded-lg border border-[var(--color-border)] px-2 py-0.5 text-[11px] hover:border-[var(--color-accent)] cursor-pointer"
+                                        className="cursor-pointer whitespace-nowrap rounded-lg border border-[var(--color-border)] px-2 py-0.5 text-[11px] hover:border-[var(--color-accent)]"
                                       >
                                         {epStatus?.downloaded ? '取消已下' : '标为已下'}
                                       </button>

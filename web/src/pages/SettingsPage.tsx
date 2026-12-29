@@ -377,13 +377,13 @@ function BasicSettingsPanel() {
 
           {systemQuery.data ? (
             <div className="grid gap-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/50 p-3 text-xs text-[var(--color-muted)] sm:grid-cols-3">
-              <div>
-                数据目录：<span className="font-mono">{systemQuery.data.dataDir}</span>
+              <div className="min-w-0 break-all">
+                数据目录：<span className="font-mono break-all">{systemQuery.data.dataDir}</span>
               </div>
-              <div title="如需修改监听端口，请在 docker-compose.yml 中调整 PORT 与端口映射">
+              <div className="min-w-0" title="如需修改监听端口，请在 docker-compose.yml 中调整 PORT 与端口映射">
                 监听端口：<span className="font-mono">{systemQuery.data.port}</span>（Docker 配置）
               </div>
-              <div>
+              <div className="min-w-0">
                 本地登录：
                 <span className="font-mono">
                   {systemQuery.data.disableLocal ? '已环境变量禁用' : '已开启'}

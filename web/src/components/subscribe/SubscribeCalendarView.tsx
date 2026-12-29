@@ -319,8 +319,8 @@ export function SubscribeCalendarView({ onSelectTVSub }: SubscribeCalendarViewPr
                       />
                     ) : null}
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5 text-xs text-[var(--color-muted)]">
-                        <span>{ev.date}</span>
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--color-muted)]">
+                        <span className="whitespace-nowrap">{ev.date}</span>
                         <Badge variant="outline">{sourceBadgeLabel(ev)}</Badge>
                         {ev.inLibrary ? (
                           <Badge variant="success">已入库</Badge>
@@ -328,7 +328,7 @@ export function SubscribeCalendarView({ onSelectTVSub }: SubscribeCalendarViewPr
                           <Badge variant="default">已推送</Badge>
                         ) : null}
                       </div>
-                      <p className="break-words text-sm font-semibold">{ev.subName || ev.title}</p>
+                      <p className="mt-0.5 break-words text-sm font-semibold">{ev.subName || ev.title}</p>
                       <p className="text-xs text-[var(--color-muted)]">
                         {formatSeasonEpisodeLabel(ev)}
                         {ev.episodeTitle ? ` · ${ev.episodeTitle}` : ''}
@@ -341,7 +341,7 @@ export function SubscribeCalendarView({ onSelectTVSub }: SubscribeCalendarViewPr
                     ) : ev.mikanSubId ? (
                       <Link
                         to="/mikan"
-                        className="rounded-lg border border-[var(--color-border)] px-2.5 py-1 text-xs"
+                        className="shrink-0 whitespace-nowrap rounded-lg border border-[var(--color-border)] px-2.5 py-1 text-xs"
                       >
                         Mikan
                       </Link>

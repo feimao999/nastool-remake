@@ -367,8 +367,8 @@ export function DownloaderSettingsPanel() {
 
       {/* Multi-Downloader Cards */}
       <Card>
-        <CardHeader className="flex-row items-center justify-between gap-3">
-          <div>
+        <CardHeader className="flex-row flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
             <CardTitle>下载器列表（qBittorrent v4 / v5）</CardTitle>
             <CardDescription>
               支持多下载器管理、自动监控转移、标签隔离与目录隔离
@@ -487,15 +487,15 @@ export function DownloaderSettingsPanel() {
           }}
           className="flex flex-col"
         >
-          <div className="flex items-center justify-between border-b border-[var(--color-border)] px-5 py-4">
-            <h2 id="dl-modal-title" className="text-base font-semibold">
+          <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-[var(--color-border)] bg-[var(--color-surface)] px-5 py-4">
+            <h2 id="dl-modal-title" className="min-w-0 truncate text-base font-semibold">
               {draft.id ? `编辑下载器：${draft.name}` : '新增 qBittorrent 下载器'}
             </h2>
             <button
               type="button"
               onClick={() => dialogRef.current?.close()}
               aria-label="关闭窗口"
-              className="rounded-lg p-1 text-[var(--color-muted)] hover:bg-[var(--color-elevated)]"
+              className="shrink-0 rounded-lg p-1 text-[var(--color-muted)] hover:bg-[var(--color-elevated)]"
             >
               <X className="h-4 w-4" />
             </button>
@@ -715,8 +715,8 @@ export function DownloaderSettingsPanel() {
 
             {/* Download Directories Mapping */}
             <div className="space-y-2 rounded-xl border border-[var(--color-border)] p-3.5">
-              <div className="flex items-center justify-between">
-                <div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
                   <p className="text-xs font-semibold">下载目录与容器路径映射</p>
                   <p className="text-[11px] text-[var(--color-muted)]">
                     用于目录隔离筛选，以及解决 qBittorrent 与 NASTool 容器挂载路径不一致的问题

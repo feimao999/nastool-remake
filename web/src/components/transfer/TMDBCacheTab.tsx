@@ -203,56 +203,56 @@ export function TMDBCacheTab() {
               {searchTerm ? '没有找到匹配的 TMDB 缓存记录' : '暂无 TMDB 缓存记录，执行识别或文件整理后会自动写入'}
             </div>
           ) : (
-            <div className="overflow-x-auto rounded-xl border border-[var(--color-border)]">
-              <table className="w-full text-left text-sm">
-                <thead className="border-b border-[var(--color-border)] bg-[var(--color-elevated)]/60 text-xs text-[var(--color-muted)]">
+            <div className="table-wrapper">
+              <table className="responsive-table">
+                <thead>
                   <tr>
-                    <th className="px-3 py-2.5">海报</th>
-                    <th className="px-3 py-2.5">识别索引词</th>
-                    <th className="px-3 py-2.5">匹配标题</th>
-                    <th className="px-3 py-2.5">TMDB ID</th>
-                    <th className="px-3 py-2.5">来源 / 过期时间</th>
-                    <th className="px-3 py-2.5 text-right">操作</th>
+                    <th>海报</th>
+                    <th>识别索引词</th>
+                    <th>匹配标题</th>
+                    <th>TMDB ID</th>
+                    <th>来源 / 过期时间</th>
+                    <th className="text-right">操作</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[var(--color-border)]">
+                <tbody>
                   {items.map((item) => {
                     const isMovie = item.mediaType === 'movie'
                     const tmdbUrl = `https://www.themoviedb.org/${isMovie ? 'movie' : 'tv'}/${item.tmdbId}`
                     return (
                       <tr key={item.cacheKey} className="hover:bg-[var(--color-elevated)]/30">
-                        <td className="px-3 py-2">
+                        <td data-label="海报">
                           {item.posterPath ? (
                             <img
                               src={`/api/media/tmdb-image?path=${encodeURIComponent(item.posterPath)}`}
                               alt={item.title}
                               loading="lazy"
-                              className="h-14 w-10 rounded-md object-cover bg-[var(--color-elevated)]"
+                              className="inline-block h-14 w-10 rounded-md object-cover bg-[var(--color-elevated)] align-middle"
                             />
                           ) : (
-                            <div className="flex h-14 w-10 items-center justify-center rounded-md bg-[var(--color-elevated)] text-[10px] text-[var(--color-muted)]">
+                            <span className="inline-flex h-14 w-10 items-center justify-center rounded-md bg-[var(--color-elevated)] text-[10px] text-[var(--color-muted)] align-middle">
                               无图
-                            </div>
+                            </span>
                           )}
                         </td>
-                        <td className="px-3 py-2">
-                          <div className="flex items-center gap-1.5">
+                        <td data-label="识别索引词">
+                          <div className="inline-flex flex-wrap items-center gap-1.5 align-middle">
                             <Badge variant="outline" className="text-[10px]">
                               {isMovie ? '电影' : '剧集'}
                             </Badge>
-                            <span className="font-medium">{item.displayName || item.cacheKey}</span>
+                            <span className="break-words font-medium">{item.displayName || item.cacheKey}</span>
                           </div>
                           {item.originalTitle && item.originalTitle !== item.title ? (
-                            <p className="mt-0.5 text-xs text-[var(--color-muted)]">{item.originalTitle}</p>
+                            <p className="mt-0.5 break-words text-xs text-[var(--color-muted)]">{item.originalTitle}</p>
                           ) : null}
                         </td>
-                        <td className="px-3 py-2">
-                          <div className="font-medium">{item.title}</div>
+                        <td data-label="匹配标题">
+                          <span className="break-words font-medium">{item.title}</span>
                           {item.year ? (
-                            <span className="text-xs text-[var(--color-muted)]">{item.year}</span>
+                            <span className="ml-1.5 text-xs text-[var(--color-muted)] sm:ml-0 sm:block">{item.year}</span>
                           ) : null}
                         </td>
-                        <td className="px-3 py-2">
+                        <td data-label="TMDB ID">
                           <a
                             href={tmdbUrl}
                             target="_blank"
@@ -263,15 +263,17 @@ export function TMDBCacheTab() {
                             <ExternalLink className="h-3 w-3" />
                           </a>
                         </td>
-                        <td className="px-3 py-2 text-xs text-[var(--color-muted)]">
-                          <Badge variant={item.source === 'ai+tmdb' ? 'success' : 'outline'} className="text-[10px]">
-                            {item.source === 'ai+tmdb' ? 'AI+TMDB' : 'TMDB'}
-                          </Badge>
-                          <p className="mt-1">
-                            {item.expiresAt ? item.expiresAt.slice(0, 10) : '永不过期'}
-                          </p>
+                        <td data-label="来源 / 过期" className="text-xs text-[var(--color-muted)]">
+                          <div className="inline-flex flex-wrap items-center gap-1.5 sm:block">
+                            <Badge variant={item.source === 'ai+tmdb' ? 'success' : 'outline'} className="text-[10px]">
+                              {item.source === 'ai+tmdb' ? 'AI+TMDB' : 'TMDB'}
+                            </Badge>
+                            <span className="sm:mt-1 sm:block">
+                              {item.expiresAt ? item.expiresAt.slice(0, 10) : '永不过期'}
+                            </span>
+                          </div>
                         </td>
-                        <td className="px-3 py-2 text-right">
+                        <td data-label="操作" className="text-right">
                           <div className="inline-flex items-center gap-1">
                             <Button
                               type="button"

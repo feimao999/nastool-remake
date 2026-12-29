@@ -439,7 +439,7 @@ export function DownloadsPage() {
             />
             删除时同时删本地文件
           </label>
-          <div className="relative w-56">
+          <div className="relative w-full sm:w-56">
             <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-[var(--color-muted)]" />
             <Input
               value={searchText}
@@ -496,10 +496,10 @@ function TorrentRow({
 
   return (
     <Card className="p-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <p className="truncate font-medium text-sm" title={torrent.name}>
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            <p className="w-full break-words text-sm font-medium leading-snug sm:w-auto sm:max-w-full sm:truncate" title={torrent.name}>
               {torrent.name}
             </p>
             {torrent.category ? <Badge variant="outline">{torrent.category}</Badge> : null}
@@ -536,7 +536,7 @@ function TorrentRow({
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center justify-end gap-1.5 sm:justify-start">
           {isPaused ? (
             <Button size="icon" variant="outline" disabled={busy} onClick={() => onAction('resume')} title="继续">
               <Play className="h-4 w-4" />

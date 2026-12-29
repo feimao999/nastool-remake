@@ -426,8 +426,8 @@ export function DashboardPage({ authStatus }: DashboardPageProps) {
       {/* Downloader Summary Card */}
       {disp.showDownloader ? (
         <Card>
-          <CardHeader className="flex-row items-center justify-between gap-3">
-            <div>
+          <CardHeader className="flex-row flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
               <CardTitle>下载器状态（{dl?.status.name || 'qBittorrent'}）</CardTitle>
               <CardDescription>
                 {dl?.status.online
@@ -435,7 +435,7 @@ export function DashboardPage({ authStatus }: DashboardPageProps) {
                   : dl?.status.error || '未连接下载器'}
               </CardDescription>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center gap-2">
               {dl?.status.configured && dl.status.enabled && !dl.status.online ? (
                 <Button
                   size="sm"
@@ -449,7 +449,7 @@ export function DashboardPage({ authStatus }: DashboardPageProps) {
               ) : null}
               <Link
                 to="/downloads"
-                className="inline-flex h-8 items-center gap-1 rounded-xl border border-[var(--color-border)] px-3 text-xs font-medium hover:bg-[var(--color-elevated)]"
+                className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-[var(--color-border)] px-3 text-xs font-medium hover:bg-[var(--color-elevated)]"
               >
                 管理任务 <ArrowRight className="h-3.5 w-3.5" />
               </Link>

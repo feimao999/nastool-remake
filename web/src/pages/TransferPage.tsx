@@ -136,7 +136,7 @@ export function TransferPage() {
       <div
         role="tablist"
         aria-label="整理工作台分页"
-        className="flex gap-1.5 overflow-x-auto pb-1"
+        className="grid grid-cols-2 gap-1.5 sm:flex sm:flex-wrap"
       >
         {tabs.map((tab) => {
           const Icon = tab.icon
@@ -149,14 +149,14 @@ export function TransferPage() {
               aria-selected={selected}
               onClick={() => setActiveTab(tab.id)}
               className={cn(
-                'inline-flex shrink-0 items-center gap-2 rounded-xl border px-3.5 py-2 text-sm font-medium transition-colors cursor-pointer',
+                'inline-flex min-w-0 items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition-colors cursor-pointer sm:shrink-0 sm:justify-start sm:gap-2 sm:px-3.5 sm:text-sm',
                 selected
                   ? 'border-[var(--color-accent)] bg-[var(--color-accent)]/12 text-[var(--color-accent)]'
                   : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-muted)] hover:text-[var(--color-text)]',
               )}
             >
-              <Icon className="h-4 w-4" />
-              <span>{tab.label}</span>
+              <Icon className="h-4 w-4 shrink-0" />
+              <span className="truncate">{tab.label}</span>
               {tab.badge && tab.badge > 0 ? (
                 <span className="rounded-full bg-[light-dark(#e11d48,#fb7185)] px-1.5 py-0.2 text-[11px] font-semibold text-white">
                   {tab.badge}
@@ -245,18 +245,18 @@ function RecognizeAndRunPanel() {
 
   return (
     <div className="grid gap-5 lg:grid-cols-2">
-      <Card>
+      <Card className="min-w-0">
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
-            <Sparkles className="h-4 w-4 text-[var(--color-accent)]" />
+            <Sparkles className="h-4 w-4 shrink-0 text-[var(--color-accent)]" />
             文件名识别测试
           </CardTitle>
           <CardDescription>
-            输入任意文件名、路径或种子标题进行全新识别（强制跳过并刷新 TMDB 缓存；开启 AI 时可在右下角「实时日志 → AI 搜索」查看提示词与联网详情）
+            输入任意文件名、路径或种子标题进行全新识别（强制跳过并刷新 TMDB 缓存；开启 AI 时可在「实时日志 → AI 搜索」查看提示词与联网详情）
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-4">
-          <form onSubmit={handleRecognizeSubmit} className="space-y-3">
+        <CardContent className="min-w-0 space-y-4">
+          <form onSubmit={handleRecognizeSubmit} className="min-w-0 space-y-3">
             <div className="flex flex-col gap-1.5">
               <label htmlFor="rec-test-input" className="text-sm font-medium">
                 文件名或种子标题
@@ -269,13 +269,13 @@ function RecognizeAndRunPanel() {
               />
             </div>
 
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex min-w-0 flex-wrap gap-1.5">
               {samples.map((s) => (
                 <button
                   key={s}
                   type="button"
                   onClick={() => setTestInput(s)}
-                  className="rounded-lg border border-[var(--color-border)] bg-[var(--color-elevated)]/60 px-2.5 py-1 text-xs text-[var(--color-muted)] hover:text-[var(--color-text)] cursor-pointer truncate max-w-full"
+                  className="max-w-full min-w-0 truncate rounded-lg border border-[var(--color-border)] bg-[var(--color-elevated)]/60 px-2.5 py-1 text-left text-xs text-[var(--color-muted)] hover:text-[var(--color-text)] cursor-pointer"
                 >
                   {s}
                 </button>
