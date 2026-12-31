@@ -779,3 +779,30 @@ func TestRescrapeSetSeasonUpdatesStartAndTotalAcrossOffsets(t *testing.T) {
 		t.Fatalf("Case E expected same-season rescrape to preserve startEpisode=1000, got %d", resE.StartEpisode)
 	}
 }
+
+func TestBuildUserscriptSupportsYuzuAndClassicUI(t *testing.T) {
+	script := BuildUserscript("http://192.168.1.10:3000", "test-key-123", "https://mikan.mirror.test")
+	for _, want := range []string{
+		"@version      1.3.0",
+		"@match        *://mikan.mirror.test/*",
+		"http://192.168.1.10:3000",
+		"test-key-123",
+		// Yuzu UI detail page & homepage expanded drawer selectors
+		".yz-banner h1.yz-t-title",
+		"img.yz-banner__poster",
+		".yz-gsec__head",
+		"a.yz-gnav__item",
+		"li.yz-expand",
+		"li.yz-group[data-subtitlegroupid]",
+		"li.yz-card[data-bangumiid=",
+		// Classic UI backwards compatibility
+		".bangumi-title",
+		".bangumi-poster",
+		".subgroup-text",
+		`a[href*="/RSS/Bangumi?"]`,
+	} {
+		if !strings.Contains(script, want) {
+			t.Fatalf("expected userscript to contain %q", want)
+		}
+	}
+}
