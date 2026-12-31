@@ -535,7 +535,7 @@ func (s *Service) SyncAccountSubscriptions(ctx context.Context, req AccountSyncR
 		return nil, err
 	}
 	if strings.TrimSpace(cfg.Token) == "" {
-		return nil, errors.New("请先在「Mikan 添加 → 蜜柑账号同步」中填写个人订阅链接或 Token")
+		return nil, errors.New("请先在「Mikan 账号 → 蜜柑账号同步」中填写个人订阅链接或 Token")
 	}
 
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
@@ -544,13 +544,13 @@ func (s *Service) SyncAccountSubscriptions(ctx context.Context, req AccountSyncR
 	}
 
 	if mode == "incremental" && !cfg.Enabled {
-		return nil, errors.New("尚未开启蜜柑账号同步，请先在「Mikan 添加」中启用")
+		return nil, errors.New("尚未开启蜜柑账号同步，请先在「Mikan 账号」中启用")
 	}
 	if mode == "incremental" && !cfg.Initialized {
 		return &AccountSyncResult{
 			OK:        false,
 			NeedsInit: true,
-			Message:   "首次同步请先在「Mikan 添加 → 蜜柑账号同步」中选择导入方式",
+			Message:   "首次同步请先在「Mikan 账号 → 蜜柑账号同步」中选择导入方式",
 			Config:    cfg,
 		}, nil
 	}

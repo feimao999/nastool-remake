@@ -7,6 +7,7 @@ import {
   Calendar,
   Check,
   CheckSquare,
+  Citrus,
   Code2,
   Copy,
   Download,
@@ -162,11 +163,11 @@ export function MikanPage() {
   const settingsTitleId = useId()
   const [settingsDraft, setSettingsDraft] = useState<MikanDefaultSettings | null>(null)
 
-  // Unified "Mikan 添加" modal (Tab 1: 油猴脚本, Tab 2: 蜜柑账号同步)
+  // Unified "Mikan 账号" modal (Tab 1: 蜜柑账号同步, Tab 2: 油猴脚本)
   const scriptDlgRef = useRef<HTMLDialogElement>(null)
   const scriptTitleId = useId()
   const [mikanAddOpen, setMikanAddOpen] = useState(false)
-  const [mikanAddTab, setMikanAddTab] = useState<'userscript' | 'sync'>('userscript')
+  const [mikanAddTab, setMikanAddTab] = useState<'sync' | 'userscript'>('sync')
   const [scriptOrigin, setScriptOrigin] = useState(() => window.location.origin)
   const [copiedScript, setCopiedScript] = useState(false)
   const [copyErr, setCopyErr] = useState('')
@@ -922,13 +923,14 @@ export function MikanPage() {
               setScriptOrigin(window.location.origin)
               setCopiedScript(false)
               setCopyErr('')
+              setMikanAddTab('sync')
               setMikanAddOpen(true)
               void scriptQuery.refetch()
               scriptDlgRef.current?.showModal()
             }}
           >
-            <Code2 className="h-4 w-4" />
-            Mikan 添加
+            <Citrus className="h-4 w-4 text-orange-500" />
+            Mikan 账号
           </Button>
           <Button
             size="sm"
@@ -995,7 +997,7 @@ export function MikanPage() {
                     ? syncCfg?.lastSyncAt
                       ? `同步蜜柑新订阅（上次同步：${formatRelativeTime(syncCfg.lastSyncAt)}）`
                       : '点击同步蜜柑账号新订阅'
-                    : '未开启蜜柑账号同步，请先在「Mikan 添加」中配置个人订阅 Token 并开启'
+                    : '未开启蜜柑账号同步，请先在「Mikan 账号」中配置个人订阅 Token 并开启'
                 }
                 className={cn(
                   'inline-flex h-8 w-8 items-center justify-center rounded-xl border transition-colors',
@@ -1813,7 +1815,7 @@ export function MikanPage() {
         ) : null}
       </dialog>
 
-      {/* Unified Mikan Add Dialog: Tab 1 Userscript | Tab 2 Account Sync */}
+      {/* Unified Mikan Account Dialog: Tab 1 Account Sync | Tab 2 Userscript */}
       <dialog
         ref={scriptDlgRef}
         aria-labelledby={scriptTitleId}
@@ -1823,8 +1825,9 @@ export function MikanPage() {
       >
         <div className="space-y-4 p-5">
           <div className="flex items-center justify-between border-b border-[var(--color-border)] pb-3">
-            <h2 id={scriptTitleId} className="text-lg font-semibold">
-              Mikan 添加
+            <h2 id={scriptTitleId} className="inline-flex items-center gap-2 text-lg font-semibold">
+              <Citrus className="h-5 w-5 text-orange-500" />
+              Mikan 账号
             </h2>
             <Button type="button" variant="ghost" size="sm" onClick={() => scriptDlgRef.current?.close()}>
               <X className="h-4 w-4" />
@@ -1832,21 +1835,6 @@ export function MikanPage() {
           </div>
 
           <div className="flex flex-wrap gap-2 border-b border-[var(--color-border)] pb-2.5" role="tablist">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mikanAddTab === 'userscript'}
-              onClick={() => setMikanAddTab('userscript')}
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-1.5 text-sm font-medium transition-colors cursor-pointer',
-                mikanAddTab === 'userscript'
-                  ? 'border-[var(--color-accent)] bg-[var(--color-accent)]/15 text-[var(--color-accent)]'
-                  : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-muted)] hover:text-[var(--color-text)]',
-              )}
-            >
-              <Code2 className="h-4 w-4" />
-              油猴脚本
-            </button>
             <button
               type="button"
               role="tab"
@@ -1865,9 +1853,30 @@ export function MikanPage() {
                 <span className="h-2 w-2 rounded-full bg-emerald-500" />
               ) : null}
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mikanAddTab === 'userscript'}
+              onClick={() => setMikanAddTab('userscript')}
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-1.5 text-sm font-medium transition-colors cursor-pointer',
+                mikanAddTab === 'userscript'
+                  ? 'border-[var(--color-accent)] bg-[var(--color-accent)]/15 text-[var(--color-accent)]'
+                  : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-muted)] hover:text-[var(--color-text)]',
+              )}
+            >
+              <Code2 className="h-4 w-4" />
+              油猴脚本
+            </button>
           </div>
 
-          {mikanAddTab === 'userscript' ? (
+          {mikanAddTab === 'sync' ? (
+            <MikanAccountSyncPanel
+              active={mikanAddOpen && mikanAddTab === 'sync'}
+              onFlash={flash}
+              onError={flashErr}
+            />
+          ) : (
             <div className="space-y-4">
               <p className="text-sm text-[var(--color-muted)]">
                 脚本已内置当前服务地址与专属 API Key。安装后打开蜜柑计划（mikanani.me / mikanime.tv 或自定义镜像域名，兼容新旧两版网页），点击「+ nastool-R」即可推送至本系统（默认仅订阅）。
@@ -1950,12 +1959,6 @@ export function MikanPage() {
                 </div>
               </div>
             </div>
-          ) : (
-            <MikanAccountSyncPanel
-              active={mikanAddOpen && mikanAddTab === 'sync'}
-              onFlash={flash}
-              onError={flashErr}
-            />
           )}
         </div>
       </dialog>
