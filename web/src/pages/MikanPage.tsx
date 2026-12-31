@@ -29,6 +29,8 @@ import {
   X,
 } from 'lucide-react'
 import {
+  MikanAccountSyncConfig,
+  MikanAccountSyncResult,
   MikanDefaultSettings,
   MikanHistoryItem,
   MikanMissingReport,
@@ -40,6 +42,7 @@ import {
   apiRequest,
   copyTextWithFallback,
 } from '@/lib/api'
+import { MikanAccountSyncPanel } from '@/components/MikanAccountSyncPanel'
 import { formatBytes, formatRelativeTime } from '@/lib/format'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -159,9 +162,11 @@ export function MikanPage() {
   const settingsTitleId = useId()
   const [settingsDraft, setSettingsDraft] = useState<MikanDefaultSettings | null>(null)
 
-  // Userscript modal
+  // Unified "Mikan 添加" modal (Tab 1: 油猴脚本, Tab 2: 蜜柑账号同步)
   const scriptDlgRef = useRef<HTMLDialogElement>(null)
   const scriptTitleId = useId()
+  const [mikanAddOpen, setMikanAddOpen] = useState(false)
+  const [mikanAddTab, setMikanAddTab] = useState<'userscript' | 'sync'>('userscript')
   const [scriptOrigin, setScriptOrigin] = useState(() => window.location.origin)
   const [copiedScript, setCopiedScript] = useState(false)
   const [copyErr, setCopyErr] = useState('')
@@ -186,6 +191,33 @@ export function MikanPage() {
   const settingsQuery = useQuery({
     queryKey: ['mikan-settings'],
     queryFn: () => apiRequest<MikanDefaultSettings>('/api/mikan/settings'),
+  })
+
+  const accountSyncConfigQuery = useQuery({
+    queryKey: ['mikan-account-sync-config'],
+    queryFn: () => apiRequest<MikanAccountSyncConfig>('/api/mikan/account-sync/config'),
+  })
+
+  const quickSyncMutation = useMutation({
+    mutationFn: () =>
+      apiRequest<MikanAccountSyncResult>('/api/mikan/account-sync/sync', {
+        method: 'POST',
+        body: JSON.stringify({ mode: 'incremental' }),
+      }),
+    onSuccess: (res) => {
+      qc.setQueryData(['mikan-account-sync-config'], res.config)
+      if (res.needsInit) {
+        setMikanAddTab('sync')
+        setMikanAddOpen(true)
+        scriptDlgRef.current?.showModal()
+        flash(res.message || '首次使用请先选择导入方式')
+        return
+      }
+      void qc.invalidateQueries({ queryKey: ['mikan-subs'] })
+      void qc.invalidateQueries({ queryKey: ['mikan-account-sync-preview'] })
+      flash(res.message || '同步完成')
+    },
+    onError: flashErr,
   })
 
   const subsQuery = useQuery({
@@ -890,12 +922,13 @@ export function MikanPage() {
               setScriptOrigin(window.location.origin)
               setCopiedScript(false)
               setCopyErr('')
+              setMikanAddOpen(true)
               void scriptQuery.refetch()
               scriptDlgRef.current?.showModal()
             }}
           >
             <Code2 className="h-4 w-4" />
-            油猴脚本
+            Mikan 添加
           </Button>
           <Button
             size="sm"
@@ -938,6 +971,43 @@ export function MikanPage() {
           >
             {showHidden ? <Lightbulb className="h-4 w-4" /> : <LightbulbOff className="h-4 w-4" />}
           </button>
+          {(() => {
+            const syncCfg = accountSyncConfigQuery.data
+            const canSync = Boolean(syncCfg?.enabled && syncCfg?.token)
+            return (
+              <button
+                type="button"
+                disabled={!canSync || quickSyncMutation.isPending}
+                onClick={() => {
+                  if (!canSync) return
+                  if (!syncCfg?.initialized) {
+                    setMikanAddTab('sync')
+                    setMikanAddOpen(true)
+                    scriptDlgRef.current?.showModal()
+                    flash('首次同步请先选择：跳过旧番，或先导入本季新番')
+                    return
+                  }
+                  quickSyncMutation.mutate()
+                }}
+                aria-label="同步蜜柑账号新订阅"
+                title={
+                  canSync
+                    ? syncCfg?.lastSyncAt
+                      ? `同步蜜柑新订阅（上次同步：${formatRelativeTime(syncCfg.lastSyncAt)}）`
+                      : '点击同步蜜柑账号新订阅'
+                    : '未开启蜜柑账号同步，请先在「Mikan 添加」中配置个人订阅 Token 并开启'
+                }
+                className={cn(
+                  'inline-flex h-8 w-8 items-center justify-center rounded-xl border transition-colors',
+                  canSync
+                    ? 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] cursor-pointer'
+                    : 'border-[var(--color-border)] bg-[var(--color-surface)]/50 text-[var(--color-muted)]/40 opacity-50 cursor-not-allowed',
+                )}
+              >
+                <RefreshCw className={cn('h-4 w-4', quickSyncMutation.isPending && 'animate-spin')} />
+              </button>
+            )
+          })()}
         </div>
       </div>
 
@@ -1743,104 +1813,150 @@ export function MikanPage() {
         ) : null}
       </dialog>
 
-      {/* Userscript Dialog */}
+      {/* Unified Mikan Add Dialog: Tab 1 Userscript | Tab 2 Account Sync */}
       <dialog
         ref={scriptDlgRef}
         aria-labelledby={scriptTitleId}
         closedby="any"
-        className="app-dialog w-[min(94vw,46rem)]"
+        onClose={() => setMikanAddOpen(false)}
+        className="app-dialog w-[min(96vw,54rem)]"
       >
         <div className="space-y-4 p-5">
           <div className="flex items-center justify-between border-b border-[var(--color-border)] pb-3">
             <h2 id={scriptTitleId} className="text-lg font-semibold">
-              Mikan 蜜柑一键订阅油猴脚本
+              Mikan 添加
             </h2>
             <Button type="button" variant="ghost" size="sm" onClick={() => scriptDlgRef.current?.close()}>
               <X className="h-4 w-4" />
             </Button>
           </div>
 
-          <p className="text-sm text-[var(--color-muted)]">
-            脚本已内置当前服务地址与专属 API Key。安装后打开蜜柑计划（mikanani.me / mikanime.tv 或自定义镜像域名），在任意
-            RSS 按钮旁点击「+ nastool-R」即可推送至本系统（默认仅订阅）。
-          </p>
-
-          <div>
-            <label className="mb-1 block text-xs font-medium text-[var(--color-muted)]">
-              Nastool Remake 访问地址（自动填入当前浏览器地址，如需外网反代地址可直接修改，脚本与安装链接实时同步）
-            </label>
-            <Input
-              value={scriptOrigin}
-              onChange={(e) => setScriptOrigin(e.target.value)}
-              placeholder="http://192.168.1.10:3000"
-            />
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/70 px-3 py-2 text-xs">
-            <span className="font-mono break-all">API Key: {scriptQuery.data?.apiKey || '...'}</span>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => regenKeyMutation.mutate()}
-              disabled={regenKeyMutation.isPending}
+          <div className="flex flex-wrap gap-2 border-b border-[var(--color-border)] pb-2.5" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mikanAddTab === 'userscript'}
+              onClick={() => setMikanAddTab('userscript')}
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-1.5 text-sm font-medium transition-colors cursor-pointer',
+                mikanAddTab === 'userscript'
+                  ? 'border-[var(--color-accent)] bg-[var(--color-accent)]/15 text-[var(--color-accent)]'
+                  : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-muted)] hover:text-[var(--color-text)]',
+              )}
             >
-              重新生成 Key
-            </Button>
-          </div>
-
-          <div>
-            <div className="mb-1.5 flex items-center justify-between text-xs">
-              <span className="text-[var(--color-muted)]">
-                脚本代码（也可复制粘贴至 Tampermonkey「添加新脚本」中保存）
-              </span>
-              {copiedScript ? (
-                <span className="font-semibold text-emerald-500">✓ 已复制到剪贴板！</span>
-              ) : copyErr ? (
-                <span className="text-rose-500">{copyErr}</span>
+              <Code2 className="h-4 w-4" />
+              油猴脚本
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mikanAddTab === 'sync'}
+              onClick={() => setMikanAddTab('sync')}
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-1.5 text-sm font-medium transition-colors cursor-pointer',
+                mikanAddTab === 'sync'
+                  ? 'border-[var(--color-accent)] bg-[var(--color-accent)]/15 text-[var(--color-accent)]'
+                  : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-muted)] hover:text-[var(--color-text)]',
+              )}
+            >
+              <RefreshCw className="h-4 w-4" />
+              蜜柑账号同步
+              {accountSyncConfigQuery.data?.enabled && accountSyncConfigQuery.data?.token ? (
+                <span className="h-2 w-2 rounded-full bg-emerald-500" />
               ) : null}
-            </div>
-            <pre className="max-h-60 overflow-auto rounded-xl border border-[var(--color-border)] bg-black/85 p-3 font-mono text-xs text-slate-200 select-all">
-              {displayedScript || '正在生成脚本...'}
-            </pre>
+            </button>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border)] pt-3">
-            <a
-              href={directInstallUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex h-9 items-center gap-2 rounded-xl border border-[var(--color-accent)] bg-[var(--color-accent)]/10 px-4 text-sm font-medium text-[var(--color-accent)] hover:bg-[var(--color-accent)]/20"
-            >
-              <ExternalLink className="h-4 w-4" />
-              浏览器直接唤起油猴安装
-            </a>
-            <div className="flex flex-wrap gap-2">
-              <a
-                href={downloadUserscriptUrl}
-                className="inline-flex h-9 items-center gap-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)] px-3.5 text-sm font-medium hover:border-[var(--color-accent)]"
-              >
-                <Download className="h-4 w-4" />
-                下载 .user.js 文件
-              </a>
-              <Button
-                type="button"
-                onClick={async () => {
-                  if (!displayedScript) return
-                  setCopyErr('')
-                  const ok = await copyTextWithFallback(displayedScript)
-                  if (ok) {
-                    setCopiedScript(true)
-                    setTimeout(() => setCopiedScript(false), 2500)
-                  } else {
-                    setCopyErr('浏览器拦截了自动复制，请点击上方代码框全选手动复制')
-                  }
-                }}
-              >
-                {copiedScript ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-                {copiedScript ? '已复制' : '一键复制脚本代码'}
-              </Button>
+          {mikanAddTab === 'userscript' ? (
+            <div className="space-y-4">
+              <p className="text-sm text-[var(--color-muted)]">
+                脚本已内置当前服务地址与专属 API Key。安装后打开蜜柑计划（mikanani.me / mikanime.tv 或自定义镜像域名，兼容新旧两版网页），点击「+ nastool-R」即可推送至本系统（默认仅订阅）。
+              </p>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[var(--color-muted)]">
+                  Nastool Remake 访问地址（自动填入当前浏览器地址，如需外网反代地址可直接修改，脚本与安装链接实时同步）
+                </label>
+                <Input
+                  value={scriptOrigin}
+                  onChange={(e) => setScriptOrigin(e.target.value)}
+                  placeholder="http://192.168.1.10:3000"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)]/70 px-3 py-2 text-xs">
+                <span className="font-mono break-all">API Key: {scriptQuery.data?.apiKey || '...'}</span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => regenKeyMutation.mutate()}
+                  disabled={regenKeyMutation.isPending}
+                >
+                  重新生成 Key
+                </Button>
+              </div>
+
+              <div>
+                <div className="mb-1.5 flex items-center justify-between text-xs">
+                  <span className="text-[var(--color-muted)]">
+                    脚本代码（也可复制粘贴至 Tampermonkey「添加新脚本」中保存）
+                  </span>
+                  {copiedScript ? (
+                    <span className="font-semibold text-emerald-500">✓ 已复制到剪贴板！</span>
+                  ) : copyErr ? (
+                    <span className="text-rose-500">{copyErr}</span>
+                  ) : null}
+                </div>
+                <pre className="max-h-60 overflow-auto rounded-xl border border-[var(--color-border)] bg-black/85 p-3 font-mono text-xs text-slate-200 select-all">
+                  {displayedScript || '正在生成脚本...'}
+                </pre>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border)] pt-3">
+                <a
+                  href={directInstallUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex h-9 items-center gap-2 rounded-xl border border-[var(--color-accent)] bg-[var(--color-accent)]/10 px-4 text-sm font-medium text-[var(--color-accent)] hover:bg-[var(--color-accent)]/20"
+                >
+                  <ExternalLink className="h-4 w-4" />
+                  浏览器直接唤起油猴安装
+                </a>
+                <div className="flex flex-wrap gap-2">
+                  <a
+                    href={downloadUserscriptUrl}
+                    className="inline-flex h-9 items-center gap-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-elevated)] px-3.5 text-sm font-medium hover:border-[var(--color-accent)]"
+                  >
+                    <Download className="h-4 w-4" />
+                    下载 .user.js 文件
+                  </a>
+                  <Button
+                    type="button"
+                    onClick={async () => {
+                      if (!displayedScript) return
+                      setCopyErr('')
+                      const ok = await copyTextWithFallback(displayedScript)
+                      if (ok) {
+                        setCopiedScript(true)
+                        setTimeout(() => setCopiedScript(false), 2500)
+                      } else {
+                        setCopyErr('浏览器拦截了自动复制，请点击上方代码框全选手动复制')
+                      }
+                    }}
+                  >
+                    {copiedScript ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                    {copiedScript ? '已复制' : '一键复制脚本代码'}
+                  </Button>
+                </div>
+              </div>
             </div>
-          </div>
+          ) : (
+            <MikanAccountSyncPanel
+              active={mikanAddOpen && mikanAddTab === 'sync'}
+              onFlash={flash}
+              onError={flashErr}
+            />
+          )}
         </div>
       </dialog>
 

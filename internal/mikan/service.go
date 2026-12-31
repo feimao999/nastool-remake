@@ -35,15 +35,16 @@ const (
 
 // Service manages Mikan subscriptions, RSS polling, TMDB matching, and missing-episode reports.
 type Service struct {
-	db         *db.DB
-	recognizer *recognizer.Service
-	downloader *downloader.Service
-	media      *media.Service
-	mu         sync.Mutex
-	schedMu    sync.Mutex
-	notifyFn   func(ctx context.Context, msg notify.Message)
-	lastRunAt  time.Time
-	nextRunAt  time.Time
+	db              *db.DB
+	recognizer      *recognizer.Service
+	downloader      *downloader.Service
+	media           *media.Service
+	mu              sync.Mutex
+	schedMu         sync.Mutex
+	notifyFn        func(ctx context.Context, msg notify.Message)
+	lastRunAt       time.Time
+	nextRunAt       time.Time
+	mikanAPIBaseURL string // optional test override for Mikan Public API base URL
 }
 
 // SetNotifier registers an optional callback for download & completion notifications.
@@ -1742,6 +1743,7 @@ func (s *Service) RunDueChecks(ctx context.Context) int {
 			slog.Warn("mikan scheduled check error", "sub", sub.Name, "err", err)
 		}
 	}
+	s.RunDueAccountSync(ctx)
 	return checked
 }
 

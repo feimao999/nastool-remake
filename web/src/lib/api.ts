@@ -500,6 +500,57 @@ export interface MikanDefaultSettings {
   defaultCustomExclude: string
 }
 
+export interface MikanAccountSyncConfig {
+  enabled: boolean
+  token: string
+  autoSync: boolean
+  intervalHours: number
+  initialized: boolean
+  ignoredKeys?: string[]
+  lastSyncAt?: string
+  lastSyncNote?: string
+}
+
+export interface MikanAccountSyncItem {
+  key: string
+  bangumiId: string
+  subgroupId: string
+  title: string
+  subgroupName: string
+  coverUrl: string
+  rssUrl: string
+  bangumiUrl: string
+  language: string
+  year: string
+  inCurrentSeason: boolean
+  status: 'pending' | 'subscribed' | 'completed' | 'ignored'
+  localSubId?: string
+}
+
+export interface MikanAccountSyncPreview {
+  config: MikanAccountSyncConfig
+  currentSeasonLabel: string
+  total: number
+  pendingCount: number
+  currentSeasonCount: number
+  subscribedCount: number
+  completedCount: number
+  ignoredCount: number
+  items: MikanAccountSyncItem[]
+}
+
+export interface MikanAccountSyncResult {
+  ok: boolean
+  needsInit?: boolean
+  added: number
+  skipped: number
+  ignored: number
+  failed: number
+  addedTitles?: string[]
+  message: string
+  config: MikanAccountSyncConfig
+}
+
 export interface MikanSubscription {
   id: string
   bangumiId: string

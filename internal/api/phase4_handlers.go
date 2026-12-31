@@ -422,6 +422,68 @@ func (s *Server) handleResubscribeMikanHistory(w http.ResponseWriter, r *http.Re
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "item": sub})
 }
 
+func (s *Server) handleGetMikanAccountSyncConfig(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	cfg, err := s.mikan.GetAccountSyncConfig(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "mikan_account_sync_config_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, cfg)
+}
+
+func (s *Server) handleUpdateMikanAccountSyncConfig(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	var body mikan.AccountSyncConfig
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	cfg, err := s.mikan.SaveAccountSyncConfig(r.Context(), body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "mikan_account_sync_save_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, cfg)
+}
+
+func (s *Server) handlePreviewMikanAccountSync(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	preview, err := s.mikan.PreviewAccountSubscriptions(r.Context())
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "mikan_account_sync_preview_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, preview)
+}
+
+func (s *Server) handleRunMikanAccountSync(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	var body mikan.AccountSyncRequest
+	if r.Body != nil {
+		_ = decodeJSON(r, &body)
+	}
+	res, err := s.mikan.SyncAccountSubscriptions(r.Context(), body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "mikan_account_sync_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleIgnoreMikanAccountSync(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {
+	var body struct {
+		Keys    []string `json:"keys"`
+		Ignored bool     `json:"ignored"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	cfg, err := s.mikan.SetAccountSyncIgnored(r.Context(), body.Keys, body.Ignored)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "mikan_account_sync_ignore_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, cfg)
+}
+
 // --- Media Subscriptions & Custom RSS Handlers ---
 
 func (s *Server) handleSubscribeSearch(w http.ResponseWriter, r *http.Request, _ *auth.SessionInfo) {

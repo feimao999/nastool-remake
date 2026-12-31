@@ -268,6 +268,11 @@ func NewRouter(deps Dependencies) http.Handler {
 	mux.HandleFunc("GET /api/mikan/history", s.requireAuth(s.handleListMikanHistory))
 	mux.HandleFunc("DELETE /api/mikan/history/{id}", s.requireAuth(s.handleDeleteMikanHistory))
 	mux.HandleFunc("POST /api/mikan/history/{id}/resubscribe", s.requireAuth(s.handleResubscribeMikanHistory))
+	mux.HandleFunc("GET /api/mikan/account-sync/config", s.requireAuth(s.handleGetMikanAccountSyncConfig))
+	mux.HandleFunc("PUT /api/mikan/account-sync/config", s.requireAuth(s.handleUpdateMikanAccountSyncConfig))
+	mux.HandleFunc("GET /api/mikan/account-sync/preview", s.requireAuth(s.handlePreviewMikanAccountSync))
+	mux.HandleFunc("POST /api/mikan/account-sync/sync", s.requireAuth(s.handleRunMikanAccountSync))
+	mux.HandleFunc("POST /api/mikan/account-sync/ignore", s.requireAuth(s.handleIgnoreMikanAccountSync))
 
 	// Movie/TV subscriptions & custom RSS tasks
 	mux.HandleFunc("GET /api/subscribe/presets", s.requireAuth(s.handleSubscribePresets))
